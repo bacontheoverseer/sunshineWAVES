@@ -180,7 +180,11 @@ async function runProxyEngine(engine, event, request, url, realUrl, isNavigate) 
     return timeoutFallbackResponse(request, url);
   } catch (e) {
     notifyTransportError();
-    if (realUrl && realUrl.startsWith("http")) {
+    const ext = realUrl ? urlExt(realUrl) : "";
+    const isProxiedScript =
+      (isScramjet || isUltraviolet) &&
+      (request.destination === "script" || ext === ".js" || ext === ".mjs");
+    if (realUrl && realUrl.startsWith("http") && !isProxiedScript) {
       const m = await tryWithTimeout(
         mochiFetch(request, realUrl),
         MOCHI_SECONDARY_MS,

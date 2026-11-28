@@ -40,6 +40,7 @@ const BASELINE_ADBLOCK_DOMAINS = [
   "acscdn.com",
   "highperformanceformat.com",
   "profitableratecpm.com",
+  "cmp.setupcmp.com",
 ];
 
 if (typeof adblockDomains !== "undefined" && adblockDomains instanceof Set && adblockDomains.size === 0) {

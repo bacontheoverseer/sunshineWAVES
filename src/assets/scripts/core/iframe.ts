@@ -49,6 +49,13 @@ declare global {
 let loadingTimeout: ReturnType<typeof setTimeout> | null = null;
 
 const IFRAME_LOAD_TIMEOUT_MS = 15000;
+const CLOUD_GAMING_LOAD_TIMEOUT_MS = 30000;
+const CLOUD_GAMING_HOST_PATTERNS = [
+  /easyfun\.gg/i,
+  /now\.gg/i,
+  /geforcenow\.com/i,
+  /xbox\.com\/.*play/i,
+];
 const GAME_SOURCE_HOST_PATTERNS = [
   /\/api\/3kh0\//i,
   /selenite\.cc/i,
@@ -66,6 +73,11 @@ const GAME_SOURCE_HOST_PATTERNS = [
   /ccported/i,
   /easyfun\.gg/i,
 ];
+
+function isCloudGamingUrl(rawUrl: string): boolean {
+  const decoded = decodeUrl(rawUrl) || rawUrl;
+  return CLOUD_GAMING_HOST_PATTERNS.some((re) => re.test(rawUrl) || re.test(decoded));
+}
 
 function isGameTabOrUrl(rawUrl: string, tab?: sunshineTab | null): boolean {
   if (tab?.fixedTitle) return true;
@@ -183,6 +195,8 @@ function startStuckGameScreenWatcher(
   const tab = window.sunshineApp.tabs?.find((t) => t.iframe === iframe) || null;
   const targetUrl = iframe.dataset.retryTargetUrl || iframe.src || "";
   if (!isGameTabOrUrl(targetUrl, tab)) return;
+  // Cloud gaming SPAs show queue/VM-boot progress screens that must not trigger stuck-canvas timeouts
+  if (isCloudGamingUrl(targetUrl)) return;
   if (iframe.dataset.timeoutFallback === "true") return;
 
   let userInteracted = false;
@@ -817,11 +831,14 @@ export function navigateIframeTo(
   iframe.dataset.navSeq = navSeq;
   const resolvedTabId = (tab?.id || getTabIdFromIframe(iframe)) ?? null;
   const isGameTarget = isGameTabOrUrl(url, tab);
+  const loadTimeoutMs = isCloudGamingUrl(url)
+    ? CLOUD_GAMING_LOAD_TIMEOUT_MS
+    : IFRAME_LOAD_TIMEOUT_MS;
   iframeExt.__loadFailTimeout = window.setTimeout(() => {
     if (iframe.dataset.navSeq !== navSeq) return;
     if (iframe.parentElement?.classList.contains("loaded")) return;
     triggerCookieTimeoutFallback(iframe, isGameTarget, resolvedTabId);
-  }, IFRAME_LOAD_TIMEOUT_MS);
+  }, loadTimeoutMs);
   if (iframe.dataset.retryTimer) {
     window.clearTimeout(Number(iframe.dataset.retryTimer));
     delete iframe.dataset.retryTimer;

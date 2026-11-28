@@ -139,15 +139,25 @@ function timeoutFallbackResponse(request, url) {
   const path = (url.pathname || "").toLowerCase();
   const isScript =
     dest === "script" || path.endsWith(".js") || path.endsWith(".mjs");
-  if (isScript) {
+  const isAppBundleChunk =
+    path.includes("/_next/") ||
+    path.includes("/chunks/") ||
+    path.includes("turbopack") ||
+    path.includes("webpack") ||
+    path.endsWith(".chunk.js");
+  if (isScript && !isAppBundleChunk) {
     return new Response("/* upstream timeout! */", {
       status: 200,
-      headers: { "Content-Type": "application/javascript; charset=utf-8" },
+      headers: {
+        "Content-Type": "application/javascript; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
     });
   }
   return new Response("gateway timeout", {
     status: 504,
     statusText: "gateway timeout",
+    headers: { "Cache-Control": "no-store" },
   });
 }
 

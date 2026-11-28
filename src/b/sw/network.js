@@ -334,7 +334,18 @@ async function runProxyWithMochiFallback(
   } else {
     response = await timedProxyP;
     if (response && response.ok) resetProxyHealth();
-    if (!response && hasHttpReal) {
+    const ext = hasHttpReal ? urlExt(realUrl) : "";
+    const isProxiedScript =
+      (isScramjet || isUltraviolet) &&
+      (request.destination === "script" || ext === ".js" || ext === ".mjs");
+    if (!response && isProxiedScript) {
+      // Retry rewritten script fetch through proxy engine instead of serving raw unrewritten JS via Mochi
+      response = await tryWithTimeout(
+        engine.fetch(event).catch(() => null),
+        timeoutMs,
+      );
+      if (response && response.ok) resetProxyHealth();
+    } else if (!response && hasHttpReal && !isProxiedScript) {
       if (notifyOnFailure) notifyTransportError();
       response = await tryWithTimeout(
         mochiFetch(request, realUrl),

@@ -196,16 +196,23 @@ export async function handleSearch(
     }
     navigateIframeTo(activeTab.iframe, getProxyUrl(processedURL));
   } else {
-    const finalUrlToLoad =
-      searchURL.includes("/assets/gs/")
-        ? new URL(searchURL, window.location.origin).href
-        : /^https:\/\/(www\.)?easyfun\.gg\/cloud-games\//i.test(searchURL)
-          ? searchURL
-          : await getUrl(searchURL);
+    const isCloudGamingHost =
+      /^https?:\/\/([^/]+\.)?(easyfun\.gg|now\.gg|geforcenow\.com|xbox\.com)\//i.test(
+        searchURL,
+      );
 
-    if (/^https:\/\/(www\.)?easyfun\.gg\/cloud-games\//i.test(searchURL)) {
+    if (isCloudGamingHost) {
       const allowAttrs = activeTab.iframe.getAttribute("allow") || "";
-      const requiredAllow = ["autoplay", "fullscreen", "pointer-lock", "gamepad", "clipboard-read", "clipboard-write"];
+      const requiredAllow = [
+        "autoplay",
+        "fullscreen",
+        "pointer-lock",
+        "gamepad",
+        "clipboard-read",
+        "clipboard-write",
+        "microphone",
+        "camera",
+      ];
       const mergedAllow = Array.from(
         new Set([
           ...allowAttrs.split(";").map((s) => s.trim()).filter(Boolean),
@@ -214,6 +221,10 @@ export async function handleSearch(
       ).join("; ");
       activeTab.iframe.setAttribute("allow", mergedAllow);
     }
+
+    const finalUrlToLoad = searchURL.includes("/assets/gs/")
+      ? new URL(searchURL, window.location.origin).href
+      : await getUrl(searchURL);
 
     navigateIframeTo(activeTab.iframe, finalUrlToLoad);
   }

@@ -460,7 +460,11 @@ async function handleMochiFallback(req, res) {
           "User-Agent": MOCHI_FALLBACK_UA,
           Accept: isCover
             ? "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
-            : "*/*",
+            : "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "en-US,en;q=0.9",
+          "Sec-Fetch-Dest": isCover ? "image" : "empty",
+          "Sec-Fetch-Mode": isCover ? "no-cors" : "cors",
+          "Sec-Fetch-Site": "same-origin",
           Referer: `${origin}/`,
         },
       });
@@ -905,6 +909,15 @@ async function handleHttpProxy(req, res) {
     }
   }
   headers["referer"] = validated.origin + "/";
+  if (!headers["accept-language"]) {
+    headers["accept-language"] = "en-US,en;q=0.9";
+  }
+  if (String(headers["accept"] || "").includes("text/html")) {
+    headers["upgrade-insecure-requests"] = "1";
+    headers["sec-fetch-dest"] = "document";
+    headers["sec-fetch-mode"] = "navigate";
+    headers["sec-fetch-site"] = "none";
+  }
 
   const hasBody = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
   const reqBody =
@@ -12574,7 +12587,12 @@ async function fetchEasyfunGamesCatalog() {
       headers: {
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        Accept: "text/html,application/xhtml+xml",
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
       },
       signal: AbortSignal.timeout(12000),
     });
