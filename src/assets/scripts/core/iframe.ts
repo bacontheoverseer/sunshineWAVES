@@ -1224,25 +1224,30 @@ function setupIframeContentListeners(
       }
     };
 
-    if (!(iframeWindow.history.pushState as any).__isPatched) {
-      const originalPushState = iframeWindow.history.pushState;
-      (iframeWindow as any).history.pushState = function (
+    const historyProto =
+      (iframeWindow as Window & { History?: { prototype?: History } }).History
+        ?.prototype || Object.getPrototypeOf(iframeWindow.history);
+    if (historyProto && !(historyProto.pushState as any)?.__isPatched) {
+      const originalPushState = historyProto.pushState;
+      historyProto.pushState = function (
         ...args: Parameters<typeof History.prototype.pushState>
       ) {
-        originalPushState.apply(this, args);
+        const res = originalPushState.apply(this, args);
         handleNav();
+        return res;
       };
-      (iframeWindow.history.pushState as any).__isPatched = true;
+      (historyProto.pushState as any).__isPatched = true;
     }
-    if (!(iframeWindow.history.replaceState as any).__isPatched) {
-      const originalReplaceState = iframeWindow.history.replaceState;
-      (iframeWindow as any).history.replaceState = function (
+    if (historyProto && !(historyProto.replaceState as any)?.__isPatched) {
+      const originalReplaceState = historyProto.replaceState;
+      historyProto.replaceState = function (
         ...args: Parameters<typeof History.prototype.replaceState>
       ) {
-        originalReplaceState.apply(this, args);
+        const res = originalReplaceState.apply(this, args);
         handleNav(true);
+        return res;
       };
-      (iframeWindow.history.replaceState as any).__isPatched = true;
+      (historyProto.replaceState as any).__isPatched = true;
     }
 
     const beforeUnloadHandler = () => {
