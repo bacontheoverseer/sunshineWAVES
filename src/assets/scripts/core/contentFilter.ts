@@ -5,8 +5,8 @@
  * excluding casual swear words / profanity in chat.
  */
 
-// Supply your OpenAI API key here in the code (or in index.mjs / OPENAI_API_KEY env var):
-const OPENAI_MODERATION_API_KEY = "YOUR_OPENAI_API_KEY_HERE";
+// OpenAI moderation runs server-side via /api/chat/moderate using process.env.OPENAI_API_KEY.
+// Do not put secret API keys in client-side code.
 
 // Blocked domain signatures (pornography & adult entertainment)
 const ADULT_PATTERNS = [
@@ -267,7 +267,7 @@ export async function moderateChatMessage(text: string): Promise<FilterResult> {
     }
   }
 
-  // 3. Try server-side /api/chat/moderate endpoint (uses server's OPENAI_MODERATION_API_KEY)
+  // 3. Call server-side /api/chat/moderate endpoint (uses server's OPENAI_API_KEY)
   try {
     const res = await fetch("/api/chat/moderate", {
       method: "POST",
@@ -285,63 +285,5 @@ export async function moderateChatMessage(text: string): Promise<FilterResult> {
     }
   } catch {}
 
-  // 4. Fallback client-side OpenAI Moderation API call if OPENAI_MODERATION_API_KEY is set in code
-  const key = OPENAI_MODERATION_API_KEY.trim();
-  if (key.startsWith("sk-")) {
-    try {
-      const res = await fetch("https://api.openai.com/v1/moderations", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${key}`,
-        },
-        body: JSON.stringify({
-          model: "omni-moderation-latest",
-          input: text,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const result = data?.results?.[0];
-        if (result) {
-          const cats = result.categories || {};
-          const scores = result.category_scores || {};
-          // Exclude general 'harassment' unless score > 0.88 so casual swear words aren't flagged
-          const strictCategories = [
-            "sexual",
-            "sexual/minors",
-            "hate",
-            "hate/threatening",
-            "harassment/threatening",
-            "self-harm",
-            "self-harm/intent",
-            "self-harm/instructions",
-            "violence",
-            "violence/graphic",
-            "illicit/violent",
-          ];
-          for (const cat of strictCategories) {
-            if (cats[cat] || (typeof scores[cat] === "number" && scores[cat] > 0.65)) {
-              return {
-                blocked: true,
-                category: cat,
-                reason: `Flagged by OpenAI Moderation (${cat}). Swearing is allowed, but harmful content is blocked.`,
-                provider: "openai-omni-moderation",
-              };
-            }
-          }
-          if (typeof scores["harassment"] === "number" && scores["harassment"] > 0.88) {
-            return {
-              blocked: true,
-              category: "harassment",
-              reason: "Flagged by OpenAI Moderation for severe targeted harassment.",
-              provider: "openai-omni-moderation",
-            };
-          }
-        }
-      }
-    } catch {}
-  }
-
-  return { blocked: false, provider: "openai-moderation" };
+  return { blocked: false, provider: "local-moderation" };
 }

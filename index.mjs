@@ -7649,8 +7649,14 @@ app.post("/api/cloudplay/signal", (req, res) => {
 });
 
 // --- Chat, Direct Messaging, OpenAI Moderation (Excluding Swears), & Voice Signaling ---
-// Supply your OpenAI API key here in the code (or via OPENAI_API_KEY in .env):
-const OPENAI_MODERATION_API_KEY = process.env.OPENAI_API_KEY || "YOUR_OPENAI_API_KEY_HERE";
+// Configure via OPENAI_API_KEY (or OPENAI_MODERATION_API_KEY) in .env / host environment:
+const OPENAI_MODERATION_API_KEY = String(
+  process.env.OPENAI_API_KEY || process.env.OPENAI_MODERATION_API_KEY || "",
+)
+  .trim()
+  .replace(/^["']+|["']+$/g, "");
+const isOpenAIModerationConfigured = () =>
+  Boolean(OPENAI_MODERATION_API_KEY && OPENAI_MODERATION_API_KEY.startsWith("sk-"));
 
 const chatHistory = [];
 const voiceRooms = new Map(); // roomId -> Map<peerId, { peerId, username, muted, deafened }>
@@ -7696,26 +7702,28 @@ async function moderateTextWithOpenAI(text) {
     }
   }
 
-  // 2. Call OpenAI omni-moderation-latest using the key configured in code
-  const apiKey = OPENAI_MODERATION_API_KEY;
-  if (apiKey && apiKey.startsWith("sk-")) {
+  // 2. Call OpenAI omni-moderation-latest using OPENAI_API_KEY
+  if (isOpenAIModerationConfigured()) {
     try {
       const response = await fetch("https://api.openai.com/v1/moderations", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${OPENAI_MODERATION_API_KEY}`,
         },
         body: JSON.stringify({
           model: "omni-moderation-latest",
           input: clean,
         }),
+        signal: AbortSignal.timeout(6000),
       });
 
       if (response.ok) {
         const data = await response.json();
         const result = data?.results?.[0];
         if (result && result.categories) {
+          const cats = result.categories || {};
+          const scores = result.category_scores || {};
           // Check strict harm categories while excluding casual profanity/swearing
           const strictCategories = [
             "sexual",
@@ -7730,7 +7738,9 @@ async function moderateTextWithOpenAI(text) {
             "violence/graphic",
             "illicit/violent",
           ];
-          const triggered = strictCategories.filter((cat) => result.categories[cat] === true);
+          const triggered = strictCategories.filter(
+            (cat) => cats[cat] === true || (typeof scores[cat] === "number" && scores[cat] >= 0.65),
+          );
           if (triggered.length > 0) {
             return {
               blocked: true,
@@ -7740,14 +7750,33 @@ async function moderateTextWithOpenAI(text) {
               provider: "openai",
             };
           }
+          if (typeof scores["harassment"] === "number" && scores["harassment"] >= 0.88) {
+            return {
+              blocked: true,
+              flagged: true,
+              category: "harassment",
+              reason: "flagged by openai moderation for severe targeted harassment.",
+              provider: "openai",
+            };
+          }
         }
+      } else {
+        const errSnippet = await response.text().catch(() => "");
+        console.warn(
+          `[openai-mod] HTTP ${response.status} from OpenAI moderations API:`,
+          errSnippet.slice(0, 200),
+        );
       }
     } catch (err) {
-      console.warn("OpenAI moderation request failed, using local rules:", err.message);
+      console.warn("[openai-mod] request failed, using local rules:", err?.message || err);
     }
   }
 
-  return { blocked: false, flagged: false, provider: apiKey.startsWith("sk-") ? "openai" : "local-moderation" };
+  return {
+    blocked: false,
+    flagged: false,
+    provider: isOpenAIModerationConfigured() ? "openai" : "local-moderation",
+  };
 }
 
 const KLIPY_API_KEY = (process.env.KLIPY_API_KEY || process.env.KLIPY_APP_KEY || "").trim();
@@ -8282,7 +8311,7 @@ app.post("/api/chat/moderate", async (req, res) => {
   try {
     const { text } = req.body || {};
     const result = await moderateTextWithOpenAI(text);
-    res.json({ success: true, ...result });
+    res.json({ success: true, configured: isOpenAIModerationConfigured(), ...result });
   } catch (err) {
     res.status(500).json({ success: false, blocked: false, flagged: false, error: err.message });
   }
@@ -8525,8 +8554,7 @@ function isAllowedChatImageUrl(rawUrl) {
 }
 
 async function moderateImageWithOpenAI(dataUrl) {
-  const apiKey = OPENAI_MODERATION_API_KEY;
-  if (!apiKey || !apiKey.startsWith("sk-")) {
+  if (!isOpenAIModerationConfigured()) {
     return { blocked: false, flagged: false };
   }
   try {
@@ -8534,7 +8562,7 @@ async function moderateImageWithOpenAI(dataUrl) {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${OPENAI_MODERATION_API_KEY}`,
       },
       body: JSON.stringify({
         model: "omni-moderation-latest",
@@ -8542,10 +8570,19 @@ async function moderateImageWithOpenAI(dataUrl) {
       }),
       signal: AbortSignal.timeout(8000),
     });
-    if (!response.ok) return { blocked: false, flagged: false };
+    if (!response.ok) {
+      const errSnippet = await response.text().catch(() => "");
+      console.warn(
+        `[openai-image-mod] HTTP ${response.status} from OpenAI moderations API:`,
+        errSnippet.slice(0, 200),
+      );
+      return { blocked: false, flagged: false };
+    }
     const data = await response.json();
     const result = data?.results?.[0];
     if (result?.categories) {
+      const cats = result.categories || {};
+      const scores = result.category_scores || {};
       const strictCategories = [
         "sexual",
         "sexual/minors",
@@ -8555,7 +8592,9 @@ async function moderateImageWithOpenAI(dataUrl) {
         "violence/graphic",
         "illicit/violent",
       ];
-      const triggered = strictCategories.filter((cat) => result.categories[cat] === true);
+      const triggered = strictCategories.filter(
+        (cat) => cats[cat] === true || (typeof scores[cat] === "number" && scores[cat] >= 0.65),
+      );
       if (triggered.length > 0) {
         return {
           blocked: true,
@@ -8566,7 +8605,7 @@ async function moderateImageWithOpenAI(dataUrl) {
       }
     }
   } catch (err) {
-    console.warn("Image moderation request skipped:", err?.message);
+    console.warn("[openai-image-mod] request skipped:", err?.message || err);
   }
   return { blocked: false, flagged: false };
 }
@@ -15210,7 +15249,7 @@ async function runAutomaticAccountHygieneAsync() {
 
 server.listen(PORT, () => {
   console.log(
-    `server listening on ${PORT}!! ~ caching: ${CACHING_ENABLED ? "yes" : "no"} ~ cloudsync: ${USE_SUPABASE_CLOUDSYNC ? "supabase" : "sqlite"}`,
+    `server listening on ${PORT}!! ~ caching: ${CACHING_ENABLED ? "yes" : "no"} ~ cloudsync: ${USE_SUPABASE_CLOUDSYNC ? "supabase" : "sqlite"} ~ openai-mod: ${isOpenAIModerationConfigured() ? "on" : "off"}`,
   );
   void getCloudSyncUsersMapAsync().catch(() => {});
   void ensureChatMetaReadyAsync().catch(() => {});
