@@ -78,7 +78,7 @@ const STUDIO_ICONS = [
   "fa-crown",
   "fa-gamepad",
   "fa-fire",
-  "fa-wand-magic-sparkles",
+  "fa-cubes",
   "fa-ghost",
 ];
 
@@ -4163,7 +4163,7 @@ export default function GameStudioPage() {
               setSubTab("editor");
             }}
           >
-            <i class="fa-solid fa-wand-magic-sparkles"></i>
+            <i class="fa-solid fa-hammer"></i>
             <span>no-code 2d / 3d engine</span>
           </button>
 
@@ -4314,7 +4314,7 @@ export default function GameStudioPage() {
                   class="apps-custom-btn"
                   onClick={() => setSubTab("editor")}
                 >
-                  <i class="fa-solid fa-wand-magic-sparkles"></i>
+                  <i class="fa-solid fa-hammer"></i>
                   <span>open no-code game engine</span>
                 </button>
                 <button
@@ -5191,7 +5191,7 @@ export default function GameStudioPage() {
                     onClick={handleProceduralGenerateStage}
                     title="Auto-generate a rich playable level for this mode & world size!"
                   >
-                    <i class="fa-solid fa-wand-sparkles"></i>
+                    <i class="fa-solid fa-dice"></i>
                     <span>auto-gen</span>
                   </button>
                 </div>

@@ -6522,7 +6522,7 @@ export default function ChatModal() {
                   aria-label="Customize profile"
                   onClick={() => void handleOpenCustomizer()}
                 >
-                  <i class="fa-solid fa-wand-magic-sparkles"></i>
+                  <i class="fa-solid fa-sliders"></i>
                 </button>
               )}
 
@@ -7084,7 +7084,7 @@ export default function ChatModal() {
                 {replyingTo && (
                   <div class="chat-replying-bar">
                     <div class="chat-replying-bar-left">
-                      <i class="fa-solid fa-reply" style={{ color: "#c084fc" }}></i>
+                      <i class="fa-solid fa-reply" style={{ color: "var(--color-sublabel)" }}></i>
                       <span>
                         replying to{" "}
                         <strong>
@@ -7876,7 +7876,7 @@ export default function ChatModal() {
                             void handleOpenCustomizer();
                           }}
                         >
-                          <i class="fa-solid fa-wand-magic-sparkles"></i>
+                          <i class="fa-solid fa-pen"></i>
                           <span style={{ fontSize: "11px", fontWeight: 600 }}>customize</span>
                         </button>
                       )}
@@ -8099,7 +8099,7 @@ export default function ChatModal() {
                                 void handleOpenCustomizer();
                               }}
                             >
-                              <i class="fa-solid fa-wand-magic-sparkles"></i> edit look &amp; effects
+                              <i class="fa-solid fa-sliders"></i> edit look &amp; effects
                             </button>
                             <button
                               type="submit"
@@ -8969,7 +8969,7 @@ export default function ChatModal() {
                   <div class="chat-bg-preview-scrim" />
                   <div
                     class={`chat-entry-pill msg-pill-${userMetaMap.get(cloudUser.toLowerCase())?.customization?.msgPillStyle || "default"}`}
-                    style={{ position: "relative", zIndex: 1, fontSize: "12px", "--pill-accent": userMetaMap.get(cloudUser.toLowerCase())?.customization?.avatarColor || "#6366f1" } as any}
+                    style={{ position: "relative", zIndex: 1, fontSize: "12px", "--pill-accent": userMetaMap.get(cloudUser.toLowerCase())?.customization?.avatarColor || "#52525b" } as any}
                   >
                     <strong style={{ color: "#fff" }}>{cloudUser}</strong> · looking crisp over the background
                   </div>

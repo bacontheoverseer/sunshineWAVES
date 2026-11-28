@@ -622,7 +622,7 @@ export default function SettingsMenu() {
                   }, 140);
                 }}
               >
-                <i class="fa-solid fa-wand-magic-sparkles" /> customize profile
+                <i class="fa-solid fa-sliders" /> customize profile
               </button>
             </div>
             <div class="settings-item">
@@ -635,9 +635,9 @@ export default function SettingsMenu() {
                     letterSpacing: "0.05em",
                     padding: "2px 7px",
                     borderRadius: "999px",
-                    background: "rgba(168, 85, 247, 0.18)",
-                    border: "1px solid rgba(168, 85, 247, 0.45)",
-                    color: "#d8b4fe",
+                    background: "var(--bg-surface-5)",
+                    border: "1px solid var(--bg-surface-10)",
+                    color: "var(--color-sublabel)",
                     fontWeight: 600,
                   }}
                 >

@@ -148,7 +148,7 @@ export default function ImageCropModal({
       <div class="chat-crop-modal" onClick={(e) => e.stopPropagation()}>
         <div class="chat-crop-head">
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <i class="fa-solid fa-crop-simple" style={{ color: "#c084fc" }} />
+            <i class="fa-solid fa-crop-simple" style={{ color: "var(--text-primary)" }} />
             <span>
               adjust {kind === "avatar" ? "profile picture" : "banner"} placement
             </span>

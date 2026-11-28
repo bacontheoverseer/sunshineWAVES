@@ -30,7 +30,7 @@ export const ADDON_APPS_CATALOG: AddonAppDef[] = [
     name: "streamwatcher",
     tagline: "follow twitch & youtube streamers — auto-pops a draggable, resizable muted PiP when they go live",
     icon: "fa-tv",
-    accent: "#a855f7",
+    accent: "#e4e4e7",
     status: "ready",
   },
   {
@@ -38,15 +38,15 @@ export const ADDON_APPS_CATALOG: AddonAppDef[] = [
     name: "coming soon",
     tagline: "second operation cookie customization app — dropping next",
     icon: "fa-puzzle-piece",
-    accent: "#38bdf8",
+    accent: "#a1a1aa",
     status: "coming-soon",
   },
   {
     id: "addon_slot_3",
     name: "coming soon",
     tagline: "third operation cookie customization app — dropping next",
-    icon: "fa-sparkles",
-    accent: "#fbbf24",
+    icon: "fa-sliders",
+    accent: "#a1a1aa",
     status: "coming-soon",
   },
 ];

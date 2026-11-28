@@ -308,7 +308,7 @@ export default function ProfileCustomizerModal({
       <div class="chat-customizer-card" onClick={(e) => e.stopPropagation()}>
         <div class="chat-customizer-head">
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <i class="fa-solid fa-wand-magic-sparkles" style={{ color: "#c084fc" }} />
+            <i class="fa-solid fa-sliders" style={{ color: "var(--text-primary)" }} />
             <span style={{ fontWeight: 700, fontSize: "14px", textTransform: "lowercase" }}>
               customize account profile
             </span>
@@ -1020,7 +1020,7 @@ export default function ProfileCustomizerModal({
                             width: "9px",
                             height: "9px",
                             borderRadius: "999px",
-                            background: opt.id === "tinted" ? (custom.avatarColor || "#6366f1") : (opt.previewColor || "#181822"),
+                            background: opt.id === "tinted" ? (custom.avatarColor || "#52525b") : (opt.previewColor || "#181822"),
                             border: "1px solid rgba(255,255,255,0.28)",
                             flexShrink: 0,
                           }}
@@ -1175,7 +1175,7 @@ export default function ProfileCustomizerModal({
                 />
                 <div
                   class={`chat-entry-content chat-entry-pill msg-pill-${custom.msgPillStyle || "default"}`}
-                  style={{ "--pill-accent": custom.avatarColor || "#6366f1" } as any}
+                  style={{ "--pill-accent": custom.avatarColor || "#52525b" } as any}
                 >
                   <div class="chat-entry-header">
                     <span class={`chat-entry-author ${getNameClasses(custom)}`}>

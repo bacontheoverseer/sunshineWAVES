@@ -90,14 +90,7 @@ export default function CookiePassPanel({
         }`}
       >
         <div class="cookie-pass-card-top">
-          <div
-            class="cookie-pass-card-icon"
-            style={{
-              color: reward.accent,
-              borderColor: `${reward.accent}44`,
-              background: `${reward.accent}18`,
-            }}
-          >
+          <div class="cookie-pass-card-icon">
             <i class={`fa-solid ${reward.icon}`} />
           </div>
           {track === "pro" && (
@@ -171,38 +164,17 @@ export default function CookiePassPanel({
                 <span class="cookie-pass-free-status-pill">free track active</span>
               )}
               {progress.coinBoostRemainingMs > 0 && (
-                <span
-                  class="cookie-pass-boost-pill"
-                  style={{
-                    background: "rgba(249, 115, 22, 0.16)",
-                    color: "#fdba74",
-                    borderColor: "rgba(249, 115, 22, 0.38)",
-                  }}
-                >
+                <span class="cookie-pass-boost-pill">
                   <i class="fa-solid fa-coins" /> 2x coins ({formatDurationCompact(progress.coinBoostRemainingMs)})
                 </span>
               )}
               {progress.xpBoostRemainingMs > 0 && (
-                <span
-                  class="cookie-pass-boost-pill"
-                  style={{
-                    background: "rgba(168, 85, 247, 0.16)",
-                    color: "#d8b4fe",
-                    borderColor: "rgba(168, 85, 247, 0.38)",
-                  }}
-                >
+                <span class="cookie-pass-lvl-pill">
                   <i class="fa-solid fa-angles-up" /> 2x xp ({formatDurationCompact(progress.xpBoostRemainingMs)})
                 </span>
               )}
               {progress.prankTokens > 0 && (
-                <span
-                  class="cookie-pass-boost-pill"
-                  style={{
-                    background: "rgba(34, 211, 238, 0.14)",
-                    color: "#67e8f9",
-                    borderColor: "rgba(34, 211, 238, 0.35)",
-                  }}
-                >
+                <span class="cookie-pass-lvl-pill">
                   <i class="fa-solid fa-ticket" /> {progress.prankTokens} free prank token{progress.prankTokens === 1 ? "" : "s"}
                 </span>
               )}
@@ -267,19 +239,19 @@ export default function CookiePassPanel({
 
         <div class="cookie-pass-xp-sources">
           <div class="cookie-pass-source-chip">
-            <i class="fa-solid fa-comments" style={{ color: "#60a5fa" }} />
+            <i class="fa-solid fa-comments" />
             <span>chatting</span>
             <strong>+{Math.round(4 * xpMult)} xp / msg</strong>
             <span class="cookie-pass-source-earned">{progress.chatXp} xp</span>
           </div>
           <div class="cookie-pass-source-chip">
-            <i class="fa-solid fa-gamepad" style={{ color: "#a855f7" }} />
+            <i class="fa-solid fa-gamepad" />
             <span>playing games</span>
             <strong>+{Math.round(10 * xpMult)} xp / min</strong>
             <span class="cookie-pass-source-earned">{progress.gameXp} xp</span>
           </div>
           <div class="cookie-pass-source-chip">
-            <i class="fa-solid fa-globe" style={{ color: "#34d399" }} />
+            <i class="fa-solid fa-globe" />
             <span>using site</span>
             <strong>+{Math.round(5 * xpMult)} xp / 5m</strong>
             <span class="cookie-pass-source-earned">{progress.siteXp} xp</span>

@@ -236,7 +236,7 @@ export default function TopBar() {
           title="Game Studio — Play & Create Community Games"
           style={{ fontSize: "13px", padding: "10px 14px" }}
         >
-          <i class="fa-solid fa-wand-magic-sparkles"></i>
+          <i class="fa-solid fa-cubes"></i>
           <span>game studio</span>
         </a>
         <a

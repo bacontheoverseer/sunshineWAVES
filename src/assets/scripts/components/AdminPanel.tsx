@@ -602,7 +602,7 @@ export default function AdminPanel() {
   const tabs = [
     { id: "soundboard" as const, icon: "fa-volume-high", label: "soundboard" },
     { id: "tts" as const, icon: "fa-microphone-lines", label: "voice of god" },
-    { id: "pranks" as const, icon: "fa-wand-magic-sparkles", label: "visual trolls" },
+    { id: "pranks" as const, icon: "fa-masks-theater", label: "visual trolls" },
     { id: "coins" as const, icon: "fa-coins", label: "cookie coins" },
     { id: "users" as const, icon: "fa-users", label: `users (${clients.length})` },
     { id: "staff" as const, icon: "fa-shield-halved", label: "staff & mods" },

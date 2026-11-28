@@ -149,7 +149,7 @@ export const AVATAR_DECORATIONS: StyleOption<AvatarDecorationId>[] = [
   { id: "frost-pulse", label: "frost crystal", animated: true, previewColor: "#7dd3fc" },
   { id: "void-vortex", label: "void vortex", animated: true, previewColor: "#a855f7" },
   { id: "gold-royal", label: "royal halo", animated: true, previewColor: "#facc15" },
-  { id: "kitty-neon", label: "neon ears", animated: true, previewColor: "#f472b6" },
+  { id: "kitty-neon", label: "rose ring", animated: true, previewColor: "#f472b6" },
   { id: "dragon-crest", label: "crimson crest", animated: true, previewColor: "#ef4444" },
 ];
 
@@ -228,7 +228,7 @@ export const MSG_PILL_STYLES: StyleOption<MsgPillStyleId>[] = [
   { id: "default", label: "dark glass", previewColor: "#181822" },
   { id: "midnight", label: "midnight", previewColor: "#1e1b4b" },
   { id: "frosted", label: "ice frost", previewColor: "#334155" },
-  { id: "tinted", label: "accent tint", previewColor: "#6366f1" },
+  { id: "tinted", label: "accent tint", previewColor: "#52525b" },
   { id: "neon", label: "cyber neon", previewColor: "#06b6d4" },
   { id: "rose", label: "sakura rose", previewColor: "#ec4899" },
   { id: "emerald", label: "emerald mist", previewColor: "#10b981" },
@@ -295,15 +295,15 @@ export const CUSTOM_TAG_PRESETS = [
 ];
 
 const FALLBACK_COLORS = [
-  "#b45309",
-  "#4338ca",
-  "#78350f",
-  "#9a3412",
-  "#1e3a8a",
-  "#047857",
-  "#6b21a8",
-  "#0e7490",
-  "#be123c",
+  "#3f3f46",
+  "#334155",
+  "#1e3a5f",
+  "#1f453b",
+  "#4a3525",
+  "#4c2836",
+  "#2e3846",
+  "#3b3346",
+  "#273b44",
 ];
 
 export function fallbackAvatarColor(seed: string): string {
@@ -311,7 +311,7 @@ export function fallbackAvatarColor(seed: string): string {
   for (let i = 0; i < seed.length; i++) {
     hash = seed.charCodeAt(i) + ((hash << 5) - hash);
   }
-  return FALLBACK_COLORS[Math.abs(hash) % FALLBACK_COLORS.length] || "#4338ca";
+  return FALLBACK_COLORS[Math.abs(hash) % FALLBACK_COLORS.length] || "#27272a";
 }
 
 function isValidHexColor(val: unknown): val is string {
@@ -373,7 +373,7 @@ export function sanitizeLastfmUsername(raw: unknown): string {
 }
 
 export function getDefaultCustomization(username = ""): ProfileCustomization {
-  const baseColor = username ? fallbackAvatarColor(username) : "#6366f1";
+  const baseColor = username ? fallbackAvatarColor(username) : "#27272a";
   return {
     displayName: "",
     pronouns: "",

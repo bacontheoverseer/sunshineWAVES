@@ -505,7 +505,7 @@ export default function AppsPage() {
             onClick={() => handleLaunchApp(app.url)}
           >
             <div class="app-card-top">
-              <div class="app-icon-box" style={{ background: app.gradient }}>
+              <div class="app-icon-box">
                 <i class={app.icon}></i>
               </div>
               <span class="app-proxy-badge">proxy</span>

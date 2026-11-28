@@ -58,7 +58,7 @@ export const ADMIN_VISUAL_TROLLS: AdminTrollDef[] = [
   { id: "screen-flip", icon: "fa-rotate", title: "180° screen flip", desc: "turns the browser viewport upside down.", category: "classic" },
   { id: "bsod", icon: "fa-desktop", title: "fake windows bsod", desc: "flashes a convincing Windows blue screen of death.", category: "classic" },
   { id: "dvd-bounce", icon: "fa-compact-disc", title: "dvd screen bounce", desc: "bounces a neon COOKIE DVD logo & nudges the page on corner hits.", category: "classic" },
-  { id: "disco", icon: "fa-wand-magic-sparkles", title: "rainbow rave flash", desc: "turns the screen into a fast rainbow strobe disco.", category: "classic" },
+  { id: "disco", icon: "fa-bolt", title: "rainbow rave flash", desc: "turns the screen into a fast rainbow strobe disco.", category: "classic" },
   { id: "eyelash", icon: "fa-feather", title: "monitor eyelash", desc: "places a realistic curved hair on their screen.", category: "classic" },
   { id: "dead-pixel", icon: "fa-circle-dot", title: "dead pixel", desc: "places a bright red hot pixel on their display.", category: "classic" },
   { id: "fake-battery", icon: "fa-battery-empty", title: "low battery alert", desc: "shows a critical 3% low battery warning.", category: "classic" },

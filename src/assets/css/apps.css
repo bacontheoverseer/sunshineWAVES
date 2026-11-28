@@ -166,9 +166,11 @@ body.master-view #arrow-pointer {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 22px;
-  color: #fff;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+  font-size: 20px;
+  background-color: var(--bg-surface-5);
+  border: 1px solid var(--bg-surface-10);
+  color: var(--text-primary);
+  box-shadow: none;
   flex-shrink: 0;
 }
 
@@ -815,7 +817,7 @@ body.master-view #arrow-pointer {
 .cookie-pass-panel {
   padding: 20px !important;
   gap: 16px !important;
-  background: linear-gradient(160deg, var(--bg-surface-3) 0%, var(--bg-surface-2) 100%);
+  background: var(--bg-surface-2);
 }
 
 .cookie-pass-header {
@@ -840,10 +842,10 @@ body.master-view #arrow-pointer {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
-  color: #fff;
-  background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%);
-  box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
+  font-size: 17px;
+  color: var(--text-primary);
+  background: var(--bg-surface-5);
+  border: 1px solid var(--bg-surface-10);
   flex-shrink: 0;
 }
 
@@ -877,9 +879,9 @@ body.master-view #arrow-pointer {
 }
 
 .cookie-pass-season-pill {
-  background: rgba(99, 102, 241, 0.16);
-  color: #a5b4fc;
-  border: 1px solid rgba(99, 102, 241, 0.32);
+  background: var(--bg-surface-5);
+  color: var(--color-sublabel);
+  border: 1px solid var(--bg-surface-10);
 }
 
 .cookie-pass-lvl-pill {
@@ -954,7 +956,7 @@ body.master-view #arrow-pointer {
 .cookie-pass-progress-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #6366f1 0%, #a855f7 55%, #fbbf24 100%);
+  background: var(--btn-primary-bg);
   transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
   min-width: 4px;
 }
@@ -1017,7 +1019,7 @@ body.master-view #arrow-pointer {
 }
 
 .cookie-pass-legend-free {
-  color: #93c5fd;
+  color: var(--color-sublabel);
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1080,26 +1082,26 @@ body.master-view #arrow-pointer {
 }
 
 .cookie-pass-card.is-pro {
-  background: linear-gradient(155deg, rgba(42, 31, 14, 0.72) 0%, rgba(20, 18, 28, 0.88) 100%);
-  border-color: rgba(251, 191, 36, 0.24);
+  background: var(--bg-surface-3);
+  border-color: rgba(250, 204, 21, 0.18);
 }
 
 .cookie-pass-card.is-locked {
-  opacity: 0.78;
+  opacity: 0.72;
 }
 
 .cookie-pass-card.is-claimable {
-  border-color: rgba(96, 165, 250, 0.65);
-  box-shadow: 0 0 16px rgba(96, 165, 250, 0.2);
+  border-color: var(--border-focus);
+  background: var(--bg-surface-5);
 }
 
 .cookie-pass-card.is-pro.is-claimable {
-  border-color: rgba(251, 191, 36, 0.78);
-  box-shadow: 0 0 18px rgba(251, 191, 36, 0.26);
+  border-color: rgba(250, 204, 21, 0.45);
+  background: var(--bg-surface-4);
 }
 
 .cookie-pass-card.is-claimed {
-  border-color: rgba(74, 222, 128, 0.35);
+  border-color: rgba(74, 222, 128, 0.28);
 }
 
 .cookie-pass-card-top {
@@ -1113,11 +1115,18 @@ body.master-view #arrow-pointer {
   width: 32px;
   height: 32px;
   border-radius: 9px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--bg-surface-5);
+  border: 1px solid var(--bg-surface-10);
+  color: var(--text-primary);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
+  font-size: 13.5px;
+}
+
+.cookie-pass-card.is-pro .cookie-pass-card-icon {
+  color: #facc15;
+  border-color: rgba(250, 204, 21, 0.22);
 }
 
 .cookie-pass-free-pill,
@@ -1189,13 +1198,13 @@ body.master-view #arrow-pointer {
 }
 
 .cookie-pass-btn.is-claim-free {
-  background: linear-gradient(135deg, #3b82f6 0%, #6366f1 100%);
-  color: #fff;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
 }
 
 .cookie-pass-btn.is-claim-pro {
-  background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
-  color: #111;
+  background: #facc15;
+  color: #09090b;
 }
 
 .cookie-pass-btn.is-equip {
@@ -1245,7 +1254,7 @@ body.master-view #arrow-pointer {
 }
 
 .cookie-pass-connector.is-filled {
-  background: linear-gradient(90deg, #6366f1, #fbbf24);
+  background: rgba(255, 255, 255, 0.42);
 }
 
 .cookie-pass-connector.is-hidden {
@@ -1257,7 +1266,7 @@ body.master-view #arrow-pointer {
   height: 26px;
   border-radius: 999px;
   background: var(--bg-surface-4);
-  border: 2px solid rgba(255, 255, 255, 0.16);
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
   color: var(--color-sublabel);
   font-size: 11px;
   font-weight: 700;
@@ -1268,16 +1277,15 @@ body.master-view #arrow-pointer {
 }
 
 .cookie-pass-node.is-reached {
-  background: linear-gradient(135deg, #6366f1, #a855f7);
-  border-color: #c4b5fd;
-  color: #fff;
+  background: var(--bg-surface-6);
+  border-color: rgba(255, 255, 255, 0.36);
+  color: var(--text-primary);
 }
 
 .cookie-pass-node.is-current {
-  background: linear-gradient(135deg, #f59e0b, #fbbf24);
-  border-color: #fef08a;
-  color: #111;
-  box-shadow: 0 0 12px rgba(251, 191, 36, 0.55);
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
 }
 
 /* ─────────────────────────────────────────────────────────────
@@ -1291,8 +1299,8 @@ body.master-view #arrow-pointer {
   border-radius: 18px;
   overflow: hidden;
   background: rgba(12, 12, 18, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(168, 85, 247, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.62);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   user-select: none;
@@ -1300,8 +1308,8 @@ body.master-view #arrow-pointer {
 }
 
 .streamwatcher-window.is-interacting {
-  border-color: rgba(192, 132, 252, 0.72);
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72), 0 0 20px rgba(168, 85, 247, 0.32);
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72);
 }
 
 .streamwatcher-header {
@@ -1409,7 +1417,7 @@ body.master-view #arrow-pointer {
 }
 
 .streamwatcher-input:focus {
-  border-color: rgba(192, 132, 252, 0.65);
+  border-color: rgba(255, 255, 255, 0.32);
 }
 
 .streamwatcher-go-btn {
@@ -1417,8 +1425,8 @@ body.master-view #arrow-pointer {
   height: 30px;
   border-radius: 10px;
   border: none;
-  background: linear-gradient(135deg, #9333ea 0%, #6366f1 100%);
-  color: #fff;
+  background: var(--btn-primary-bg, #f4f4f5);
+  color: var(--btn-primary-text, #09090b);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -1457,8 +1465,8 @@ body.master-view #arrow-pointer {
 }
 
 .streamwatcher-recent-chip:hover {
-  background: rgba(168, 85, 247, 0.22);
-  border-color: rgba(192, 132, 252, 0.45);
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.24);
 }
 
 .streamwatcher-stage {
@@ -1497,7 +1505,7 @@ body.master-view #arrow-pointer {
 
 .streamwatcher-empty i {
   font-size: 24px;
-  color: #c084fc;
+  color: var(--color-sublabel);
 }
 
 .streamwatcher-empty-title {
@@ -1534,7 +1542,7 @@ body.master-view #arrow-pointer {
 }
 
 .streamwatcher-resize-handle:hover {
-  background: rgba(168, 85, 247, 0.55);
+  background: rgba(255, 255, 255, 0.16);
   color: #fff;
 }
 
@@ -1547,7 +1555,7 @@ body.master-view #arrow-pointer {
   padding: 6px 8px 6px 12px;
   border-radius: 999px;
   background: rgba(16, 16, 24, 0.92);
-  border: 1px solid rgba(192, 132, 252, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
@@ -1594,8 +1602,8 @@ body.master-view #arrow-pointer {
   gap: 12px;
   padding: 18px;
   border-radius: 18px;
-  background: rgba(15, 15, 22, 0.96);
-  border: 1px solid rgba(192, 132, 252, 0.28);
+  background: var(--bg-surface-2, rgba(15, 15, 22, 0.96));
+  border: 1px solid var(--bg-surface-10, rgba(255, 255, 255, 0.12));
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
 }
 
@@ -1610,12 +1618,13 @@ body.master-view #arrow-pointer {
   width: 38px;
   height: 38px;
   border-radius: 11px;
-  background: linear-gradient(135deg, #9333ea 0%, #6366f1 100%);
-  color: #fff;
+  background: var(--bg-surface-5, rgba(255, 255, 255, 0.08));
+  border: 1px solid var(--bg-surface-10, rgba(255, 255, 255, 0.12));
+  color: var(--text-primary, #fff);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 16px;
+  font-size: 15px;
   flex-shrink: 0;
 }
 
@@ -1642,8 +1651,8 @@ body.master-view #arrow-pointer {
   border: none;
   border-radius: 10px;
   padding: 0 14px;
-  background: linear-gradient(135deg, #9333ea 0%, #6366f1 100%);
-  color: #fff;
+  background: var(--btn-primary-bg, #f4f4f5);
+  color: var(--btn-primary-text, #09090b);
   font-size: 12px;
   font-weight: 600;
   font-family: inherit;
@@ -1791,12 +1800,11 @@ body.master-view #arrow-pointer {
 }
 
 .streamwatcher-watch-btn {
-  border: none;
   border-radius: 999px;
   padding: 5px 11px;
-  background: rgba(168, 85, 247, 0.24);
-  border: 1px solid rgba(192, 132, 252, 0.48);
-  color: #f3e8ff;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f4f4f5;
   font-size: 11px;
   font-weight: 600;
   font-family: inherit;
@@ -1808,7 +1816,7 @@ body.master-view #arrow-pointer {
 }
 
 .streamwatcher-watch-btn:hover {
-  background: rgba(168, 85, 247, 0.42);
+  background: rgba(255, 255, 255, 0.16);
 }
 
 .streamwatcher-hover-mute-btn {
@@ -1837,8 +1845,8 @@ body.master-view #arrow-pointer {
 }
 
 .streamwatcher-hover-mute-btn.is-muted {
-  background: rgba(147, 51, 234, 0.88);
-  border-color: rgba(216, 180, 254, 0.55);
+  background: rgba(24, 24, 32, 0.94);
+  border-color: rgba(255, 255, 255, 0.34);
 }
 
 .streamwatcher-hover-mute-btn:hover {

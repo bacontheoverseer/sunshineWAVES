@@ -1842,7 +1842,7 @@ function showOxiumPromoToast(promo: {
   link.rel = "noopener noreferrer";
   link.textContent = "click here for links";
   link.style.cssText =
-    "flex:1;text-align:center;text-decoration:none;background:#6366f1;color:#fff;padding:6px 10px;border-radius:8px;font-size:11px;font-weight:600;";
+    "flex:1;text-align:center;text-decoration:none;background:#f4f4f5;color:#09090b;padding:6px 10px;border-radius:8px;font-size:11px;font-weight:600;";
 
   const close = document.createElement("button");
   close.type = "button";

@@ -37,7 +37,7 @@ const SUBVIEW_CLASSES = [
 ];
 
 const VIBE_OPTIONS: ReadonlyArray<readonly [CollectibleVibe, string]> = [
-  ["auraful", "auraful ✦"],
+  ["auraful", "featured"],
   ["all", "all"],
   ["anime", "anime"],
   ["cyber", "cyber / neon"],
@@ -431,7 +431,7 @@ export default function HomepageDecorations() {
           <div id="home-decor-editor" class="home-decor-editor">
             <div class="home-decor-editor-head">
               <div class="home-decor-editor-title">
-                <i class="fa-solid fa-wand-magic-sparkles" />
+                <i class="fa-solid fa-shapes" />
                 <span>homepage decor</span>
                 <span class="home-decor-beta-tag">beta</span>
               </div>
@@ -673,7 +673,7 @@ export default function HomepageDecorations() {
                       setSelectedId(starter[0]?.id || null);
                     }}
                   >
-                    starter aura
+                    starter preset
                   </button>
                 </div>
               </div>
@@ -714,7 +714,7 @@ export default function HomepageDecorations() {
           onClick={() => setEditMode((v) => !v)}
           title="Customize Homepage Decorations (Beta)"
         >
-          <i class="fa-solid fa-wand-magic-sparkles" />
+          <i class="fa-solid fa-shapes" />
           <span>{editMode ? "close editor" : "home decor (beta)"}</span>
         </button>
       </div>

@@ -19,15 +19,21 @@ interface UserAvatarProps {
 export function UserAvatar({
   username,
   custom,
-  fallbackColor = "#4338ca",
+  fallbackColor = "#27272a",
   className = "chat-entry-avatar",
   opacity,
   title,
   onClick,
   children,
 }: UserAvatarProps) {
-  const bg1 = custom?.avatarColor || fallbackColor;
+  const rawBg1 = custom?.avatarColor || fallbackColor;
+  const bg1 = rawBg1.toLowerCase() === "#6366f1" || rawBg1.toLowerCase() === "#4338ca" ? "#334155" : rawBg1;
   const bg2 = custom?.avatarSecondary || "#18181b";
+  const hasCustomGradient = Boolean(
+    custom?.avatarSecondary &&
+      custom.avatarSecondary.toLowerCase() !== "#18181b" &&
+      custom.avatarSecondary.toLowerCase() !== bg1.toLowerCase(),
+  );
   const mediaSrc = custom?.avatarUrl ? getSafeMediaProxySrc(custom.avatarUrl) : "";
   const decUrl = custom?.decorationUrl ? getSafeMediaProxySrc(custom.decorationUrl) : "";
   const dec =
@@ -40,7 +46,7 @@ export function UserAvatar({
       class={className}
       style={{
         position: "relative",
-        background: `linear-gradient(135deg, ${bg1}, ${bg2})`,
+        background: hasCustomGradient ? `linear-gradient(135deg, ${bg1}, ${bg2})` : bg1,
         ...(opacity !== undefined ? { opacity } : {}),
         ...(onClick ? { cursor: "pointer" } : {}),
       }}

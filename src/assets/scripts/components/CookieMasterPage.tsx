@@ -713,8 +713,6 @@ export default function CookieMasterPage() {
         style={{
           padding: "24px",
           gap: "20px",
-          background:
-            "linear-gradient(145deg, var(--bg-surface-3) 0%, var(--bg-surface-2) 100%)",
         }}
       >
         <div
@@ -734,8 +732,8 @@ export default function CookieMasterPage() {
                   width: "44px",
                   height: "44px",
                   borderRadius: "12px",
-                  fontSize: "20px",
-                  background: "linear-gradient(135deg, #f59e0b 0%, #d97706 100%)",
+                  fontSize: "19px",
+                  color: "#facc15",
                 }}
               >
                 <i class="fa-solid fa-crown"></i>
@@ -951,7 +949,7 @@ export default function CookieMasterPage() {
                 class="app-icon-box"
                 style={{ width: "34px", height: "34px", borderRadius: "10px", fontSize: "15px" }}
               >
-                <i class="fa-solid fa-wand-magic-sparkles"></i>
+                <i class="fa-solid fa-bolt"></i>
               </div>
               <h3 class="app-card-title" style={{ fontSize: "14px" }}>
                 pro cookie pass &amp; 1.5x xp

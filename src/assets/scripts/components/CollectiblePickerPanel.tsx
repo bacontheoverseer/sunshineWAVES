@@ -28,7 +28,7 @@ interface CollectiblePickerPanelProps {
 
 const VIBE_OPTIONS: ReadonlyArray<readonly [CollectibleVibe, string]> = [
   ["all", "all"],
-  ["auraful", "auraful ✦"],
+  ["auraful", "featured"],
   ["dark", "dark / goth"],
   ["anime", "anime"],
   ["cyber", "cyber / neon"],
@@ -154,7 +154,7 @@ export default function CollectiblePickerPanel({
           <input
             type="text"
             class="chat-collectible-search"
-            placeholder={`search through ${counts[kind]} ${nounPlural}... ╮(╯▽╰)╭`}
+            placeholder={`search ${counts[kind]} ${nounPlural}...`}
             value={query}
             onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
           />
@@ -209,7 +209,7 @@ export default function CollectiblePickerPanel({
                     onPatch({ decorationUrl: fullUrl, avatarDecoration: "none" })
                   }
                 >
-                  {d.a ? <span class="chat-collectible-aura-dot">✦</span> : null}
+                  {d.a ? <span class="chat-collectible-aura-dot" title="Featured" /> : null}
                   <div class="chat-collectible-thumb-box">
                     <img
                       src={getSafeMediaProxySrc(fullUrl)}
@@ -239,7 +239,7 @@ export default function CollectiblePickerPanel({
                     onPatch({ profileEffectUrl: primaryUrl, profileEffect: "none" })
                   }
                 >
-                  {ef.a ? <span class="chat-collectible-aura-dot">✦</span> : null}
+                  {ef.a ? <span class="chat-collectible-aura-dot" title="Featured" /> : null}
                   <div class="chat-collectible-thumb-box">
                     <img
                       src={getSafeMediaProxySrc(active ? primaryUrl : thumbUrl)}
@@ -268,7 +268,7 @@ export default function CollectiblePickerPanel({
                     onPatch({ nameplateUrl: fullUrl, nameplate: "none" })
                   }
                 >
-                  {np.a ? <span class="chat-collectible-aura-dot">✦</span> : null}
+                  {np.a ? <span class="chat-collectible-aura-dot" title="Featured" /> : null}
                   <div class="chat-collectible-thumb-box">
                     <img
                       src={getSafeMediaProxySrc(fullUrl)}
@@ -293,7 +293,7 @@ export default function CollectiblePickerPanel({
                 title={fr.n}
                 onClick={() => onPatch({ cardFrameId: fr.id, cardFrameUrl: "" })}
               >
-                {fr.a ? <span class="chat-collectible-aura-dot">✦</span> : null}
+                {fr.a ? <span class="chat-collectible-aura-dot" title="Featured" /> : null}
                 <div class="chat-collectible-thumb-box">
                   {fr.l.map(([slot, rawU]) => {
                     const expanded = expandCollectibleUrl(rawU);

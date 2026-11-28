@@ -285,7 +285,7 @@ export const WEAPON_OPTIONS: {
 }[] = [
   { id: "blaster", label: "plasma blaster", icon: "fa-crosshairs", desc: "balanced rapid energy bolts" },
   { id: "shotgun", label: "tri-scatter", icon: "fa-burst", desc: "3-way spread burst; shreds crowds" },
-  { id: "laser", label: "pierce railbeam", icon: "fa-wand-magic-sparkles", desc: "instant high-velocity piercing beam" },
+  { id: "laser", label: "pierce railbeam", icon: "fa-bolt-lightning", desc: "instant high-velocity piercing beam" },
   { id: "boomerang", label: "cyber chakram", icon: "fa-compact-disc", desc: "curves back to hero & hits twice" },
   { id: "grenade", label: "demo launcher", icon: "fa-bomb", desc: "arcing AoE blast; breaks bricks & TNT" },
   { id: "sword", label: "energy katana", icon: "fa-khanda", desc: "close cleave that deflects enemy shots!" },

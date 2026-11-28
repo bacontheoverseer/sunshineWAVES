@@ -79,7 +79,7 @@ const TOUR_STEPS: TourStep[] = [
         detail: "real-time channels, dms, group chats, gifs, images & webrtc voice rooms",
       },
       {
-        icon: "fa-wand-magic-sparkles",
+        icon: "fa-sliders",
         label: "deep customization",
         detail: "12 site themes, animated profile cards, last.fm scrobbling & homepage decor",
       },
@@ -170,7 +170,7 @@ const TOUR_STEPS: TourStep[] = [
   {
     id: "studio-shop",
     category: "studio & coins",
-    icon: "fa-wand-magic-sparkles",
+    icon: "fa-cubes",
     title: "game studio & cookie coin shop",
     description:
       "build and share your own mini-games in Game Studio, earn Cookie Coins as you play, and unlock live shop effects.",
@@ -261,7 +261,7 @@ const TOUR_STEPS: TourStep[] = [
     padding: 8,
     action: {
       label: "customize profile",
-      icon: "fa-wand-magic-sparkles",
+      icon: "fa-sliders",
       run: () => {
         window.setTimeout(() => {
           window.dispatchEvent(new CustomEvent("openProfileCustomizer"));
@@ -306,7 +306,7 @@ const TOUR_STEPS: TourStep[] = [
         detail: "catppuccin, dracula, synthwave, tokyo night, nord, sakura & more",
       },
       {
-        icon: "fa-wand-sparkles",
+        icon: "fa-shapes",
         label: "homepage decorations (beta)",
         detail: "drag, resize, rotate & layer up to 12 animated collectibles on home",
       },

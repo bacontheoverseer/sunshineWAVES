@@ -129,9 +129,7 @@ export function ProfileEffectLayer({
               key={idx}
               class="chat-effect-particle star-sparkle"
               style={{ ...styleVars, top: s.top }}
-            >
-              ✦
-            </span>
+            />
           ) : (
             <span key={idx} class="chat-effect-particle petal-white" style={styleVars} />
           );
@@ -147,9 +145,7 @@ export function ProfileEffectLayer({
               key={idx}
               class="chat-effect-particle star-sparkle"
               style={{ ...styleVars, top: s.top }}
-            >
-              {idx % 2 === 0 ? "✦" : "✧"}
-            </span>
+            />
           );
         }
 
@@ -182,9 +178,7 @@ export function ProfileEffectLayer({
 
         if (effect === "snowflakes") {
           return (
-            <span key={idx} class="chat-effect-particle snow-flake" style={styleVars}>
-              ❄
-            </span>
+            <span key={idx} class="chat-effect-particle snow-flake" style={styleVars} />
           );
         }
 

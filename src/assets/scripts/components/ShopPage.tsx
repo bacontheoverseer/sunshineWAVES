@@ -130,7 +130,7 @@ const SHOP_ITEMS: ShopTrollItem[] = [
     desc: "turns the target user's screen into a rainbow disco strobe for 7 seconds",
     cost: 70,
     category: "visual",
-    icon: "fa-wand-magic-sparkles",
+    icon: "fa-bolt",
     action: "effect",
     data: { effect: "disco", duration: 7000 },
   },
