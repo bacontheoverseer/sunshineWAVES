@@ -4278,8 +4278,8 @@ export default function ChatModal() {
 
     setIsSending(true);
     try {
-      if (text && selfRole !== "owner") {
-        const modResult = await moderateChatMessage(text);
+      if (text) {
+        const modResult = await moderateChatMessage(text, { openaiOnly: selfRole === "owner" });
         if (modResult.blocked) {
           notifyToast(modResult.reason || "message blocked by openai moderation", "error");
           setIsSending(false);
@@ -4475,8 +4475,8 @@ export default function ChatModal() {
       }
       setSavingEdit(true);
       try {
-        if (cleanText && selfRole !== "owner") {
-          const modResult = await moderateChatMessage(cleanText);
+        if (cleanText) {
+          const modResult = await moderateChatMessage(cleanText, { openaiOnly: selfRole === "owner" });
           if (modResult.blocked) {
             notifyToast(modResult.reason || "edited message blocked by moderation", "error");
             return;

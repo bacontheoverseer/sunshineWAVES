@@ -238,31 +238,37 @@ export function checkSpamAutomod(rawText: string): FilterResult {
   return { blocked: false };
 }
 
-export async function moderateChatMessage(text: string): Promise<FilterResult> {
+export async function moderateChatMessage(
+  text: string,
+  options?: { openaiOnly?: boolean },
+): Promise<FilterResult> {
   if (!text || !text.trim()) return { blocked: false };
+  const openaiOnly = Boolean(options?.openaiOnly);
 
-  // 0. Fast local Spam AutoMod check (applies in public channels, private DMs, group chats, & Game Space)
-  const spamCheck = checkSpamAutomod(text);
-  if (spamCheck.blocked) {
-    return { ...spamCheck, provider: "automod-spam" };
-  }
+  if (!openaiOnly) {
+    // 0. Fast local Spam AutoMod check (applies in public channels, private DMs, group chats, & Game Space)
+    const spamCheck = checkSpamAutomod(text);
+    if (spamCheck.blocked) {
+      return { ...spamCheck, provider: "automod-spam" };
+    }
 
-  // 1. Fast local check for Adult / Gambling / Malware links
-  const baseCheck = checkContent(text);
-  if (baseCheck.blocked) {
-    return { ...baseCheck, provider: "openai-local-guard" };
-  }
+    // 1. Fast local check for Adult / Gambling / Malware links
+    const baseCheck = checkContent(text);
+    if (baseCheck.blocked) {
+      return { ...baseCheck, provider: "openai-local-guard" };
+    }
 
-  // 2. Fast local check for OpenAI severe harm categories (excluding swear words)
-  for (const rule of OPENAI_SEVERE_HARM_RULES) {
-    for (const rx of rule.patterns) {
-      if (rx.test(text)) {
-        return {
-          blocked: true,
-          category: rule.category,
-          reason: rule.reason,
-          provider: "openai-moderation-policy",
-        };
+    // 2. Fast local check for OpenAI severe harm categories (excluding swear words)
+    for (const rule of OPENAI_SEVERE_HARM_RULES) {
+      for (const rx of rule.patterns) {
+        if (rx.test(text)) {
+          return {
+            blocked: true,
+            category: rule.category,
+            reason: rule.reason,
+            provider: "openai-moderation-policy",
+          };
+        }
       }
     }
   }
@@ -272,7 +278,7 @@ export async function moderateChatMessage(text: string): Promise<FilterResult> {
     const res = await fetch("/api/chat/moderate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, openaiOnly }),
     });
     if (res.ok) {
       const data = await res.json();
@@ -285,5 +291,5 @@ export async function moderateChatMessage(text: string): Promise<FilterResult> {
     }
   } catch {}
 
-  return { blocked: false, provider: "local-moderation" };
+  return { blocked: false, provider: openaiOnly ? "openai" : "local-moderation" };
 }

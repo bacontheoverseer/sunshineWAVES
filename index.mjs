@@ -7685,20 +7685,23 @@ const SEVERE_MODERATION_RULES = [
   },
 ];
 
-async function moderateTextWithOpenAI(text) {
+async function moderateTextWithOpenAI(text, options = {}) {
   const clean = (text || "").trim();
   if (!clean) return { blocked: false, flagged: false };
+  const openaiOnly = Boolean(options?.openaiOnly);
 
   // 1. Check local severe moderation rules first (never blocks normal swear words)
-  for (const rule of SEVERE_MODERATION_RULES) {
-    if (rule.regex.test(clean)) {
-      return {
-        blocked: true,
-        flagged: true,
-        category: rule.category,
-        reason: rule.reason,
-        provider: "local-moderation",
-      };
+  if (!openaiOnly) {
+    for (const rule of SEVERE_MODERATION_RULES) {
+      if (rule.regex.test(clean)) {
+        return {
+          blocked: true,
+          flagged: true,
+          category: rule.category,
+          reason: rule.reason,
+          provider: "local-moderation",
+        };
+      }
     }
   }
 
@@ -8309,8 +8312,8 @@ app.get("/api/chat/lastfm", async (req, res) => {
 
 app.post("/api/chat/moderate", async (req, res) => {
   try {
-    const { text } = req.body || {};
-    const result = await moderateTextWithOpenAI(text);
+    const { text, openaiOnly } = req.body || {};
+    const result = await moderateTextWithOpenAI(text, { openaiOnly: Boolean(openaiOnly) });
     res.json({ success: true, configured: isOpenAIModerationConfigured(), ...result });
   } catch (err) {
     res.status(500).json({ success: false, blocked: false, flagged: false, error: err.message });
@@ -10247,8 +10250,8 @@ app.post("/api/chat/send", async (req, res) => {
       .join(" ")
       .trim();
     const isOwnerSender = Boolean(authUser && OWNER_USERNAMES.has(authUser.username.toLowerCase()));
-    if (textToModerate && !isOwnerSender) {
-      const mod = await moderateTextWithOpenAI(textToModerate);
+    if (textToModerate) {
+      const mod = await moderateTextWithOpenAI(textToModerate, { openaiOnly: isOwnerSender });
       if (mod.flagged) {
         return res.status(400).json({
           success: false,
@@ -10482,8 +10485,8 @@ app.post("/api/chat/edit", async (req, res) => {
     }
 
     const isOwnerEditor = OWNER_USERNAMES.has(authUser.username.toLowerCase());
-    if (cleanText && !isOwnerEditor) {
-      const mod = await moderateTextWithOpenAI(cleanText);
+    if (cleanText) {
+      const mod = await moderateTextWithOpenAI(cleanText, { openaiOnly: isOwnerEditor });
       if (mod.flagged) {
         return res.status(400).json({
           success: false,
