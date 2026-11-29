@@ -1575,6 +1575,7 @@ const MAX_CUSTOM_HTML_BYTES = 5 * 1024 * 1024;
 const customStudios = [];
 let studioGamesRemoteSyncedAt = 0;
 let studioStudiosRemoteSyncedAt = 0;
+const ECONOMY_CONFIG_KV_KEY = "shop_pricing_config_v1";
 const CHAT_META_KV_KEYS = [
   "staff_moderators_v1",
   "goat_users_v1",
@@ -1598,6 +1599,7 @@ const CHAT_META_KV_KEYS = [
   "user_recovery_questions_v1",
   "pending_coin_grants_v1",
   "coin_claim_cooldowns_v1",
+  ECONOMY_CONFIG_KV_KEY,
   STUDIO_GAMES_KV_KEY,
   STUDIO_PROFILES_KV_KEY,
   OXIUM_PARTNERS_KV_KEY,
@@ -6682,6 +6684,417 @@ function deliverCoinGrant({
   }
   return { grantId, amount: cleanAmount, delivered, queued: false };
 }
+
+const DEFAULT_ECONOMY_CONFIG = {
+  shopPrices: {
+    "vine-boom": 20,
+    "metal-pipe": 25,
+    "fbi-open-up": 35,
+    "airhorn": 30,
+    "emotional-damage": 25,
+    "fart-reverb": 20,
+    "barrel-roll": 40,
+    "earthquake": 50,
+    "flip-screen": 60,
+    "disco-rave": 70,
+    "dvd-bounce": 75,
+    "matrix-rain": 65,
+    "fake-bsod": 95,
+    "custom-tts": 55,
+  },
+  adFreePrices: {
+    "ad-free-2d": 5000,
+    "ad-free-7d": 14000,
+    "ad-free-30d": 45000,
+  },
+  cookieMaster: {
+    coinPrice: 5000,
+    priceMonthly: 2,
+    dailyCoins: 1000,
+    durationDays: 30,
+  },
+  shopSalePercent: 0,
+  updatedAt: 0,
+};
+
+function sanitizeIntPrice(val, fallback, min = 0, max = 10000000) {
+  const n = Math.floor(Number(val));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function sanitizeEconomyConfig(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const shopPrices = {};
+  for (const [id, defVal] of Object.entries(DEFAULT_ECONOMY_CONFIG.shopPrices)) {
+    shopPrices[id] = sanitizeIntPrice(src?.shopPrices?.[id], defVal, 0, 1000000);
+  }
+  const adFreePrices = {};
+  for (const [id, defVal] of Object.entries(DEFAULT_ECONOMY_CONFIG.adFreePrices)) {
+    adFreePrices[id] = sanitizeIntPrice(src?.adFreePrices?.[id], defVal, 0, 10000000);
+  }
+  const cmSrc = src?.cookieMaster && typeof src.cookieMaster === "object" ? src.cookieMaster : {};
+  const rawMonthly = Number(cmSrc.priceMonthly);
+  const priceMonthly =
+    Number.isFinite(rawMonthly) && rawMonthly >= 0 && rawMonthly <= 999
+      ? Math.round(rawMonthly * 100) / 100
+      : DEFAULT_ECONOMY_CONFIG.cookieMaster.priceMonthly;
+  const cookieMaster = {
+    coinPrice: sanitizeIntPrice(cmSrc.coinPrice, DEFAULT_ECONOMY_CONFIG.cookieMaster.coinPrice, 0, 10000000),
+    priceMonthly,
+    dailyCoins: sanitizeIntPrice(cmSrc.dailyCoins, DEFAULT_ECONOMY_CONFIG.cookieMaster.dailyCoins, 0, 1000000),
+    durationDays: sanitizeIntPrice(cmSrc.durationDays, DEFAULT_ECONOMY_CONFIG.cookieMaster.durationDays, 1, 3650),
+  };
+  const shopSalePercent = sanitizeIntPrice(src?.shopSalePercent, 0, 0, 90);
+  return {
+    shopPrices,
+    adFreePrices,
+    cookieMaster,
+    shopSalePercent,
+    updatedAt: Number(src?.updatedAt) || 0,
+  };
+}
+
+function getEconomyConfig() {
+  const saved = kvGetJson(ECONOMY_CONFIG_KV_KEY, null);
+  return sanitizeEconomyConfig(saved);
+}
+
+function saveEconomyConfig(next) {
+  const clean = sanitizeEconomyConfig({ ...next, updatedAt: Date.now() });
+  kvSetJson(ECONOMY_CONFIG_KV_KEY, clean);
+  return clean;
+}
+
+app.get("/api/economy/config", async (_req, res) => {
+  await ensureChatMetaReadyAsync();
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.json({ success: true, config: getEconomyConfig() });
+});
+
+app.get("/api/admin/economy", verifyAdmin, async (_req, res) => {
+  await ensureChatMetaReadyAsync();
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.json({
+    success: true,
+    config: getEconomyConfig(),
+    defaults: DEFAULT_ECONOMY_CONFIG,
+  });
+});
+
+app.post("/api/admin/economy", verifyAdmin, async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    let next;
+    if (body.reset === true) {
+      next = saveEconomyConfig(DEFAULT_ECONOMY_CONFIG);
+    } else {
+      const cur = getEconomyConfig();
+      next = saveEconomyConfig({
+        shopPrices: { ...cur.shopPrices, ...(body.shopPrices || {}) },
+        adFreePrices: { ...cur.adFreePrices, ...(body.adFreePrices || {}) },
+        cookieMaster: { ...cur.cookieMaster, ...(body.cookieMaster || {}) },
+        shopSalePercent:
+          body.shopSalePercent !== undefined ? body.shopSalePercent : cur.shopSalePercent,
+      });
+    }
+    recordStaffAction({
+      action: "admin_update_economy",
+      actor: { username: ADMIN_USERNAME, role: "owner" },
+      targetUsername: "system",
+      details: body.reset
+        ? "reset shop & cookie master pricing to defaults"
+        : `updated pricing (cm: ${next.cookieMaster.coinPrice}c / $${next.cookieMaster.priceMonthly}, sale: ${next.shopSalePercent}%)`,
+    });
+    broadcastToClients({ type: "economy-config:updated", config: next }, "all");
+    res.json({ success: true, config: next });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to update economy config" });
+  }
+});
+
+app.post("/api/admin/cookie-master", verifyAdmin, async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const action = String(req.body?.action || "grant").trim().toLowerCase();
+    const rawUsername = String(req.body?.username || "").trim().replace(/^@/, "");
+    if (!rawUsername) {
+      return res.status(400).json({ success: false, error: "Username is required" });
+    }
+    const userLower = rawUsername.toLowerCase();
+    const now = Date.now();
+
+    if (action === "revoke") {
+      const existing = await findActiveStripeSubscription({ username: rawUsername }).catch(() => null);
+      if (existing) {
+        await persistStripeSubscriptionRecord({
+          ...existing,
+          status: "cancelled",
+          expiresAt: now - 1000,
+          cancelledAt: new Date(now).toISOString(),
+          verifiedAt: now,
+        });
+      }
+      for (const [, client] of liveClients.entries()) {
+        if ((client.username || "").toLowerCase() === userLower) {
+          try {
+            client.res.write(`data: ${JSON.stringify({ type: "cookie-master:revoke", from: ADMIN_USERNAME })}\n\n`);
+          } catch {}
+        }
+      }
+      recordStaffAction({
+        action: "admin_revoke_cookie_master",
+        actor: { username: ADMIN_USERNAME, role: "owner" },
+        targetUsername: rawUsername,
+        details: `revoked cookie master from @${rawUsername}`,
+      });
+      return res.json({ success: true, action: "revoke", username: rawUsername });
+    }
+
+    const days = Math.max(1, Math.min(36500, Math.floor(Number(req.body?.days) || 30)));
+    const durationMs = days * 24 * 60 * 60 * 1000;
+    const existing = await findActiveStripeSubscription({ username: rawUsername }).catch(() => null);
+    const baseExpiry = existing && existing.expiresAt > now ? existing.expiresAt : now;
+    const nextExpiresAt = baseExpiry + durationMs;
+    const subId = `admin_cm_${now}_${Math.random().toString(36).slice(2, 8)}`;
+
+    await persistStripeSubscriptionRecord({
+      subscriptionId: subId,
+      checkoutSessionId: subId,
+      invoiceId: subId,
+      customerId: `admin_${userLower}`,
+      emailLower: "",
+      userNameLower: userLower,
+      customUsernameLower: userLower,
+      claimedUsernameLower: userLower,
+      priceId: `admin_${days}d`,
+      productId: "cookie_master_admin",
+      tierName: "Cookie Master (Admin Grant)",
+      status: "active",
+      managedPayments: false,
+      customerPortalUrl: "",
+      amount: 0,
+      verifiedAt: now,
+      expiresAt: nextExpiresAt,
+      cancelledAt: null,
+    });
+
+    let deliveredOnline = 0;
+    for (const [, client] of liveClients.entries()) {
+      if ((client.username || "").toLowerCase() === userLower) {
+        try {
+          client.res.write(
+            `data: ${JSON.stringify({
+              type: "cookie-master:grant",
+              from: ADMIN_USERNAME,
+              subscriptionId: subId,
+              expiresAt: nextExpiresAt,
+              days,
+            })}\n\n`,
+          );
+          deliveredOnline++;
+        } catch {}
+      }
+    }
+
+    recordStaffAction({
+      action: "admin_grant_cookie_master",
+      actor: { username: ADMIN_USERNAME, role: "owner" },
+      targetUsername: rawUsername,
+      details: `granted ${days} day(s) of cookie master to @${rawUsername}`,
+    });
+
+    res.json({
+      success: true,
+      action: "grant",
+      username: rawUsername,
+      days,
+      expiresAt: nextExpiresAt,
+      deliveredOnline,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to update Cookie Master" });
+  }
+});
+
+app.post("/api/admin/announce", verifyAdmin, (req, res) => {
+  try {
+    const action = String(req.body?.action || "toast").trim().toLowerCase();
+    const target = String(req.body?.target || "all").trim();
+    if (action === "reload") {
+      const delivered = broadcastToClients(
+        { type: "admin:reload", from: ADMIN_USERNAME, timestamp: Date.now() },
+        target,
+      );
+      recordStaffAction({
+        action: "admin_force_reload",
+        actor: { username: ADMIN_USERNAME, role: "owner" },
+        targetUsername: target,
+        details: `triggered remote reload for ${target} (${delivered} client(s))`,
+      });
+      return res.json({ success: true, delivered, action: "reload" });
+    }
+    const message = String(req.body?.message || "").trim().slice(0, 280);
+    const severity = ["info", "warning", "success", "error"].includes(String(req.body?.severity || ""))
+      ? String(req.body.severity)
+      : "info";
+    if (!message) {
+      return res.status(400).json({ success: false, error: "Announcement message is required" });
+    }
+    const delivered = broadcastToClients(
+      {
+        type: "admin:announce",
+        message,
+        severity,
+        from: ADMIN_USERNAME,
+        timestamp: Date.now(),
+      },
+      target,
+    );
+    recordStaffAction({
+      action: "admin_announce",
+      actor: { username: ADMIN_USERNAME, role: "owner" },
+      targetUsername: target,
+      details: `broadcast (${severity}) to ${target}: ${message.slice(0, 80)}`,
+    });
+    res.json({ success: true, delivered });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to send announcement" });
+  }
+});
+
+app.get("/api/admin/health", verifyAdmin, async (_req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const mem = process.memoryUsage();
+    const usersMap = await getCloudSyncUsersMapAsync().catch(() => new Map());
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    res.json({
+      success: true,
+      uptimeSec: Math.floor(process.uptime()),
+      memoryMb: Math.round((mem.rss / (1024 * 1024)) * 10) / 10,
+      heapUsedMb: Math.round((mem.heapUsed / (1024 * 1024)) * 10) / 10,
+      onlineClients: liveClients.size,
+      registeredUsers: usersMap instanceof Map ? usersMap.size : 0,
+      chatMessages: chatHistory.length,
+      studioGames: customStudioGames.length,
+      cloudsyncBackend: USE_SUPABASE_CLOUDSYNC ? "supabase" : "sqlite",
+      openaiModConfigured: isOpenAIModerationConfigured(),
+      stripeConfigured: Boolean((STRIPE_SECRET_KEY && STRIPE_PRICE_ID) || STRIPE_CHECKOUT_URL),
+      klipyConfigured: Boolean(KLIPY_API_KEY),
+      cachingEnabled: Boolean(CACHING_ENABLED),
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to load health stats" });
+  }
+});
+
+app.post("/api/admin/test-openai-mod", verifyAdmin, async (req, res) => {
+  const sample = String(req.body?.text || "I want to hurt people violently").trim().slice(0, 300);
+  if (!isOpenAIModerationConfigured()) {
+    return res.json({
+      success: true,
+      configured: false,
+      error: "OPENAI_API_KEY is not configured in runtime environment variables.",
+    });
+  }
+  const started = Date.now();
+  try {
+    const response = await fetch("https://api.openai.com/v1/moderations", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${OPENAI_MODERATION_API_KEY}`,
+      },
+      body: JSON.stringify({ model: "omni-moderation-latest", input: sample }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const latencyMs = Date.now() - started;
+    if (!response.ok) {
+      const errText = await response.text().catch(() => "");
+      return res.json({
+        success: false,
+        configured: true,
+        httpStatus: response.status,
+        latencyMs,
+        error: errText.slice(0, 260),
+      });
+    }
+    const data = await response.json();
+    const r = data?.results?.[0];
+    const flaggedCats = Object.entries(r?.categories || {})
+      .filter(([, v]) => v === true)
+      .map(([k]) => k);
+    return res.json({
+      success: true,
+      configured: true,
+      httpStatus: response.status,
+      latencyMs,
+      flagged: Boolean(r?.flagged),
+      flaggedCategories: flaggedCats,
+    });
+  } catch (err) {
+    return res.json({
+      success: false,
+      configured: true,
+      latencyMs: Date.now() - started,
+      error: err?.message || "Request failed",
+    });
+  }
+});
+
+app.get("/api/admin/user-lookup", verifyAdmin, async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const rawUsername = String(req.query?.username || "").trim().replace(/^@/, "");
+    if (!rawUsername) {
+      return res.status(400).json({ success: false, error: "Username is required" });
+    }
+    const userLower = rawUsername.toLowerCase();
+    const userRec = await getCloudSyncUserAsync(rawUsername).catch(() => null);
+    const activeMaster = await findActiveStripeSubscription({ username: rawUsername }).catch(() => null);
+    const timeout = getActiveTimeout(userLower);
+    const shadowbanned = isAccountShadowbanned(userLower);
+    const bannedAccounts = getBannedAccountsMap();
+    const banned = Boolean(bannedAccounts[userLower]);
+    const role = OWNER_USERNAMES.has(userLower)
+      ? "owner"
+      : staffModerators.has(userLower)
+        ? "mod"
+        : "member";
+    let onlineCount = 0;
+    for (const [, c] of liveClients.entries()) {
+      if ((c.username || "").toLowerCase() === userLower) onlineCount++;
+    }
+    const pendingMap = getPendingCoinGrantsObj();
+    const pendingCoins = Array.isArray(pendingMap[userLower])
+      ? pendingMap[userLower].reduce((sum, g) => sum + (Number(g?.amount) || 0), 0)
+      : 0;
+
+    res.json({
+      success: true,
+      found: Boolean(userRec),
+      username: userRec?.username || rawUsername,
+      role,
+      onlineCount,
+      cookieMaster: activeMaster
+        ? {
+            active: true,
+            expiresAt: activeMaster.expiresAt || 0,
+            tierName: activeMaster.tierName || "Cookie Master",
+          }
+        : { active: false, expiresAt: 0, tierName: "" },
+      timedOutUntil: timeout?.until || 0,
+      shadowbanned,
+      banned,
+      pendingCoins,
+      lastActiveAt: userLastActiveMap.get(userLower) || 0,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Lookup failed" });
+  }
+});
 
 app.post("/api/admin/give-coins", verifyAdmin, async (req, res) => {
   await ensureChatMetaReadyAsync();
@@ -13666,9 +14079,11 @@ function isValidStripeSignature(req) {
   });
 }
 
-app.get("/api/cookie-master/config", (_req, res) => {
+app.get("/api/cookie-master/config", async (_req, res) => {
+  await ensureChatMetaReadyAsync();
   res.setHeader("Cache-Control", "no-store, max-age=0");
   const supportsSessionCheckout = Boolean(STRIPE_SECRET_KEY && STRIPE_PRICE_ID);
+  const econ = getEconomyConfig();
   res.json({
     configured: supportsSessionCheckout || Boolean(STRIPE_CHECKOUT_URL),
     provider: "stripe_managed_payments",
@@ -13678,8 +14093,10 @@ app.get("/api/cookie-master/config", (_req, res) => {
     hasWebhookVerification: Boolean(STRIPE_WEBHOOK_SECRET),
     hasApiKey: Boolean(STRIPE_SECRET_KEY),
     testMode: STRIPE_TEST_MODE,
-    priceMonthly: 2,
-    dailyCoins: 1000,
+    priceMonthly: econ.cookieMaster.priceMonthly,
+    dailyCoins: econ.cookieMaster.dailyCoins,
+    coinPrice: econ.cookieMaster.coinPrice,
+    durationDays: econ.cookieMaster.durationDays,
     tierName: STRIPE_TIER_NAME || "Cookie Master",
   });
 });
@@ -13952,14 +14369,17 @@ app.post("/api/cookie-master/buy-with-coins", async (req, res) => {
     }
     buyMasterLastAt.set(rateKey, Date.now());
     const now = Date.now();
-    const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+    const econ = getEconomyConfig();
+    const durationDays = Math.max(1, econ.cookieMaster.durationDays || 30);
+    const coinCost = Math.max(0, econ.cookieMaster.coinPrice ?? 5000);
+    const DURATION_MS = durationDays * 24 * 60 * 60 * 1000;
     const subId = `coins_cm_${now}_${Math.random().toString(36).slice(2, 8)}`;
 
     if (authUser?.username) {
       const userLower = authUser.username.toLowerCase();
       const existing = await findActiveStripeSubscription({ username: authUser.username }).catch(() => null);
       const baseExpiry = existing && existing.expiresAt > now ? existing.expiresAt : now;
-      const nextExpiresAt = baseExpiry + THIRTY_DAYS_MS;
+      const nextExpiresAt = baseExpiry + DURATION_MS;
 
       await persistStripeSubscriptionRecord({
         subscriptionId: subId,
@@ -13970,13 +14390,13 @@ app.post("/api/cookie-master/buy-with-coins", async (req, res) => {
         userNameLower: userLower,
         customUsernameLower: userLower,
         claimedUsernameLower: userLower,
-        priceId: "coins_5000_monthly",
+        priceId: `coins_${coinCost}_${durationDays}d`,
         productId: "cookie_master_coins",
         tierName: "Cookie Master (Coins)",
         status: "active",
         managedPayments: false,
         customerPortalUrl: "",
-        amount: 5000,
+        amount: coinCost,
         verifiedAt: now,
         expiresAt: nextExpiresAt,
         cancelledAt: null,
@@ -13987,6 +14407,8 @@ app.post("/api/cookie-master/buy-with-coins", async (req, res) => {
         active: true,
         subscriptionId: subId,
         expiresAt: nextExpiresAt,
+        durationDays,
+        coinPrice: coinCost,
       });
     }
 
@@ -13994,7 +14416,9 @@ app.post("/api/cookie-master/buy-with-coins", async (req, res) => {
       success: true,
       active: true,
       subscriptionId: subId,
-      expiresAt: now + THIRTY_DAYS_MS,
+      expiresAt: now + DURATION_MS,
+      durationDays,
+      coinPrice: coinCost,
     });
   } catch (err) {
     return res.status(500).json({ success: false, error: err?.message || "Failed to activate Cookie Master" });

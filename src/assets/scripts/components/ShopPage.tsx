@@ -238,6 +238,58 @@ export default function ShopPage() {
   const [filterCat, setFilterCat] = useState<"all" | "sound" | "visual" | "voice">("all");
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [prankTokens, setPrankTokens] = useState<number>(() => getShopPrankTokens());
+  const [shopPriceOverrides, setShopPriceOverrides] = useState<Record<string, number>>({});
+  const [adFreePriceOverrides, setAdFreePriceOverrides] = useState<Record<string, number>>({});
+  const [shopSalePercent, setShopSalePercent] = useState<number>(0);
+
+  const applyEconomyConfig = useCallback((cfg: any) => {
+    if (!cfg || typeof cfg !== "object") return;
+    if (cfg.shopPrices && typeof cfg.shopPrices === "object") {
+      setShopPriceOverrides(cfg.shopPrices);
+    }
+    if (cfg.adFreePrices && typeof cfg.adFreePrices === "object") {
+      setAdFreePriceOverrides(cfg.adFreePrices);
+    }
+    if (typeof cfg.shopSalePercent === "number") {
+      setShopSalePercent(Math.max(0, Math.min(90, Math.floor(cfg.shopSalePercent))));
+    }
+  }, []);
+
+  useEffect(() => {
+    const onEconUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail) applyEconomyConfig(detail);
+    };
+    window.addEventListener("sunshine-economy-updated", onEconUpdate);
+    return () => window.removeEventListener("sunshine-economy-updated", onEconUpdate);
+  }, [applyEconomyConfig]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    fetch("/api/economy/config", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.config) applyEconomyConfig(data.config);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [visible, applyEconomyConfig]);
+
+  const applySaleDiscount = (baseCost: number): number => {
+    if (shopSalePercent <= 0) return baseCost;
+    return Math.max(0, Math.round((baseCost * (100 - shopSalePercent)) / 100));
+  };
+
+  const resolvedShopItems: ShopTrollItem[] = SHOP_ITEMS.map((item) => {
+    const base = typeof shopPriceOverrides[item.id] === "number" ? shopPriceOverrides[item.id] : item.cost;
+    return { ...item, cost: applySaleDiscount(base) };
+  });
+
+  const resolvedAdFreePasses: AdFreePass[] = AD_FREE_PASSES.map((pass) => {
+    const base = typeof adFreePriceOverrides[pass.id] === "number" ? adFreePriceOverrides[pass.id] : pass.cost;
+    return { ...pass, cost: applySaleDiscount(base) };
+  });
 
   const fadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const trollBcRef = useRef<BroadcastChannel | null>(null);
@@ -559,7 +611,7 @@ export default function ShopPage() {
 
   if (!visible) return null;
 
-  const filteredItems = SHOP_ITEMS.filter(
+  const filteredItems = resolvedShopItems.filter(
     (i) => filterCat === "all" || i.category === filterCat
   );
 
@@ -690,7 +742,7 @@ export default function ShopPage() {
               gap: "12px",
             }}
           >
-            {AD_FREE_PASSES.map((pass) => {
+            {resolvedAdFreePasses.map((pass) => {
               const canAfford = coins >= pass.cost;
               return (
                 <article

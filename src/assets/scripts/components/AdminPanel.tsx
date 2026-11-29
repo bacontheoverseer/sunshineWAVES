@@ -3,6 +3,7 @@ import { playAudioUrl, clearChaosEffects, normalizeSoundUrl } from "../core/live
 import { ADMIN_VISUAL_TROLLS, type TrollCategory } from "../core/visualTrolls";
 import { StaffManagerContent } from "./StaffManagerModal";
 import OxiumAdminTab from "./OxiumAdminTab";
+import { AdminPricingTab, AdminToolsTab } from "./AdminPricingToolsTabs";
 
 interface ClientRecord {
   id: string;
@@ -65,7 +66,7 @@ export default function AdminPanel() {
   const [adminUsername, setAdminUsername] = useState("bacon");
   const [keyInput, setKeyInput] = useState("");
   const [authError, setAuthError] = useState("");
-  const [activeTab, setActiveTab] = useState<"soundboard" | "tts" | "pranks" | "coins" | "users" | "staff" | "oxium">("soundboard");
+  const [activeTab, setActiveTab] = useState<"soundboard" | "tts" | "pranks" | "coins" | "pricing" | "tools" | "users" | "staff" | "oxium">("soundboard");
   const [target, setTarget] = useState<string>("all");
   const [targetDropdownOpen, setTargetDropdownOpen] = useState(false);
   const [clients, setClients] = useState<ClientRecord[]>([]);
@@ -604,6 +605,8 @@ export default function AdminPanel() {
     { id: "tts" as const, icon: "fa-microphone-lines", label: "voice of god" },
     { id: "pranks" as const, icon: "fa-masks-theater", label: "visual trolls" },
     { id: "coins" as const, icon: "fa-coins", label: "cookie coins" },
+    { id: "pricing" as const, icon: "fa-tags", label: "pricing & shop" },
+    { id: "tools" as const, icon: "fa-sliders", label: "server & tools" },
     { id: "users" as const, icon: "fa-users", label: `users (${clients.length})` },
     { id: "staff" as const, icon: "fa-shield-halved", label: "staff & mods" },
     { id: "oxium" as const, icon: "fa-cubes", label: "oxium network" },
@@ -1293,6 +1296,24 @@ export default function AdminPanel() {
                     </button>
                   </form>
                 </div>
+              )}
+
+              {/* TAB: PRICING & SHOP */}
+              {activeTab === "pricing" && (
+                <AdminPricingTab
+                  adminKey={adminKey}
+                  notify={(type, msg) => toast(type, msg)}
+                />
+              )}
+
+              {/* TAB: SERVER & TOOLS */}
+              {activeTab === "tools" && (
+                <AdminToolsTab
+                  adminKey={adminKey}
+                  target={target}
+                  targetLabel={selectedTargetLabel}
+                  notify={(type, msg) => toast(type, msg)}
+                />
               )}
 
               {/* TAB 5: STAFF & MODERATORS */}

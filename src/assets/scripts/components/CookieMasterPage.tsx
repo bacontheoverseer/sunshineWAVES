@@ -29,6 +29,8 @@ interface MasterConfig {
   testMode: boolean;
   priceMonthly: number;
   dailyCoins: number;
+  coinPrice: number;
+  durationDays: number;
   tierName: string;
 }
 
@@ -43,6 +45,8 @@ const DEFAULT_CONFIG: MasterConfig = {
   testMode: true,
   priceMonthly: 2,
   dailyCoins: COOKIE_MASTER_DAILY_COINS,
+  coinPrice: COOKIE_MASTER_COIN_PRICE,
+  durationDays: 30,
   tierName: "Cookie Master",
 };
 
@@ -271,8 +275,10 @@ export default function CookieMasterPage() {
           hasWebhookVerification: Boolean(data.hasWebhookVerification),
           hasApiKey: Boolean(data.hasApiKey),
           testMode: data.testMode !== false,
-          priceMonthly: Number(data.priceMonthly) || 2,
-          dailyCoins: Number(data.dailyCoins) || COOKIE_MASTER_DAILY_COINS,
+          priceMonthly: typeof data.priceMonthly === "number" ? data.priceMonthly : 2,
+          dailyCoins: typeof data.dailyCoins === "number" ? data.dailyCoins : COOKIE_MASTER_DAILY_COINS,
+          coinPrice: typeof data.coinPrice === "number" ? data.coinPrice : COOKIE_MASTER_COIN_PRICE,
+          durationDays: typeof data.durationDays === "number" ? data.durationDays : 30,
           tierName: typeof data.tierName === "string" ? data.tierName : "Cookie Master",
         });
         setConfigLoaded(true);
@@ -281,8 +287,22 @@ export default function CookieMasterPage() {
         if (!cancelled) setConfigLoaded(true);
       });
 
+    const onEconUpdate = (ev: Event) => {
+      const cm = (ev as CustomEvent)?.detail?.cookieMaster;
+      if (!cm || typeof cm !== "object") return;
+      setConfig((prev) => ({
+        ...prev,
+        priceMonthly: typeof cm.priceMonthly === "number" ? cm.priceMonthly : prev.priceMonthly,
+        dailyCoins: typeof cm.dailyCoins === "number" ? cm.dailyCoins : prev.dailyCoins,
+        coinPrice: typeof cm.coinPrice === "number" ? cm.coinPrice : prev.coinPrice,
+        durationDays: typeof cm.durationDays === "number" ? cm.durationDays : prev.durationDays,
+      }));
+    };
+    window.addEventListener("sunshine-economy-updated", onEconUpdate);
+
     return () => {
       cancelled = true;
+      window.removeEventListener("sunshine-economy-updated", onEconUpdate);
     };
   }, [visible]);
 
@@ -483,14 +503,16 @@ export default function CookieMasterPage() {
 
   const handleBuyWithCoins = async () => {
     if (buyLockRef.current || buyingWithCoins) return;
-    if (getCookieCoins() < COOKIE_MASTER_COIN_PRICE) {
-      const needed = COOKIE_MASTER_COIN_PRICE - getCookieCoins();
+    const activeCoinPrice = Math.max(0, Math.floor(Number(config.coinPrice ?? COOKIE_MASTER_COIN_PRICE)));
+    const activeDurationDays = Math.max(1, Math.floor(Number(config.durationDays || 30)));
+    if (getCookieCoins() < activeCoinPrice) {
+      const needed = activeCoinPrice - getCookieCoins();
       notifyToast(`need ${needed.toLocaleString()} more cookie coins to unlock cookie master`, "error");
       return;
     }
     buyLockRef.current = true;
     setBuyingWithCoins(true);
-    if (!spendCookieCoins(COOKIE_MASTER_COIN_PRICE)) {
+    if (activeCoinPrice > 0 && !spendCookieCoins(activeCoinPrice)) {
       buyLockRef.current = false;
       setBuyingWithCoins(false);
       notifyToast("not enough cookie coins", "error");
@@ -509,9 +531,11 @@ export default function CookieMasterPage() {
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
         // Refund on server rejection
-        const refund = getCookieCoins() + COOKIE_MASTER_COIN_PRICE;
-        localStorage.setItem("cookie_coins_balance_v1", String(refund));
-        window.dispatchEvent(new CustomEvent("cookie-coins-updated", { detail: { balance: refund } }));
+        if (activeCoinPrice > 0) {
+          const refund = getCookieCoins() + activeCoinPrice;
+          localStorage.setItem("cookie_coins_balance_v1", String(refund));
+          window.dispatchEvent(new CustomEvent("cookie-coins-updated", { detail: { balance: refund } }));
+        }
         notifyToast(data?.error || "could not activate cookie master right now", "error");
         return;
       }
@@ -524,16 +548,18 @@ export default function CookieMasterPage() {
         status: "active",
         email: prev?.email,
         verifiedAt: Date.now(),
-        expiresAt: Number(data.expiresAt) || Date.now() + 30 * 24 * 60 * 60 * 1000,
+        expiresAt: Number(data.expiresAt) || Date.now() + activeDurationDays * 24 * 60 * 60 * 1000,
         cancelledAt: null,
         lastDailyClaimAt: prev?.lastDailyClaimAt || 0,
       });
       refreshState();
-      notifyToast("cookie master unlocked for 30 days! enjoy ad-free mode & daily coins", "success");
+      notifyToast(`cookie master unlocked for ${activeDurationDays} days! enjoy ad-free mode & daily coins`, "success");
     } catch {
-      const refund = getCookieCoins() + COOKIE_MASTER_COIN_PRICE;
-      localStorage.setItem("cookie_coins_balance_v1", String(refund));
-      window.dispatchEvent(new CustomEvent("cookie-coins-updated", { detail: { balance: refund } }));
+      if (activeCoinPrice > 0) {
+        const refund = getCookieCoins() + activeCoinPrice;
+        localStorage.setItem("cookie_coins_balance_v1", String(refund));
+        window.dispatchEvent(new CustomEvent("cookie-coins-updated", { detail: { balance: refund } }));
+      }
       notifyToast("failed to activate cookie master — try again", "error");
     } finally {
       buyLockRef.current = false;
@@ -624,7 +650,7 @@ export default function CookieMasterPage() {
         refreshState();
         return;
       }
-      const result = claimDailyMasterCoins();
+      const result = claimDailyMasterCoins(config.dailyCoins ?? COOKIE_MASTER_DAILY_COINS);
       if (result.claimed) {
         setCoins(result.nextBalance);
         setClaimRemainingMs(result.remainingMs);
@@ -649,7 +675,9 @@ export default function CookieMasterPage() {
 
   const isActiveMaster = isCookieMasterActive();
   const canClaimNow = canClaimDailyMasterCoins();
-  const dailyCoinsAmount = config.dailyCoins || COOKIE_MASTER_DAILY_COINS;
+  const dailyCoinsAmount = config.dailyCoins ?? COOKIE_MASTER_DAILY_COINS;
+  const masterCoinPrice = config.coinPrice ?? COOKIE_MASTER_COIN_PRICE;
+  const masterDurationDays = config.durationDays || 30;
   const activeUsername = getActiveUser();
 
   return (
@@ -667,7 +695,7 @@ export default function CookieMasterPage() {
             <span>cookie master</span>
           </div>
           <span class="app-proxy-badge" style={{ fontSize: "11px" }}>
-            {COOKIE_MASTER_COIN_PRICE.toLocaleString()} coins / month
+            {masterCoinPrice.toLocaleString()} coins / {masterDurationDays}d
           </span>
         </div>
 
@@ -774,7 +802,7 @@ export default function CookieMasterPage() {
                 maxWidth: "560px",
               }}
             >
-              unlock 30 days of cookie master right now using {COOKIE_MASTER_COIN_PRICE.toLocaleString()} cookie coins — no card needed!
+              unlock {masterDurationDays} days of cookie master right now using {masterCoinPrice.toLocaleString()} cookie coins — no card needed!
               {activeUsername !== "guest"
                 ? ` synced directly to your cloudsync account (@${activeUsername}).`
                 : " sign in to cloudsync to sync your pass across devices."}
@@ -803,7 +831,7 @@ export default function CookieMasterPage() {
                 }}
               >
                 <i class="fa-solid fa-coins" style={{ color: "#facc15", marginRight: "6px", fontSize: "20px" }}></i>
-                {COOKIE_MASTER_COIN_PRICE.toLocaleString()}
+                {masterCoinPrice.toLocaleString()}
                 <span
                   style={{
                     fontSize: "12.5px",
@@ -812,16 +840,16 @@ export default function CookieMasterPage() {
                     marginLeft: "4px",
                   }}
                 >
-                  / month
+                  / {masterDurationDays}d
                 </span>
               </span>
-              <span class="app-proxy-badge">30-day pass</span>
+              <span class="app-proxy-badge">{masterDurationDays}-day pass</span>
             </div>
 
             <button
               type="button"
               onClick={() => void handleBuyWithCoins()}
-              disabled={buyingWithCoins || coins < COOKIE_MASTER_COIN_PRICE}
+              disabled={buyingWithCoins || coins < masterCoinPrice}
               class="apps-custom-btn"
               style={{
                 justifyContent: "center",
@@ -829,19 +857,19 @@ export default function CookieMasterPage() {
                 fontSize: "13.5px",
                 fontWeight: 600,
                 textAlign: "center",
-                opacity: buyingWithCoins || coins < COOKIE_MASTER_COIN_PRICE ? 0.65 : 1,
-                cursor: buyingWithCoins || coins < COOKIE_MASTER_COIN_PRICE ? "not-allowed" : "pointer",
+                opacity: buyingWithCoins || coins < masterCoinPrice ? 0.65 : 1,
+                cursor: buyingWithCoins || coins < masterCoinPrice ? "not-allowed" : "pointer",
               }}
             >
               <i class={`fa-solid ${buyingWithCoins ? "fa-spinner fa-spin" : "fa-crown"}`}></i>
               <span>
                 {buyingWithCoins
                   ? "activating..."
-                  : coins < COOKIE_MASTER_COIN_PRICE
-                    ? `need ${(COOKIE_MASTER_COIN_PRICE - coins).toLocaleString()} more coins`
+                  : coins < masterCoinPrice
+                    ? `need ${(masterCoinPrice - coins).toLocaleString()} more coins`
                     : isActiveMaster
-                      ? `extend +30 days — ${COOKIE_MASTER_COIN_PRICE.toLocaleString()} coins`
-                      : `unlock cookie master — ${COOKIE_MASTER_COIN_PRICE.toLocaleString()} coins`}
+                      ? `extend +${masterDurationDays} days — ${masterCoinPrice.toLocaleString()} coins`
+                      : `unlock cookie master — ${masterCoinPrice.toLocaleString()} coins`}
               </span>
             </button>
 

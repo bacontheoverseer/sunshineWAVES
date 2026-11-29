@@ -136,7 +136,7 @@ export function formatDurationCompact(ms: number): string {
   return `${mins}m`;
 }
 
-export function claimDailyMasterCoins(): {
+export function claimDailyMasterCoins(customAmount?: number): {
   claimed: boolean;
   amount: number;
   nextBalance: number;
@@ -166,10 +166,14 @@ export function claimDailyMasterCoins(): {
     ...st,
     lastDailyClaimAt: now,
   });
-  const nextBalance = addCookieCoins(COOKIE_MASTER_DAILY_COINS, "cookie master daily coins");
+  const awardAmount =
+    typeof customAmount === "number" && Number.isFinite(customAmount) && customAmount >= 0
+      ? Math.floor(customAmount)
+      : COOKIE_MASTER_DAILY_COINS;
+  const nextBalance = addCookieCoins(awardAmount, "cookie master daily coins");
   return {
     claimed: true,
-    amount: COOKIE_MASTER_DAILY_COINS,
+    amount: awardAmount,
     nextBalance,
     remainingMs: DAILY_CLAIM_INTERVAL_MS,
   };

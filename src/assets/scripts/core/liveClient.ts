@@ -1648,11 +1648,34 @@ function connectLiveEventSource(): void {
         });
         const w = window as unknown as { showToast?: (m: string, t?: string) => void };
         if (typeof w.showToast === "function") {
+          const durText = msg.days ? `${msg.days} day${Number(msg.days) === 1 ? "" : "s"}` : "1 month";
           w.showToast(
-            `🎁 @${msg.from || "someone"} gifted you 1 month of cookie master!`,
+            `@${msg.from || "admin"} granted you ${durText} of cookie master!`,
             "success",
           );
         }
+      } else if (msg.type === "cookie-master:revoke") {
+        setCookieMasterState(null);
+        const w = window as unknown as { showToast?: (m: string, t?: string) => void };
+        if (typeof w.showToast === "function") {
+          w.showToast("your cookie master membership was updated by an admin", "info");
+        }
+      } else if (msg.type === "economy-config:updated" && msg.config) {
+        window.dispatchEvent(new CustomEvent("sunshine-economy-updated", { detail: msg.config }));
+      } else if (msg.type === "admin:announce" && msg.message) {
+        const w = window as unknown as { showToast?: (m: string, t?: string) => void };
+        if (typeof w.showToast === "function") {
+          const sev = msg.severity === "error" || msg.severity === "warning" ? "error" : msg.severity === "success" ? "success" : "info";
+          w.showToast(`[admin] ${String(msg.message)}`, sev);
+        }
+      } else if (msg.type === "admin:reload") {
+        const w = window as unknown as { showToast?: (m: string, t?: string) => void };
+        if (typeof w.showToast === "function") {
+          w.showToast("reloading to apply latest update...", "info");
+        }
+        window.setTimeout(() => {
+          try { window.location.reload(); } catch {}
+        }, 900);
       } else if (msg.type === "chat-event") {
         window.dispatchEvent(new CustomEvent("sunshine-chat-event", { detail: msg }));
       } else if (msg.type === "voice-event") {
