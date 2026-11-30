@@ -122,8 +122,13 @@ export default function AdminPanel() {
   const [ttsText, setTtsText] = useState(TTS_PRESETS[0]);
   const [ttsPitch, setTtsPitch] = useState(1.0);
   const [ttsRate, setTtsRate] = useState(1.0);
+  const [ttsRepeat, setTtsRepeat] = useState(1);
   const [trollCategory, setTrollCategory] = useState<"all" | "exclusives" | TrollCategory>("all");
   const [trollQuery, setTrollQuery] = useState("");
+  const [trollDurationMult, setTrollDurationMult] = useState(1);
+  const [userFilterQuery, setUserFilterQuery] = useState("");
+  const [inspectUsername, setInspectUsername] = useState("");
+  const [grantingPerk, setGrantingPerk] = useState(false);
 
   useEffect(() => {
     try {
@@ -777,7 +782,27 @@ export default function AdminPanel() {
                       <label>soundboard</label>
                       <p style={{ marginBottom: "6px" }}>play custom sounds or myinstants clips through target speakers.</p>
                     </div>
-                    <div style={{ display: "flex", gap: "6px" }}>
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        class="admin-btn-secondary"
+                        title="Play a random sound from your soundboard on target"
+                        onClick={() => {
+                          if (sounds.length === 0) return;
+                          const pick = sounds[Math.floor(Math.random() * sounds.length)];
+                          if (pick) handleFireRemote(pick);
+                        }}
+                      >
+                        <i class="fa-solid fa-shuffle" /> random
+                      </button>
+                      <button
+                        type="button"
+                        class="admin-btn-secondary"
+                        title="Stop all effects and speech on target"
+                        onClick={handleKillswitch}
+                      >
+                        <i class="fa-solid fa-volume-xmark" /> stop
+                      </button>
                       <button
                         class={isAddOpen ? "admin-btn-primary" : "admin-btn-secondary"}
                         onClick={() => setIsAddOpen((prev) => !prev)}
@@ -1043,6 +1068,42 @@ export default function AdminPanel() {
                     ))}
                   </div>
 
+                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "10px", alignItems: "center" }}>
+                    <span style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>voice style:</span>
+                    {[
+                      { label: "normal", pitch: 1.0, rate: 1.0 },
+                      { label: "deep demon", pitch: 0.4, rate: 0.75 },
+                      { label: "chipmunk", pitch: 1.8, rate: 1.35 },
+                      { label: "robot", pitch: 0.8, rate: 0.9 },
+                      { label: "hyped", pitch: 1.3, rate: 1.45 },
+                    ].map((v) => (
+                      <button
+                        key={v.label}
+                        type="button"
+                        class={ttsPitch === v.pitch && ttsRate === v.rate ? "admin-btn-primary" : "admin-btn-secondary"}
+                        style={{ padding: "4px 9px", fontSize: "11px" }}
+                        onClick={() => {
+                          setTtsPitch(v.pitch);
+                          setTtsRate(v.rate);
+                        }}
+                      >
+                        {v.label}
+                      </button>
+                    ))}
+                    <span style={{ fontSize: "11px", color: "var(--color-sublabel)", marginLeft: "auto" }}>repeat:</span>
+                    {[1, 2, 3].map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        class={ttsRepeat === r ? "admin-btn-primary" : "admin-btn-secondary"}
+                        style={{ padding: "4px 8px", fontSize: "11px" }}
+                        onClick={() => setTtsRepeat(r)}
+                      >
+                        {r}x
+                      </button>
+                    ))}
+                  </div>
+
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px", marginBottom: "14px" }}>
                     <div>
                       <p style={{ marginBottom: "4px" }}>pitch ({ttsPitch.toFixed(1)}x)</p>
@@ -1070,7 +1131,7 @@ export default function AdminPanel() {
                     </div>
                   </div>
 
-                  <div style={{ display: "flex", gap: "8px" }}>
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                     <button
                       type="button"
                       class="admin-btn-secondary"
@@ -1089,11 +1150,25 @@ export default function AdminPanel() {
                     </button>
                     <button
                       type="button"
+                      class="admin-btn-secondary"
+                      onClick={() => {
+                        if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+                        handleKillswitch();
+                      }}
+                    >
+                      <i class="fa-solid fa-stop" /> stop
+                    </button>
+                    <button
+                      type="button"
                       class="admin-btn-primary"
                       style={{ flex: 1.5 }}
-                      onClick={() => triggerRemote("tts", { text: ttsText, pitch: ttsPitch, rate: ttsRate })}
+                      onClick={() => {
+                        const repeated = Array.from({ length: ttsRepeat }, () => ttsText.trim()).filter(Boolean).join(". ");
+                        if (!repeated) return;
+                        void triggerRemote("tts", { text: repeated, pitch: ttsPitch, rate: ttsRate });
+                      }}
                     >
-                      <i class="fa-solid fa-microphone-lines" /> speak on target
+                      <i class="fa-solid fa-microphone-lines" /> speak on target ({ttsRepeat}x)
                     </button>
                   </div>
                 </div>
@@ -1115,7 +1190,19 @@ export default function AdminPanel() {
                 const fireRandomTroll = () => {
                   const pool = filteredTrolls.length > 0 ? filteredTrolls : ADMIN_VISUAL_TROLLS;
                   const pick = pool[Math.floor(Math.random() * pool.length)];
-                  if (pick) triggerRemote("effect", { effect: pick.id, from: adminUsername });
+                  if (pick) triggerRemote("effect", { effect: pick.id, duration: Math.round(7000 * trollDurationMult), from: adminUsername });
+                };
+                const fireMegaCombo = () => {
+                  const pool = [...(filteredTrolls.length >= 3 ? filteredTrolls : ADMIN_VISUAL_TROLLS)];
+                  for (let i = 0; i < 3 && pool.length > 0; i++) {
+                    const idx = Math.floor(Math.random() * pool.length);
+                    const [pick] = pool.splice(idx, 1);
+                    if (pick) {
+                      window.setTimeout(() => {
+                        void triggerRemote("effect", { effect: pick.id, duration: Math.round(7000 * trollDurationMult), from: adminUsername });
+                      }, i * 350);
+                    }
+                  }
                 };
                 return (
                   <div class="admin-section">
@@ -1124,14 +1211,47 @@ export default function AdminPanel() {
                         <label>visual trolls ({filteredTrolls.length})</label>
                         <p style={{ marginBottom: "4px" }}>trigger visual effects and admin-exclusive pranks on the target user.</p>
                       </div>
-                      <button
-                        type="button"
-                        class="admin-btn-secondary"
-                        onClick={fireRandomTroll}
-                        title="Trigger a random visual troll from the current list"
-                      >
-                        <i class="fa-solid fa-dice" /> chaos roulette
-                      </button>
+                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          class="admin-btn-secondary"
+                          onClick={fireRandomTroll}
+                          title="Trigger a random visual troll from the current list"
+                        >
+                          <i class="fa-solid fa-dice" /> roulette
+                        </button>
+                        <button
+                          type="button"
+                          class="admin-btn-primary"
+                          onClick={fireMegaCombo}
+                          title="Trigger 3 random visual trolls at once"
+                        >
+                          <i class="fa-solid fa-burst" /> 3x combo
+                        </button>
+                        <button
+                          type="button"
+                          class="admin-btn-danger"
+                          onClick={handleKillswitch}
+                          title="Clear all active visual trolls"
+                        >
+                          <i class="fa-solid fa-broom" /> clear
+                        </button>
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap", marginBottom: "8px" }}>
+                      <span style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>duration scale:</span>
+                      {[0.5, 1, 2, 3].map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          class={trollDurationMult === m ? "admin-btn-primary" : "admin-btn-secondary"}
+                          style={{ padding: "3px 9px", fontSize: "11px" }}
+                          onClick={() => setTrollDurationMult(m)}
+                        >
+                          {m}x
+                        </button>
+                      ))}
                     </div>
 
                     <div class="admin-subtabs" style={{ marginBottom: "8px" }}>
@@ -1199,7 +1319,7 @@ export default function AdminPanel() {
                           <button
                             type="button"
                             class="admin-btn-primary"
-                            onClick={() => triggerRemote("effect", { effect: prank.id, from: adminUsername })}
+                            onClick={() => triggerRemote("effect", { effect: prank.id, duration: Math.round(7000 * trollDurationMult), from: adminUsername })}
                           >
                             <i class="fa-solid fa-bolt" /> trigger
                           </button>
@@ -1211,40 +1331,122 @@ export default function AdminPanel() {
               })()}
 
               {/* TAB 4: LIVE USERS */}
-              {activeTab === "users" && (
-                <div class="admin-section">
-                  <label>online users</label>
-                  <p>active sessions currently connected to the live stream.</p>
+              {activeTab === "users" && (() => {
+                const uq = userFilterQuery.trim().toLowerCase();
+                const visibleClients = uq
+                  ? clients.filter(
+                      (c) =>
+                        (c.username || "").toLowerCase().includes(uq) ||
+                        (c.ip || "").toLowerCase().includes(uq) ||
+                        (c.game || c.page || "").toLowerCase().includes(uq),
+                    )
+                  : clients;
+                return (
+                  <div class="admin-section">
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap", marginBottom: "6px" }}>
+                      <div>
+                        <label>online users ({clients.length})</label>
+                        <p style={{ marginBottom: 0 }}>active sessions currently connected to the live stream.</p>
+                      </div>
+                      <button type="button" class="admin-btn-secondary" onClick={() => void fetchClients()}>
+                        <i class="fa-solid fa-rotate" /> refresh
+                      </button>
+                    </div>
 
-                  {clients.length === 0 ? (
-                    <p>no active users connected yet.</p>
-                  ) : (
-                    clients.map((c) => (
-                      <div key={c.id} class="admin-user-row">
-                        <div class="admin-user-info">
-                          <div class="admin-user-name">
-                            <span class="admin-online-dot" />
-                            <span>{c.username}</span>
+                    <input
+                      type="text"
+                      class="admin-input"
+                      style={{ marginBottom: "10px" }}
+                      placeholder="filter by username, game, or ip..."
+                      value={userFilterQuery}
+                      onInput={(e) => setUserFilterQuery((e.target as HTMLInputElement).value)}
+                    />
+
+                    {visibleClients.length === 0 ? (
+                      <p>no matching users connected.</p>
+                    ) : (
+                      visibleClients.map((c) => (
+                        <div key={c.id} class="admin-user-row" style={{ flexWrap: "wrap", gap: "8px" }}>
+                          <div class="admin-user-info">
+                            <div class="admin-user-name">
+                              <span class="admin-online-dot" />
+                              <span>{c.username}</span>
+                            </div>
+                            <div class="admin-user-meta">
+                              {c.ip} • {c.game || c.page}
+                            </div>
                           </div>
-                          <div class="admin-user-meta">
-                            {c.ip} • {c.game || c.page} • id: {c.id}
+                          <div style={{ display: "flex", gap: "5px", flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              class={target === c.id ? "admin-btn-primary" : "admin-btn-secondary"}
+                              style={{ padding: "5px 9px", fontSize: "11px" }}
+                              onClick={() => {
+                                setTarget(c.id);
+                                toast("success", `targeted ${c.username}`);
+                              }}
+                            >
+                              {target === c.id ? "selected" : "target"}
+                            </button>
+                            <button
+                              type="button"
+                              class="admin-btn-secondary"
+                              style={{ padding: "5px 9px", fontSize: "11px" }}
+                              title="Play vine boom on this user"
+                              onClick={() => {
+                                fetch("/api/admin/trigger", {
+                                  method: "POST",
+                                  headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
+                                  body: JSON.stringify({
+                                    target: c.id,
+                                    action: "sfx",
+                                    data: { url: "/assets/sounds/vine-boom.mp3", sound: "vine-boom", volume: 1.0 },
+                                  }),
+                                })
+                                  .then(() => toast("success", `pinged ${c.username}`))
+                                  .catch(() => {});
+                              }}
+                            >
+                              <i class="fa-solid fa-bell" />
+                            </button>
+                            {c.username && c.username.toLowerCase() !== "anonymous" && (
+                              <button
+                                type="button"
+                                class="admin-btn-secondary"
+                                style={{ padding: "5px 9px", fontSize: "11px" }}
+                                title="Inspect user account in server & tools"
+                                onClick={() => {
+                                  setInspectUsername(c.username);
+                                  setActiveTab("tools");
+                                }}
+                              >
+                                <i class="fa-solid fa-magnifying-glass" /> inspect
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              class="admin-btn-secondary"
+                              style={{ padding: "5px 9px", fontSize: "11px" }}
+                              title="Force reload this user's tab"
+                              onClick={() => {
+                                fetch("/api/admin/announce", {
+                                  method: "POST",
+                                  headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
+                                  body: JSON.stringify({ action: "reload", target: c.id }),
+                                })
+                                  .then(() => toast("success", `reloaded ${c.username}`))
+                                  .catch(() => {});
+                              }}
+                            >
+                              <i class="fa-solid fa-arrows-rotate" />
+                            </button>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          class={target === c.id ? "admin-btn-primary" : "admin-btn-secondary"}
-                          onClick={() => {
-                            setTarget(c.id);
-                            toast("success", `targeted ${c.username}`);
-                          }}
-                        >
-                          {target === c.id ? "selected" : "target"}
-                        </button>
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
+                      ))
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* TAB 4: COOKIE COINS TREASURY */}
               {activeTab === "coins" && (
@@ -1330,22 +1532,132 @@ export default function AdminPanel() {
                       />
                     </div>
 
-                    <button
-                      type="submit"
-                      class="admin-btn-primary"
-                      disabled={grantingCoins}
-                      style={{ alignSelf: "flex-start", padding: "9px 18px", borderRadius: "999px" }}
-                    >
-                      <i class={`fa-solid ${grantingCoins ? "fa-spinner fa-spin" : "fa-coins"}`} />{" "}
-                      {grantingCoins
-                        ? "granting..."
-                        : `give ${(Math.max(0, Math.floor(Number(coinAmount) || 0))).toLocaleString()} coins to ${
-                            coinUsernameOverride.trim()
-                              ? `@${coinUsernameOverride.trim().replace(/^@/, "")}`
-                              : selectedTargetLabel
-                          }`}
-                    </button>
+                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                      <button
+                        type="submit"
+                        class="admin-btn-primary"
+                        disabled={grantingCoins}
+                        style={{ padding: "9px 18px", borderRadius: "999px" }}
+                      >
+                        <i class={`fa-solid ${grantingCoins ? "fa-spinner fa-spin" : "fa-coins"}`} />{" "}
+                        {grantingCoins
+                          ? "granting..."
+                          : `give ${(Math.max(0, Math.floor(Number(coinAmount) || 0))).toLocaleString()} coins to ${
+                              coinUsernameOverride.trim()
+                                ? `@${coinUsernameOverride.trim().replace(/^@/, "")}`
+                                : selectedTargetLabel
+                            }`}
+                      </button>
+                      <button
+                        type="button"
+                        class="admin-btn-secondary"
+                        disabled={grantingCoins}
+                        style={{ padding: "9px 14px", borderRadius: "999px" }}
+                        onClick={async () => {
+                          const amt = Math.max(1, Math.floor(Number(coinAmount) || 500));
+                          setGrantingCoins(true);
+                          try {
+                            const res = await fetch("/api/admin/give-coins", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
+                              body: JSON.stringify({ target: "all", amount: amt, reason: coinReason.trim() || "coin rain!" }),
+                            });
+                            const data = await res.json().catch(() => null);
+                            if (res.ok && data?.success) {
+                              toast("success", `rained +${amt.toLocaleString()} coins on everyone online!`);
+                            } else {
+                              toast("error", data?.error || "failed to rain coins");
+                            }
+                          } catch {
+                            toast("error", "network error");
+                          } finally {
+                            setGrantingCoins(false);
+                          }
+                        }}
+                      >
+                        <i class="fa-solid fa-cloud-showers-heavy" /> rain on everyone
+                      </button>
+                    </div>
                   </form>
+
+                  {/* Quick Perk Grants (Prank Tokens & Ad-Free Passes) */}
+                  <div class="admin-add-box" style={{ marginTop: "14px", display: "flex", flexDirection: "column", gap: "10px" }}>
+                    <div style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-primary)" }}>
+                      <i class="fa-solid fa-gift" /> quick perk grants (to {coinUsernameOverride.trim() ? `@${coinUsernameOverride.trim().replace(/^@/, "")}` : selectedTargetLabel})
+                    </div>
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                      <span style={{ fontSize: "11.5px", color: "var(--color-sublabel)" }}>prank tokens:</span>
+                      {[1, 3, 5, 10].map((cnt) => (
+                        <button
+                          key={cnt}
+                          type="button"
+                          class="admin-btn-secondary"
+                          disabled={grantingPerk}
+                          style={{ padding: "4px 10px", fontSize: "11px" }}
+                          onClick={async () => {
+                            setGrantingPerk(true);
+                            try {
+                              const res = await fetch("/api/admin/grant-perk", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
+                                body: JSON.stringify({
+                                  perk: "prank-tokens",
+                                  amount: cnt,
+                                  target,
+                                  username: coinUsernameOverride.trim().replace(/^@/, ""),
+                                }),
+                              });
+                              const data = await res.json().catch(() => null);
+                              if (res.ok && data?.success) toast("success", `granted +${cnt} prank token(s) to ${data.targetLabel}`);
+                              else toast("error", data?.error || "failed");
+                            } catch {
+                              toast("error", "network error");
+                            } finally {
+                              setGrantingPerk(false);
+                            }
+                          }}
+                        >
+                          +{cnt} token{cnt === 1 ? "" : "s"}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                      <span style={{ fontSize: "11.5px", color: "var(--color-sublabel)" }}>ad-free pass:</span>
+                      {[2, 7, 30].map((days) => (
+                        <button
+                          key={days}
+                          type="button"
+                          class="admin-btn-secondary"
+                          disabled={grantingPerk}
+                          style={{ padding: "4px 10px", fontSize: "11px" }}
+                          onClick={async () => {
+                            setGrantingPerk(true);
+                            try {
+                              const res = await fetch("/api/admin/grant-perk", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
+                                body: JSON.stringify({
+                                  perk: "ad-free",
+                                  amount: days,
+                                  target,
+                                  username: coinUsernameOverride.trim().replace(/^@/, ""),
+                                }),
+                              });
+                              const data = await res.json().catch(() => null);
+                              if (res.ok && data?.success) toast("success", `granted ${days}d ad-free pass to ${data.targetLabel}`);
+                              else toast("error", data?.error || "failed");
+                            } catch {
+                              toast("error", "network error");
+                            } finally {
+                              setGrantingPerk(false);
+                            }
+                          }}
+                        >
+                          +{days}d ad-free
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -1363,6 +1675,7 @@ export default function AdminPanel() {
                   adminKey={adminKey}
                   target={target}
                   targetLabel={selectedTargetLabel}
+                  initialLookupUser={inspectUsername}
                   notify={toast}
                 />
               )}

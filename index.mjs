@@ -6959,6 +6959,23 @@ app.post("/api/admin/announce", verifyAdmin, (req, res) => {
       });
       return res.json({ success: true, delivered, action: "reload" });
     }
+    if (action === "open-url") {
+      const rawUrl = String(req.body?.url || "").trim().slice(0, 500);
+      if (!/^https?:\/\/.+/i.test(rawUrl)) {
+        return res.status(400).json({ success: false, error: "URL must start with http:// or https://" });
+      }
+      const delivered = broadcastToClients(
+        { type: "admin:open-url", url: rawUrl, from: ADMIN_USERNAME, timestamp: Date.now() },
+        target,
+      );
+      recordStaffAction({
+        action: "admin_open_url",
+        actor: { username: ADMIN_USERNAME, role: "owner" },
+        targetUsername: target,
+        details: `pushed url to ${target}: ${rawUrl.slice(0, 100)}`,
+      });
+      return res.json({ success: true, delivered, action: "open-url" });
+    }
     const message = String(req.body?.message || "").trim().slice(0, 280);
     const severity = ["info", "warning", "success", "error"].includes(String(req.body?.severity || ""))
       ? String(req.body.severity)
@@ -7123,6 +7140,98 @@ app.get("/api/admin/user-lookup", verifyAdmin, async (req, res) => {
   } catch (err) {
     res.status(500).json({ success: false, error: err?.message || "Lookup failed" });
   }
+});
+
+app.post("/api/admin/grant-perk", verifyAdmin, async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const perk = String(req.body?.perk || "").trim().toLowerCase();
+    const rawTarget = String(req.body?.target || "all").trim();
+    const rawUsername = String(req.body?.username || "").trim().replace(/^@/, "");
+    const amount = Math.max(1, Math.min(3650, Math.floor(Number(req.body?.amount) || 1)));
+
+    if (perk !== "ad-free" && perk !== "prank-tokens") {
+      return res.status(400).json({ success: false, error: "Unsupported perk type" });
+    }
+
+    const payload =
+      perk === "ad-free"
+        ? { type: "admin:grant-adfree", days: amount, from: ADMIN_USERNAME, timestamp: Date.now() }
+        : { type: "admin:grant-tokens", count: Math.min(100, amount), from: ADMIN_USERNAME, timestamp: Date.now() };
+
+    let delivered = 0;
+    if (rawUsername) {
+      const userLower = rawUsername.toLowerCase();
+      for (const [, c] of liveClients.entries()) {
+        if ((c.username || "").toLowerCase() === userLower) {
+          try {
+            c.res.write(`data: ${JSON.stringify(payload)}\n\n`);
+            delivered++;
+          } catch {}
+        }
+      }
+    } else {
+      delivered = broadcastToClients(payload, rawTarget);
+    }
+
+    const targetLabel = rawUsername ? `@${rawUsername}` : rawTarget === "all" ? "everyone online" : rawTarget;
+    recordStaffAction({
+      action: `admin_grant_${perk.replace("-", "_")}`,
+      actor: { username: ADMIN_USERNAME, role: "owner" },
+      targetUsername: rawUsername || rawTarget,
+      details: `granted ${amount} ${perk === "ad-free" ? "day(s) ad-free" : "prank token(s)"} to ${targetLabel}`,
+    });
+
+    res.json({ success: true, delivered, targetLabel });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to grant perk" });
+  }
+});
+
+app.post("/api/admin/chat-system-post", verifyAdmin, async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const channel = String(req.body?.channel || "general").trim().toLowerCase() || "general";
+    const text = String(req.body?.text || "").trim().slice(0, 600);
+    if (!text) {
+      return res.status(400).json({ success: false, error: "Message text is required" });
+    }
+    const now = Date.now();
+    const sysMsg = {
+      id: `sys_${now}_${Math.random().toString(36).slice(2, 7)}`,
+      author: "system",
+      avatarColor: "#facc15",
+      role: "owner",
+      text,
+      timestamp: new Date(now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      channel,
+      recipient: null,
+      isSystem: true,
+    };
+    chatHistory.push(sysMsg);
+    persistChatHistory();
+    broadcastChatPayload(channel, {
+      type: "chat-event",
+      event: "NEW_MESSAGE",
+      message: sysMsg,
+    });
+    recordStaffAction({
+      action: "admin_chat_system_post",
+      actor: { username: ADMIN_USERNAME, role: "owner" },
+      targetUsername: `#${channel}`,
+      details: text.slice(0, 100),
+    });
+    res.json({ success: true, message: sysMsg });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to post system message" });
+  }
+});
+
+app.get("/api/admin/audit-logs", verifyAdmin, async (_req, res) => {
+  await ensureChatMetaReadyAsync();
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  const recent = staffActionLogs.slice(-30).reverse();
+  res.json({ success: true, logs: recent });
 });
 
 app.post("/api/admin/give-coins", verifyAdmin, async (req, res) => {

@@ -83,6 +83,7 @@ export function AdminPricingTab({
   const [config, setConfig] = useState<EconomyConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [shopGroupFilter, setShopGroupFilter] = useState<"all" | "sound" | "visual" | "voice">("all");
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
 
@@ -351,7 +352,10 @@ export function AdminPricingTab({
           <span style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-primary)" }}>
             <i class="fa-solid fa-cookie-bite" /> shop troll item prices (coins)
           </span>
-          <div style={{ display: "flex", gap: "6px" }}>
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            <button type="button" class="admin-btn-secondary" style={{ padding: "4px 9px", fontSize: "11px" }} onClick={() => scaleShopPrices(0)}>
+              all free (0c)
+            </button>
             <button type="button" class="admin-btn-secondary" style={{ padding: "4px 9px", fontSize: "11px" }} onClick={() => scaleShopPrices(0.5)}>
               0.5x all
             </button>
@@ -360,41 +364,63 @@ export function AdminPricingTab({
             </button>
           </div>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(195px, 1fr))", gap: "8px" }}>
-          {SHOP_ITEM_LABELS.map((item) => (
-            <div
-              key={item.id}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "8px",
-                padding: "6px 10px",
-                borderRadius: "8px",
-                background: "var(--bg-surface-4)",
-                border: "1px solid var(--bg-surface-10)",
-              }}
+        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+          {(["all", "sound", "visual", "voice"] as const).map((grp) => (
+            <button
+              key={grp}
+              type="button"
+              class={shopGroupFilter === grp ? "admin-btn-primary" : "admin-btn-secondary"}
+              style={{ padding: "3px 9px", fontSize: "11px" }}
+              onClick={() => setShopGroupFilter(grp)}
             >
-              <span style={{ fontSize: "12px", color: "var(--text-primary)" }}>{item.label}</span>
-              <input
-                type="number"
-                min={0}
-                max={1000000}
-                class="admin-input"
-                style={{ width: "82px", padding: "5px 8px", textAlign: "right" }}
-                value={config.shopPrices[item.id] ?? 0}
-                onInput={(e) =>
-                  setConfig({
-                    ...config,
-                    shopPrices: {
-                      ...config.shopPrices,
-                      [item.id]: Math.max(0, Math.floor(Number((e.target as HTMLInputElement).value) || 0)),
-                    },
-                  })
-                }
-              />
-            </div>
+              {grp}
+            </button>
           ))}
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(195px, 1fr))", gap: "8px" }}>
+          {SHOP_ITEM_LABELS.filter((item) => shopGroupFilter === "all" || item.group === shopGroupFilter).map((item) => {
+            const basePrice = config.shopPrices[item.id] ?? 0;
+            const salePrice = config.shopSalePercent > 0 ? Math.max(0, Math.round((basePrice * (100 - config.shopSalePercent)) / 100)) : basePrice;
+            return (
+              <div
+                key={item.id}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "8px",
+                  padding: "6px 10px",
+                  borderRadius: "8px",
+                  background: "var(--bg-surface-4)",
+                  border: "1px solid var(--bg-surface-10)",
+                }}
+              >
+                <div style={{ display: "flex", flexDirection: "column" }}>
+                  <span style={{ fontSize: "12px", color: "var(--text-primary)" }}>{item.label}</span>
+                  {config.shopSalePercent > 0 && (
+                    <span style={{ fontSize: "10px", color: "#4ade80" }}>sale: {salePrice}c</span>
+                  )}
+                </div>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  class="admin-input"
+                  style={{ width: "82px", padding: "5px 8px", textAlign: "right" }}
+                  value={basePrice}
+                  onInput={(e) =>
+                    setConfig({
+                      ...config,
+                      shopPrices: {
+                        ...config.shopPrices,
+                        [item.id]: Math.max(0, Math.floor(Number((e.target as HTMLInputElement).value) || 0)),
+                      },
+                    })
+                  }
+                />
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -412,11 +438,13 @@ export function AdminToolsTab({
   adminKey,
   target,
   targetLabel,
+  initialLookupUser,
   notify,
 }: {
   adminKey: string;
   target: string;
   targetLabel: string;
+  initialLookupUser?: string;
   notify: (type: "success" | "error", msg: string) => void;
 }) {
   // Grant / Revoke Cookie Master
@@ -424,21 +452,45 @@ export function AdminToolsTab({
   const [cmDays, setCmDays] = useState("30");
   const [cmBusy, setCmBusy] = useState(false);
 
-  // Announcement & Remote Reload
+  // Announcement, Remote Reload & Push URL
   const [announceText, setAnnounceText] = useState("");
   const [announceSeverity, setAnnounceSeverity] = useState<"info" | "success" | "warning">("info");
   const [announceBusy, setAnnounceBusy] = useState(false);
+  const [pushUrl, setPushUrl] = useState("");
+
+  // System Chat Message
+  const [sysChatChannel, setSysChatChannel] = useState("general");
+  const [sysChatText, setSysChatText] = useState("");
+  const [sysChatBusy, setSysChatBusy] = useState(false);
 
   // User Lookup
-  const [lookupQuery, setLookupQuery] = useState("");
+  const [lookupQuery, setLookupQuery] = useState(initialLookupUser || "");
   const [lookupResult, setLookupResult] = useState<UserLookupResult | null>(null);
   const [lookupBusy, setLookupBusy] = useState(false);
+
+  // Audit Logs
+  const [auditLogs, setAuditLogs] = useState<Array<{ id?: string; timestamp?: number; action?: string; actor?: string; targetUsername?: string; details?: string }>>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
 
   // Server Health & OpenAI Mod Test
   const [health, setHealth] = useState<HealthStats | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [modTestBusy, setModTestBusy] = useState(false);
   const [modTestOut, setModTestOut] = useState<string>("");
+
+  const fetchAuditLogs = useCallback(async () => {
+    if (!adminKey) return;
+    setAuditLoading(true);
+    try {
+      const res = await fetch("/api/admin/audit-logs", {
+        headers: { "x-admin-key": adminKey },
+        cache: "no-store",
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && Array.isArray(data?.logs)) setAuditLogs(data.logs);
+    } catch {}
+    setAuditLoading(false);
+  }, [adminKey]);
 
   const fetchHealth = useCallback(async () => {
     if (!adminKey) return;
@@ -456,7 +508,65 @@ export function AdminToolsTab({
 
   useEffect(() => {
     void fetchHealth();
-  }, [fetchHealth]);
+    void fetchAuditLogs();
+  }, [fetchHealth, fetchAuditLogs]);
+
+  useEffect(() => {
+    if (initialLookupUser && initialLookupUser.trim()) {
+      setLookupQuery(initialLookupUser.trim());
+      void handleLookup(undefined, initialLookupUser.trim());
+    }
+  }, [initialLookupUser]);
+
+  const handlePushUrl = async (e?: Event) => {
+    if (e) e.preventDefault();
+    const u = pushUrl.trim();
+    if (!u || announceBusy) return;
+    setAnnounceBusy(true);
+    try {
+      const res = await fetch("/api/admin/announce", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
+        body: JSON.stringify({ action: "open-url", target, url: u }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        notify("success", `pushed url to ${data.delivered} client(s)`);
+        setPushUrl("");
+      } else {
+        notify("error", data?.error || "failed to push url");
+      }
+    } catch {
+      notify("error", "network error");
+    } finally {
+      setAnnounceBusy(false);
+    }
+  };
+
+  const handleSystemChatPost = async (e?: Event) => {
+    if (e) e.preventDefault();
+    const msg = sysChatText.trim();
+    if (!msg || sysChatBusy) return;
+    setSysChatBusy(true);
+    try {
+      const res = await fetch("/api/admin/chat-system-post", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
+        body: JSON.stringify({ channel: sysChatChannel.trim() || "general", text: msg }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        notify("success", `posted system notice to #${sysChatChannel.trim() || "general"}`);
+        setSysChatText("");
+      } else {
+        notify("error", data?.error || "failed to post system notice");
+      }
+    } catch {
+      notify("error", "network error");
+    } finally {
+      setSysChatBusy(false);
+    }
+  };
 
   const handleCookieMasterAction = async (action: "grant" | "revoke", overrideUser?: string, overrideDays?: number) => {
     const username = (overrideUser ?? cmUser).trim().replace(/^@/, "");
@@ -823,6 +933,92 @@ export function AdminToolsTab({
         {modTestOut && (
           <div style={{ fontSize: "11.5px", padding: "8px 10px", borderRadius: "8px", background: "var(--bg-surface-4)", color: "var(--text-primary)", fontFamily: "monospace" }}>
             {modTestOut}
+          </div>
+        )}
+      </div>
+
+      {/* Push URL to Target / Everyone */}
+      <form class="admin-add-box" onSubmit={handlePushUrl} style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+        <div style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-primary)" }}>
+          <i class="fa-solid fa-up-right-from-square" /> push url to browser ({targetLabel})
+        </div>
+        <div class="admin-toolbar-row">
+          <input
+            type="url"
+            class="admin-input"
+            placeholder="https://example.com..."
+            value={pushUrl}
+            onInput={(e) => setPushUrl((e.target as HTMLInputElement).value)}
+          />
+          <button type="submit" class="admin-btn-primary" disabled={announceBusy || !pushUrl.trim()} style={{ flexShrink: 0 }}>
+            open url
+          </button>
+        </div>
+      </form>
+
+      {/* Post Official System Notice to Chat */}
+      <form class="admin-add-box" onSubmit={handleSystemChatPost} style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+        <div style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-primary)" }}>
+          <i class="fa-solid fa-comment-medical" /> post system notice in chat
+        </div>
+        <div class="admin-toolbar-row" style={{ flexWrap: "wrap" }}>
+          <input
+            type="text"
+            class="admin-input"
+            style={{ width: "110px", flex: "0 0 auto" }}
+            placeholder="channel"
+            value={sysChatChannel}
+            onInput={(e) => setSysChatChannel((e.target as HTMLInputElement).value)}
+          />
+          <input
+            type="text"
+            maxLength={600}
+            class="admin-input"
+            placeholder="official system message to post into chat..."
+            value={sysChatText}
+            onInput={(e) => setSysChatText((e.target as HTMLInputElement).value)}
+          />
+          <button type="submit" class="admin-btn-primary" disabled={sysChatBusy || !sysChatText.trim()} style={{ flexShrink: 0 }}>
+            {sysChatBusy ? "..." : "post"}
+          </button>
+        </div>
+      </form>
+
+      {/* Recent Admin & Staff Audit Log */}
+      <div class="admin-add-box" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+          <span style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-primary)" }}>
+            <i class="fa-solid fa-clock-rotate-left" /> recent admin audit log ({auditLogs.length})
+          </span>
+          <button type="button" class="admin-btn-secondary" style={{ padding: "4px 9px", fontSize: "11px" }} onClick={fetchAuditLogs} disabled={auditLoading}>
+            <i class="fa-solid fa-rotate" /> refresh
+          </button>
+        </div>
+        {auditLogs.length === 0 ? (
+          <div style={{ fontSize: "12px", color: "var(--color-sublabel)" }}>no recent admin actions logged yet.</div>
+        ) : (
+          <div style={{ maxHeight: "180px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "5px" }}>
+            {auditLogs.slice(0, 20).map((log, i) => (
+              <div
+                key={log.id || i}
+                style={{
+                  fontSize: "11.5px",
+                  padding: "6px 8px",
+                  borderRadius: "6px",
+                  background: "var(--bg-surface-4)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  gap: "8px",
+                }}
+              >
+                <span style={{ color: "var(--text-primary)" }}>
+                  <strong>{log.action || "action"}</strong>: {log.details || log.targetUsername || ""}
+                </span>
+                <span style={{ color: "var(--color-sublabel)", flexShrink: 0 }}>
+                  {log.timestamp ? new Date(log.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}
+                </span>
+              </div>
+            ))}
           </div>
         )}
       </div>

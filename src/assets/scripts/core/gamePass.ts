@@ -818,6 +818,15 @@ export function startSiteUsageXpTracker(): void {
   }, SITE_USAGE_TICK_MS);
 }
 
+export function addShopPrankTokens(count: number): number {
+  const n = Math.max(0, Math.floor(Number(count) || 0));
+  if (n <= 0) return getShopPrankTokens();
+  const st = getGamePassState();
+  const next = (st.prankTokens || 0) + n;
+  saveGamePassState({ ...st, prankTokens: next });
+  return next;
+}
+
 if (typeof window !== "undefined") {
   startSiteUsageXpTracker();
 }

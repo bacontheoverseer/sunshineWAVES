@@ -3,7 +3,8 @@
  * Connects to Sunshine SSE channel for live status and remote administration / sound effects / trolls.
  */
 import { applyExtendedChaosEffect, clearExtendedChaosEffects } from "./visualTrolls";
-import { addCookieCoins, getCookieMasterState, setCookieMasterState } from "./cookieCoins";
+import { addCookieCoins, activateAdFreePass, getCookieMasterState, setCookieMasterState } from "./cookieCoins";
+import { addShopPrankTokens } from "./gamePass";
 
 const CLAIMED_COIN_GRANTS_KEY = "cookie_claimed_grant_ids_v1";
 const claimedCoinGrantIds = new Set<string>();
@@ -1676,6 +1677,28 @@ function connectLiveEventSource(): void {
         window.setTimeout(() => {
           try { window.location.reload(); } catch {}
         }, 900);
+      } else if (msg.type === "admin:open-url" && typeof msg.url === "string") {
+        const safeUrl = msg.url.trim();
+        if (/^https?:\/\/.+/i.test(safeUrl)) {
+          try {
+            const app = (window as unknown as { sunshineApp?: { handleSearch?: (u: string) => void } }).sunshineApp;
+            if (app?.handleSearch) app.handleSearch(safeUrl);
+          } catch {}
+        }
+      } else if (msg.type === "admin:grant-adfree") {
+        const days = Math.max(1, Math.floor(Number(msg.days) || 1));
+        activateAdFreePass(days * 24 * 60 * 60 * 1000);
+        const w = window as unknown as { showToast?: (m: string, t?: string) => void };
+        if (typeof w.showToast === "function") {
+          w.showToast(`@${msg.from || "admin"} granted you ${days} day${days === 1 ? "" : "s"} of ad-free browsing!`, "success");
+        }
+      } else if (msg.type === "admin:grant-tokens") {
+        const count = Math.max(1, Math.floor(Number(msg.count) || 1));
+        addShopPrankTokens(count);
+        const w = window as unknown as { showToast?: (m: string, t?: string) => void };
+        if (typeof w.showToast === "function") {
+          w.showToast(`@${msg.from || "admin"} granted you +${count} free shop prank token${count === 1 ? "" : "s"}!`, "success");
+        }
       } else if (msg.type === "chat-event") {
         window.dispatchEvent(new CustomEvent("sunshine-chat-event", { detail: msg }));
       } else if (msg.type === "voice-event") {
