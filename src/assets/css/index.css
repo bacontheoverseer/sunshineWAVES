@@ -13,7 +13,7 @@ html {
 
 body {
     background-color: var(--bg-body);
-    background-image: url(/thanksgivingbackground.avif);
+    background-image: url(/opcookiechristmasbackground.webp);
     background-size: cover;
     background-position: center;
     background-repeat: no-repeat;
@@ -1940,7 +1940,7 @@ html.dark-mode .site-bg-layer::before {
     content: "";
     position: absolute;
     inset: -6px;
-    background-image: url(/thanksgivingbackground.avif);
+    background-image: url(/opcookiechristmasbackground.webp);
     background-size: cover;
     background-position: center;
     background-repeat: no-repeat;
