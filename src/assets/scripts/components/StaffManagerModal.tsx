@@ -39,7 +39,10 @@ export function buildModAuthHeaders(adminKey?: string): Record<string, string> {
   let resolvedAdminKey = adminKey || "";
   if (!resolvedAdminKey) {
     try {
-      resolvedAdminKey = sessionStorage.getItem("sunshine_admin_key") || "";
+      resolvedAdminKey =
+        localStorage.getItem("sunshine_admin_key") ||
+        sessionStorage.getItem("sunshine_admin_key") ||
+        "";
     } catch {}
   }
   if (resolvedAdminKey) {

@@ -132,11 +132,35 @@ export default function AdminPanel() {
   }, [sounds]);
 
   useEffect(() => {
-    const savedKey = sessionStorage.getItem("sunshine_admin_key");
-    if (savedKey) {
-      setAdminKey(savedKey);
-      setIsAuthenticated(true);
-    }
+    const loadSavedAdmin = () => {
+      try {
+        let savedKey = localStorage.getItem("sunshine_admin_key") || "";
+        if (!savedKey) {
+          const legacyKey = sessionStorage.getItem("sunshine_admin_key") || "";
+          if (legacyKey) {
+            savedKey = legacyKey;
+            localStorage.setItem("sunshine_admin_key", legacyKey);
+          }
+        }
+        const savedUser = localStorage.getItem("sunshine_admin_username") || "";
+        if (savedKey) {
+          setAdminKey(savedKey);
+          if (savedUser) setAdminUsername(savedUser);
+          setIsAuthenticated(true);
+        } else {
+          setAdminKey("");
+          setIsAuthenticated(false);
+        }
+      } catch {}
+    };
+    loadSavedAdmin();
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === "sunshine_admin_key" || e.key === "sunshine_admin_username") {
+        loadSavedAdmin();
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   useEffect(() => {
@@ -225,7 +249,12 @@ export default function AdminPanel() {
         }
       } else if (res.status === 401) {
         setIsAuthenticated(false);
-        sessionStorage.removeItem("sunshine_admin_key");
+        setAdminKey("");
+        try {
+          localStorage.removeItem("sunshine_admin_key");
+          localStorage.removeItem("sunshine_admin_username");
+          sessionStorage.removeItem("sunshine_admin_key");
+        } catch {}
       }
     } catch {}
   }, [adminKey]);
@@ -269,9 +298,14 @@ export default function AdminPanel() {
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
-        sessionStorage.setItem("sunshine_admin_key", key);
+        const nextUser = data.username || "bacon";
+        try {
+          localStorage.setItem("sunshine_admin_key", key);
+          localStorage.setItem("sunshine_admin_username", nextUser);
+          sessionStorage.setItem("sunshine_admin_key", key);
+        } catch {}
         setAdminKey(key);
-        setAdminUsername(data.username || "bacon");
+        setAdminUsername(nextUser);
         setIsAuthenticated(true);
         setKeyInput("");
         toast("success", "admin unlocked");
@@ -671,6 +705,23 @@ export default function AdminPanel() {
               <div style={{ marginTop: "auto", display: "flex", flexDirection: "column", gap: "8px" }}>
                 <button class="admin-btn-danger" onClick={handleKillswitch} style={{ width: "100%" }}>
                   <i class="fa-solid fa-rotate-left" /> reset effects
+                </button>
+                <button
+                  type="button"
+                  class="admin-btn-secondary"
+                  style={{ width: "100%" }}
+                  onClick={() => {
+                    try {
+                      localStorage.removeItem("sunshine_admin_key");
+                      localStorage.removeItem("sunshine_admin_username");
+                      sessionStorage.removeItem("sunshine_admin_key");
+                    } catch {}
+                    setAdminKey("");
+                    setIsAuthenticated(false);
+                    toast("success", "admin locked");
+                  }}
+                >
+                  <i class="fa-solid fa-lock" /> lock admin
                 </button>
                 <div class="settings-bottom">
                   {adminUsername} • {clients.length} online
