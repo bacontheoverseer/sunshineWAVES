@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "preact/hooks";
+import { useState, useEffect, useCallback, useRef } from "preact/hooks";
 
 interface EconomyConfig {
   shopPrices: Record<string, number>;
@@ -83,6 +83,8 @@ export function AdminPricingTab({
   const [config, setConfig] = useState<EconomyConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
 
   const loadConfig = useCallback(async () => {
     if (!adminKey) return;
@@ -96,14 +98,14 @@ export function AdminPricingTab({
       if (res.ok && data?.config) {
         setConfig(data.config);
       } else {
-        notify("error", data?.error || "failed to load pricing config");
+        notifyRef.current("error", data?.error || "failed to load pricing config");
       }
     } catch {
-      notify("error", "failed to load pricing config");
+      notifyRef.current("error", "failed to load pricing config");
     } finally {
       setLoading(false);
     }
-  }, [adminKey, notify]);
+  }, [adminKey]);
 
   useEffect(() => {
     void loadConfig();

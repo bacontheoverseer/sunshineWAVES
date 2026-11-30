@@ -1302,7 +1302,7 @@ export default function AdminPanel() {
               {activeTab === "pricing" && (
                 <AdminPricingTab
                   adminKey={adminKey}
-                  notify={(type, msg) => toast(type, msg)}
+                  notify={toast}
                 />
               )}
 
@@ -1312,7 +1312,7 @@ export default function AdminPanel() {
                   adminKey={adminKey}
                   target={target}
                   targetLabel={selectedTargetLabel}
-                  notify={(type, msg) => toast(type, msg)}
+                  notify={toast}
                 />
               )}
 

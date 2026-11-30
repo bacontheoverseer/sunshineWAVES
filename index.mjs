@@ -6561,6 +6561,7 @@ app.get("/api/admin/clients", verifyAdmin, (_req, res) => {
       game: hb.game,
       connectedAt: hb.lastSeen,
       lastSeen: hb.lastSeen,
+      isSse: false,
     });
   }
   for (const c of liveClients.values()) {
@@ -6573,9 +6574,32 @@ app.get("/api/admin/clients", verifyAdmin, (_req, res) => {
       game: c.game,
       connectedAt: c.connectedAt,
       lastSeen: c.lastSeen,
+      isSse: true,
     });
   }
-  const clients = Array.from(byId.values());
+
+  // Deduplicate multiple tabs/stale heartbeats belonging to the same logged-in username
+  // (prefer live SSE over http-heartbeat, then most recent lastSeen).
+  const deduped = new Map();
+  for (const rec of byId.values()) {
+    const uname = String(rec.username || "").trim();
+    const uKey = uname && uname.toLowerCase() !== "anonymous" ? `u:${uname.toLowerCase()}` : `id:${rec.id}`;
+    const existing = deduped.get(uKey);
+    if (!existing) {
+      deduped.set(uKey, { ...rec, sessions: 1 });
+      continue;
+    }
+    const preferNew =
+      (rec.isSse && !existing.isSse) ||
+      (rec.isSse === existing.isSse && (rec.lastSeen || 0) > (existing.lastSeen || 0));
+    const winner = preferNew ? rec : existing;
+    deduped.set(uKey, {
+      ...winner,
+      sessions: (existing.sessions || 1) + 1,
+    });
+  }
+
+  const clients = Array.from(deduped.values()).map(({ isSse: _isSse, ...rest }) => rest);
   res.json({ success: true, count: clients.length, clients });
 });
 
@@ -6969,13 +6993,19 @@ app.get("/api/admin/health", verifyAdmin, async (_req, res) => {
   try {
     const mem = process.memoryUsage();
     const usersMap = await getCloudSyncUsersMapAsync().catch(() => new Map());
+    const uniqueOnline = new Set();
+    for (const c of liveClients.values()) {
+      if (c.res?.writableEnded || c.res?.destroyed) continue;
+      const uname = String(c.username || "").trim();
+      uniqueOnline.add(uname && uname.toLowerCase() !== "anonymous" ? `u:${uname.toLowerCase()}` : `id:${c.id}`);
+    }
     res.setHeader("Cache-Control", "no-store, max-age=0");
     res.json({
       success: true,
       uptimeSec: Math.floor(process.uptime()),
       memoryMb: Math.round((mem.rss / (1024 * 1024)) * 10) / 10,
       heapUsedMb: Math.round((mem.heapUsed / (1024 * 1024)) * 10) / 10,
-      onlineClients: liveClients.size,
+      onlineClients: uniqueOnline.size,
       registeredUsers: usersMap instanceof Map ? usersMap.size : 0,
       chatMessages: chatHistory.length,
       studioGames: customStudioGames.length,
@@ -7056,8 +7086,7 @@ app.get("/api/admin/user-lookup", verifyAdmin, async (req, res) => {
     const activeMaster = await findActiveStripeSubscription({ username: rawUsername }).catch(() => null);
     const timeout = getActiveTimeout(userLower);
     const shadowbanned = isAccountShadowbanned(userLower);
-    const bannedAccounts = getBannedAccountsMap();
-    const banned = Boolean(bannedAccounts[userLower]);
+    const banned = bannedAccounts.has(userLower);
     const role = OWNER_USERNAMES.has(userLower)
       ? "owner"
       : staffModerators.has(userLower)
