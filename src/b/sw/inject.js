@@ -181,8 +181,8 @@ const META_SCRIPT = `<script>(function(){var _cs=document.currentScript;if(_cs&&
   self.addEventListener('hashchange',mN);
   self.addEventListener('load',mN);
   start();
-  var bc=0,bi=setInterval(function(){mN();bc++;if(bc>16)clearInterval(bi)},72);
-  setInterval(function(){if(document.visibilityState!=='visible')return;mD()},450);
+  var bc=0,bi=setInterval(function(){mN();bc++;if(bc>10)clearInterval(bi)},120);
+  setInterval(function(){if(document.visibilityState!=='visible')return;mD()},3000);
   function hOk(c){if(!c)return false;try{var p=new URL(c,location.href);return p.protocol==='http:'||p.protocol==='https:'}catch(e){return false}}
   function oT(raw,cause){
     if(!raw)return false;

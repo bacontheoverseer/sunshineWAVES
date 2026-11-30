@@ -4,6 +4,7 @@ import { moderateChatMessage } from "../core/contentFilter.ts";
 import {
   batchedLocalStorageGet,
   batchedLocalStorageSet,
+  isChromebookModeEnabled,
   isGameActivePerfMode,
   useChromebookMode,
 } from "../core/chromebookMode.ts";
@@ -2936,11 +2937,11 @@ export default function ChatModal() {
     checkAuth();
     window.addEventListener("storage", checkAuth);
     window.addEventListener("cloudsync-auth-changed", checkAuth);
-    const interval = setInterval(checkAuth, 5000);
+    const interval = isChromebookModeEnabled() ? null : setInterval(checkAuth, 5000);
     return () => {
       window.removeEventListener("storage", checkAuth);
       window.removeEventListener("cloudsync-auth-changed", checkAuth);
-      clearInterval(interval);
+      if (interval !== null) clearInterval(interval);
     };
   }, []);
 
@@ -3296,15 +3297,17 @@ export default function ChatModal() {
     let lastPollAt = Date.now();
     const pollInterval = window.setInterval(() => {
       const sseOpen = isLiveStreamConnected();
+      const cbMode = isChromebookModeEnabled();
+      if (cbMode && sseOpen && isGameActivePerfMode()) return;
       const targetInterval = !initialStateLoadedRef.current
         ? 4000
         : isOpenRef.current
           ? sseOpen
-            ? 20000
-            : 5000
+            ? cbMode ? 60000 : 20000
+            : cbMode ? 12000 : 5000
           : sseOpen
-            ? 60000
-            : 20000;
+            ? cbMode ? 120000 : 60000
+            : cbMode ? 45000 : 20000;
       if (Date.now() - lastPollAt >= targetInterval - 200) {
         lastPollAt = Date.now();
         fetchChatAndPresenceState();

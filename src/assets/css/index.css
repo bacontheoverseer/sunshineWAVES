@@ -1983,6 +1983,8 @@ html.chromebook-mode *,
 html.chromebook-mode *::before,
 html.chromebook-mode *::after {
     backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    will-change: auto !important;
 }
 
 html.chromebook-mode,
@@ -1992,13 +1994,15 @@ html.chromebook-mode .meow {
     scroll-behavior: auto !important;
 }
 
-:root.chromebook-mode *,
-:root.chromebook-mode *::before,
-:root.chromebook-mode *::after {
-    -webkit-backdrop-filter: none !important;
+html.chromebook-mode body {
+    background-attachment: scroll !important;
 }
 
-html.chromebook-mode #particles-canva {
+html.chromebook-mode #particles-canva,
+html.chromebook-mode .site-bg-layer::before,
+html.chromebook-mode .site-bg-layer::after,
+html.chromebook-mode .search-bar .light,
+html.chromebook-mode .search-bar .light-border {
     display: none !important;
 }
 
@@ -2010,15 +2014,13 @@ html.chromebook-mode #warningPrompt,
 html.chromebook-mode #updateSuccess,
 html.chromebook-mode .home-decor-fab,
 html.chromebook-mode .home-decor-editor {
-    background-color: rgba(15, 18, 28, 0.95) !important;
-    background: color-mix(in srgb, var(--bg-body, #0f121c) 95%, transparent) !important;
+    background: rgba(15, 18, 28, 0.96) !important;
     box-shadow: none !important;
 }
 
 html.chromebook-mode .main-container,
 html.chromebook-mode.dark-mode .main-container {
-    background: rgba(15, 18, 28, 0.95) !important;
-    background: color-mix(in srgb, var(--bg-surface-2, #0f121c) 95%, transparent) !important;
+    background: rgba(15, 18, 28, 0.96) !important;
     box-shadow: none !important;
 }
 
@@ -2085,14 +2087,23 @@ html.chromebook-mode .game-card-2p-btn {
     background: rgba(15, 18, 28, 0.95) !important;
 }
 
+html.chromebook-mode .game-card {
+    content-visibility: auto;
+    contain-intrinsic-size: 170px 210px;
+    contain: layout style paint;
+}
+
 html.chromebook-mode .studio-game-card,
 html.chromebook-mode .app-card {
     content-visibility: auto;
     contain-intrinsic-size: 260px 230px;
+    contain: layout style paint;
 }
 
-html.chromebook-mode *:not(.iframe-container):not(.iframe-container *) {
+html.chromebook-mode *:not(.iframe-container):not(.iframe-container *):not(#studio-page .studio-stage-panel):not(#studio-page .studio-stage-panel *):not(.fa-spin) {
     transition-duration: 0s !important;
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
 }
 
 /* Freeze Background UI & Animations when a game iframe/view is active */

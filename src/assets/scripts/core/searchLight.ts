@@ -78,10 +78,13 @@ export function attachSearchLight(searchBar: HTMLElement): void {
   }
 
   searchBar.addEventListener("mouseenter", () => {
-    const lowPower =
-      document.documentElement.classList.contains("low-power-device") ||
+    if (
       document.documentElement.classList.contains("chromebook-mode") ||
-      document.body.classList.contains("game-active-perf-mode");
+      document.body.classList.contains("game-active-perf-mode")
+    ) {
+      return;
+    }
+    const lowPower = document.documentElement.classList.contains("low-power-device");
     isHovering = true;
     updateRect();
 
@@ -108,6 +111,7 @@ export function attachSearchLight(searchBar: HTMLElement): void {
       cancelAnimationFrame(raf);
       raf = null;
     }
+    if (document.documentElement.classList.contains("chromebook-mode")) return;
     lightBg.style.transition = "opacity 0.35s ease, transform 0.35s ease";
     lightBorder.style.transition = "opacity 0.35s ease, transform 0.35s ease";
     lightBg.style.opacity = "0";
@@ -117,7 +121,11 @@ export function attachSearchLight(searchBar: HTMLElement): void {
   });
 
   searchBar.addEventListener("mousemove", (e: MouseEvent) => {
-    if (document.documentElement.classList.contains("low-power-device")) {
+    if (
+      document.documentElement.classList.contains("low-power-device") ||
+      document.documentElement.classList.contains("chromebook-mode") ||
+      document.body.classList.contains("game-active-perf-mode")
+    ) {
       return;
     }
     targetX = e.clientX - rect.left - lightSize / 2;

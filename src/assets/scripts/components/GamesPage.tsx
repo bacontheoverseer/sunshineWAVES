@@ -396,33 +396,34 @@ export default function GamesPage() {
     );
   }, [allGames, pcGamesOnly, cloudGamesOnly, query, debouncedQuery, chromebookMode]);
 
-  const [renderCount, setRenderCount] = useState(RENDER_BATCH);
+  const batchSize = chromebookMode ? 24 : RENDER_BATCH;
+  const [renderCount, setRenderCount] = useState(batchSize);
   const loadMoreRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setRenderCount(RENDER_BATCH);
-  }, [filteredGames]);
+    setRenderCount(batchSize);
+  }, [filteredGames, batchSize]);
 
   useEffect(() => {
     if (!visible || !loaded || renderCount >= filteredGames.length) return;
     const el = loadMoreRef.current;
     if (!el || typeof IntersectionObserver === "undefined") {
       const id = setTimeout(() => {
-        setRenderCount((c) => Math.min(c + RENDER_BATCH, filteredGames.length));
+        setRenderCount((c) => Math.min(c + batchSize, filteredGames.length));
       }, 60);
       return () => clearTimeout(id);
     }
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) {
-          setRenderCount((c) => Math.min(c + RENDER_BATCH, filteredGames.length));
+          setRenderCount((c) => Math.min(c + batchSize, filteredGames.length));
         }
       },
-      { rootMargin: "420px 0px" }
+      { rootMargin: chromebookMode ? "180px 0px" : "420px 0px" }
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [visible, loaded, renderCount, filteredGames.length]);
+  }, [visible, loaded, renderCount, filteredGames.length, batchSize, chromebookMode]);
 
   const visibleGames = useMemo(
     () => filteredGames.slice(0, renderCount),
