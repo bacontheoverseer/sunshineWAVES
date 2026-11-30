@@ -383,10 +383,18 @@ html.cookie-chaos-blur {
 .admin-tabs {
   display: flex;
   flex-direction: column;
-  flex: 0 0 170px;
+  flex: 0 0 178px;
   gap: 5px;
-  overflow-y: hidden;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 4px;
+  scrollbar-width: thin;
   user-select: none;
+}
+
+.admin-tabs .tab-button {
+  flex-shrink: 0;
 }
 
 .admin-content-wrapper {

@@ -472,7 +472,8 @@ function ChatSpoiler({ children }: { children: preact.ComponentChildren }) {
 function renderInlineMarkdown(
   text: string,
   onHashtagClick?: (tag: string) => void,
-  depth = 0
+  depth = 0,
+  onMentionClick?: (username: string) => void
 ): preact.ComponentChildren {
   if (!text) return null;
   if (depth > 4) return text;
@@ -524,7 +525,7 @@ function renderInlineMarkdown(
     } else if (linkLabel && linkUrl) {
       nodes.push(
         <a key={`ml-${k++}`} href={linkUrl} target="_blank" rel="noopener noreferrer">
-          {renderInlineMarkdown(linkLabel, onHashtagClick, depth + 1)}
+          {renderInlineMarkdown(linkLabel, onHashtagClick, depth + 1, onMentionClick)}
         </a>
       );
     } else if (rawUrl) {
@@ -536,51 +537,76 @@ function renderInlineMarkdown(
     } else if (spoilerInner !== undefined) {
       nodes.push(
         <ChatSpoiler key={`sp-${k++}`}>
-          {renderInlineMarkdown(spoilerInner, onHashtagClick, depth + 1)}
+          {renderInlineMarkdown(spoilerInner, onHashtagClick, depth + 1, onMentionClick)}
         </ChatSpoiler>
       );
     } else if (boldItalicInner !== undefined) {
       nodes.push(
         <strong key={`bi-${k++}`}>
-          <em>{renderInlineMarkdown(boldItalicInner, onHashtagClick, depth + 1)}</em>
+          <em>{renderInlineMarkdown(boldItalicInner, onHashtagClick, depth + 1, onMentionClick)}</em>
         </strong>
       );
     } else if (boldInner !== undefined) {
       nodes.push(
         <strong key={`b-${k++}`}>
-          {renderInlineMarkdown(boldInner, onHashtagClick, depth + 1)}
+          {renderInlineMarkdown(boldInner, onHashtagClick, depth + 1, onMentionClick)}
         </strong>
       );
     } else if (underlineInner !== undefined) {
       nodes.push(
         <u key={`u-${k++}`}>
-          {renderInlineMarkdown(underlineInner, onHashtagClick, depth + 1)}
+          {renderInlineMarkdown(underlineInner, onHashtagClick, depth + 1, onMentionClick)}
         </u>
       );
     } else if (strikeInner !== undefined) {
       nodes.push(
         <del key={`s-${k++}`}>
-          {renderInlineMarkdown(strikeInner, onHashtagClick, depth + 1)}
+          {renderInlineMarkdown(strikeInner, onHashtagClick, depth + 1, onMentionClick)}
         </del>
       );
     } else if (italicStarInner !== undefined) {
       nodes.push(
         <em key={`is-${k++}`}>
-          {renderInlineMarkdown(italicStarInner, onHashtagClick, depth + 1)}
+          {renderInlineMarkdown(italicStarInner, onHashtagClick, depth + 1, onMentionClick)}
         </em>
       );
     } else if (italicUnderInner !== undefined) {
       nodes.push(
         <em key={`iu-${k++}`}>
-          {renderInlineMarkdown(italicUnderInner, onHashtagClick, depth + 1)}
+          {renderInlineMarkdown(italicUnderInner, onHashtagClick, depth + 1, onMentionClick)}
         </em>
       );
     } else if (mention) {
-      nodes.push(
-        <span key={`m-${k++}`} class="chat-mention">
-          {mention}
-        </span>
-      );
+      const mentionedUser = mention.slice(1).replace(/[.,!?;:]+$/, "");
+      const mentionedLower = mentionedUser.toLowerCase();
+      const isBroadcastMention =
+        !mentionedUser ||
+        mentionedLower === "everyone" ||
+        mentionedLower === "here" ||
+        mentionedLower === "all";
+      if (!isBroadcastMention && onMentionClick) {
+        nodes.push(
+          <button
+            key={`m-${k++}`}
+            type="button"
+            class="chat-mention"
+            title={`View ${mention}'s profile`}
+            style={{ cursor: "pointer", border: "none", font: "inherit" }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onMentionClick(mentionedUser);
+            }}
+          >
+            {mention}
+          </button>
+        );
+      } else {
+        nodes.push(
+          <span key={`m-${k++}`} class="chat-mention">
+            {mention}
+          </span>
+        );
+      }
     } else if (hashtag && hashtag.length >= 3) {
       const tag = hashtag.slice(1).toLowerCase();
       nodes.push(
@@ -609,7 +635,11 @@ function renderInlineMarkdown(
   return nodes;
 }
 
-function renderFormattedText(text: string, onHashtagClick?: (tag: string) => void) {
+function renderFormattedText(
+  text: string,
+  onHashtagClick?: (tag: string) => void,
+  onMentionClick?: (username: string) => void
+) {
   if (!text) return null;
   const normalized = text.replace(/\r\n/g, "\n");
   // Split out fenced code blocks ```lang\n...\n```
@@ -652,7 +682,7 @@ function renderFormattedText(text: string, onHashtagClick?: (tag: string) => voi
           <blockquote key={`mq-${keyIdx++}`} class="chat-md-quote">
             {rest.map((ql, qi) => (
               <span key={qi} class="chat-md-line">
-                {renderInlineMarkdown(ql, onHashtagClick)}
+                {renderInlineMarkdown(ql, onHashtagClick, 0, onMentionClick)}
               </span>
             ))}
           </blockquote>
@@ -671,7 +701,7 @@ function renderFormattedText(text: string, onHashtagClick?: (tag: string) => voi
           <blockquote key={`q-${keyIdx++}`} class="chat-md-quote">
             {quoteLines.map((ql, qi) => (
               <span key={qi} class="chat-md-line">
-                {renderInlineMarkdown(ql, onHashtagClick)}
+                {renderInlineMarkdown(ql, onHashtagClick, 0, onMentionClick)}
               </span>
             ))}
           </blockquote>
@@ -685,7 +715,7 @@ function renderFormattedText(text: string, onHashtagClick?: (tag: string) => voi
         const level = hMatch[1].length;
         out.push(
           <div key={`h-${keyIdx++}`} class={`chat-md-h chat-md-h${level}`}>
-            {renderInlineMarkdown(hMatch[2], onHashtagClick)}
+            {renderInlineMarkdown(hMatch[2], onHashtagClick, 0, onMentionClick)}
           </div>
         );
         i++;
@@ -697,7 +727,7 @@ function renderFormattedText(text: string, onHashtagClick?: (tag: string) => voi
       if (subMatch) {
         out.push(
           <div key={`sub-${keyIdx++}`} class="chat-md-subtext">
-            {renderInlineMarkdown(subMatch[1], onHashtagClick)}
+            {renderInlineMarkdown(subMatch[1], onHashtagClick, 0, onMentionClick)}
           </div>
         );
         i++;
@@ -714,7 +744,7 @@ function renderFormattedText(text: string, onHashtagClick?: (tag: string) => voi
         out.push(
           <ul key={`ul-${keyIdx++}`} class="chat-md-list">
             {items.map((it, idx) => (
-              <li key={idx}>{renderInlineMarkdown(it, onHashtagClick)}</li>
+              <li key={idx}>{renderInlineMarkdown(it, onHashtagClick, 0, onMentionClick)}</li>
             ))}
           </ul>
         );
@@ -731,7 +761,7 @@ function renderFormattedText(text: string, onHashtagClick?: (tag: string) => voi
         out.push(
           <ol key={`ol-${keyIdx++}`} class="chat-md-list">
             {items.map((it, idx) => (
-              <li key={idx}>{renderInlineMarkdown(it, onHashtagClick)}</li>
+              <li key={idx}>{renderInlineMarkdown(it, onHashtagClick, 0, onMentionClick)}</li>
             ))}
           </ol>
         );
@@ -741,7 +771,7 @@ function renderFormattedText(text: string, onHashtagClick?: (tag: string) => voi
       // Regular line (preserve line breaks!)
       out.push(
         <span key={`ln-${keyIdx++}`} class="chat-md-line">
-          {line ? renderInlineMarkdown(line, onHashtagClick) : "\u00A0"}
+          {line ? renderInlineMarkdown(line, onHashtagClick, 0, onMentionClick) : "\u00A0"}
         </span>
       );
       i++;
@@ -1013,7 +1043,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
                   : "";
               return (
                 <div class={`chat-entry-text${jumboCls}`}>
-                  {renderFormattedText(msg.text, onHashtagClick)}
+                  {renderFormattedText(msg.text, onHashtagClick, onOpenUserProfile)}
                   {msg.edited && <span class="chat-msg-edited">(edited)</span>}
                 </div>
               );
