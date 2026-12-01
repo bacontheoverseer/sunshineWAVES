@@ -55,6 +55,18 @@ import {
 
 export type { GameMode, StudioGameLevel, StudioGameProject };
 
+const STUDIO_COMPLETION_REWARD_KEY = "cookie_studio_completion_reward_claimed_v1";
+
+function claimStudioCompletionRewardOnce(): boolean {
+  try {
+    if (localStorage.getItem(STUDIO_COMPLETION_REWARD_KEY) === "1") return false;
+    localStorage.setItem(STUDIO_COMPLETION_REWARD_KEY, "1");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface CloudSyncPlayerProgress {
   username: string;
   cloudSynced: boolean;
@@ -1330,14 +1342,17 @@ export default function GameStudioPage() {
         const nextLvlIdx = sim.levelIndex + 1;
         if (nextLvlIdx < cfg.levels.length) {
           const bonusScore = sim.score + 50;
-          addCookieCoins(10, `cleared level ${sim.levelIndex + 1} in ${cfg.title}`);
-          awardGamePassXp(12, "game", { silent: true });
+          const gotFirstTimeReward = claimStudioCompletionRewardOnce();
+          if (gotFirstTimeReward) {
+            addCookieCoins(25, `first game studio completion (${cfg.title})`);
+            awardGamePassXp(25, "game", { silent: true });
+          }
           syncProgressToCloud({
             levelReached: nextLvlIdx + 1,
             score: bonusScore,
           });
           notifyToast(
-            `level ${sim.levelIndex + 1} complete! advancing to ${cfg.levels[nextLvlIdx]?.name || `level ${nextLvlIdx + 1}`} (+10 coins)`,
+            `level ${sim.levelIndex + 1} complete! advancing to ${cfg.levels[nextLvlIdx]?.name || `level ${nextLvlIdx + 1}`}${gotFirstTimeReward ? " (+25 coins — one-time bonus)" : ""}`,
             "success"
           );
           initSimulation(nextLvlIdx, bonusScore);
@@ -1348,8 +1363,11 @@ export default function GameStudioPage() {
             sim.rewardedWin = true;
             sim.score += 100;
             setLiveScore(sim.score);
-            addCookieCoins(25, `beat all levels of ${cfg.title}`);
-            awardGamePassXp(25, "game", { silent: true });
+            const gotFirstTimeReward = claimStudioCompletionRewardOnce();
+            if (gotFirstTimeReward) {
+              addCookieCoins(25, `first game studio completion (${cfg.title})`);
+              awardGamePassXp(25, "game", { silent: true });
+            }
             recordGameActivity(cfg.title, 25, 1, sim.score);
             syncProgressToCloud({
               levelReached: cfg.levels.length,
