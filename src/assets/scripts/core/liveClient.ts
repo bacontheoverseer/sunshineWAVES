@@ -1607,8 +1607,14 @@ function connectLiveEventSource(): void {
   const page = encodeURIComponent(window.location.pathname);
   const user = encodeURIComponent(currentUsername);
   const idleFlag = isClientAutoIdle() ? "1" : "0";
+  let authToken = "";
+  try {
+    authToken = localStorage.getItem("auth_token") || "";
+  } catch {}
 
-  const streamUrl = `/api/live/stream?id=${encodeURIComponent(clientId)}&instance=${encodeURIComponent(PAGE_INSTANCE_ID)}&user=${user}&page=${page}&idle=${idleFlag}`;
+  const streamUrl = `/api/live/stream?id=${encodeURIComponent(clientId)}&instance=${encodeURIComponent(PAGE_INSTANCE_ID)}&user=${user}&page=${page}&idle=${idleFlag}${
+    authToken ? `&token=${encodeURIComponent(authToken)}` : ""
+  }`;
   const es = new EventSource(streamUrl);
   eventSource = es;
 

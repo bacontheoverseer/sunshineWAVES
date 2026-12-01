@@ -98,6 +98,10 @@ interface ChatReplyRef {
   text?: string;
   hasGif?: boolean;
   hasImage?: boolean;
+  hasSticker?: boolean;
+  hasGift?: boolean;
+  hasPoll?: boolean;
+  partnerCardTitle?: string;
 }
 
 interface ChatGiftPayload {
@@ -430,6 +434,45 @@ function getLocalDayKey(epochMs: number): string {
   if (!epochMs || epochMs <= 0) return "";
   const d = new Date(epochMs);
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function trimClientMessagesPerChannel(list: ChatMessage[]): ChatMessage[] {
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const sortedAll = [...list].sort((a, b) => getMsgTimestampMs(a) - getMsgTimestampMs(b));
+  const perChCounts = new Map<string, number>();
+  const trimmedRev: ChatMessage[] = [];
+  for (let i = sortedAll.length - 1; i >= 0; i--) {
+    const item = sortedAll[i];
+    if (!item || !item.id) continue;
+    const ch = item.channel || "general";
+    const isPinnedCh =
+      ch === "announcements" || ch === "updates" || ch === "rules" || ch === "staff-chat";
+    const limit = isPinnedCh ? 200 : 150;
+    const c = perChCounts.get(ch) || 0;
+    if (c >= limit) continue;
+    perChCounts.set(ch, c + 1);
+    trimmedRev.push(item);
+    if (trimmedRev.length >= 2500) break;
+  }
+  return trimmedRev.reverse();
+}
+
+function formatReplyRefSnippet(
+  replyRef: ChatReplyRef,
+  fallbackMsg?: ChatMessage | undefined,
+): string {
+  if (replyRef.text && replyRef.text.trim()) return replyRef.text.trim();
+  if (fallbackMsg?.text && fallbackMsg.text.trim()) return fallbackMsg.text.trim();
+  if (replyRef.partnerCardTitle) return `shared ${replyRef.partnerCardTitle}`;
+  if (fallbackMsg?.partnerCard) {
+    return `shared ${fallbackMsg.partnerCard.title || fallbackMsg.partnerCard.type}`;
+  }
+  if (replyRef.hasImage || fallbackMsg?.imageUrl) return "sent an image";
+  if (replyRef.hasGif || fallbackMsg?.gifUrl) return "sent a GIF";
+  if (replyRef.hasSticker || fallbackMsg?.stickerUrl) return "sent a sticker";
+  if (replyRef.hasGift || fallbackMsg?.gift) return "sent a gift";
+  if (replyRef.hasPoll || fallbackMsg?.poll) return "created a poll";
+  return "replied to message";
 }
 
 function shouldGroupMessages(prev: ChatMessage | undefined, curr: ChatMessage): boolean {
@@ -809,6 +852,7 @@ interface ChatMessageRowProps {
   displayName: string;
   displayTimestamp: string;
   replyAuthorLabel: string;
+  replySnippetLabel: string;
   replyMiniCustom: ProfileCustomization | null;
   replyTextColorClass: string;
   isHighlighted: boolean;
@@ -860,6 +904,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   displayName,
   displayTimestamp,
   replyAuthorLabel,
+  replySnippetLabel,
   replyMiniCustom,
   replyTextColorClass,
   isHighlighted,
@@ -946,13 +991,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
             @{replyAuthorLabel}
           </span>
           <span class="chat-reply-snippet">
-            {replyRef.text
-              ? replyRef.text
-              : replyRef.hasImage
-              ? "clicked to view image"
-              : replyRef.hasGif
-              ? "clicked to see GIF"
-              : "message"}
+            {replySnippetLabel}
           </span>
         </div>
       )}
@@ -1696,6 +1735,9 @@ export default function ChatModal() {
   isOpenRef.current = isOpen;
   const seenMessageIdsRef = useRef<Set<string>>(new Set(messages.map((m) => m.id)));
   const pendingMessageIdsRef = useRef<Set<string>>(new Set());
+  const recentlySentMessageAtRef = useRef<Map<string, number>>(new Map());
+  const cloudUserRef = useRef<string | null>(cloudUser);
+  cloudUserRef.current = cloudUser;
   const lastPresenceAtRef = useRef<number>(0);
   const initialStateLoadedRef = useRef(false);
   const lastStateFetchAtRef = useRef<number>(0);
@@ -2286,7 +2328,19 @@ export default function ChatModal() {
       if (!incoming || !incoming.id) return;
 
       const isAlreadySeen = seenMessageIdsRef.current.has(incoming.id);
-      const myLower = (cloudUser || "guest").toLowerCase();
+      let effectiveUser = cloudUserRef.current || cloudUser;
+      if (!effectiveUser) {
+        try {
+          const rawStored = localStorage.getItem("auth_user");
+          if (rawStored) {
+            const parsedStored = JSON.parse(rawStored);
+            if (typeof parsedStored?.username === "string" && parsedStored.username.trim()) {
+              effectiveUser = parsedStored.username.trim();
+            }
+          }
+        } catch {}
+      }
+      const myLower = (effectiveUser || "guest").toLowerCase();
       const authorLower = (incoming.author || "").toLowerCase();
 
       if (incoming.channel && authorLower) {
@@ -2341,6 +2395,8 @@ export default function ChatModal() {
             existing &&
             (existing.role !== incoming.role ||
               existing.avatarColor !== incoming.avatarColor ||
+              (!existing.replyTo && Boolean(incoming.replyTo)) ||
+              JSON.stringify(existing.clan || null) !== JSON.stringify(incoming.clan || null) ||
               JSON.stringify(existing.customization || null) !==
                 JSON.stringify(incoming.customization || null));
           if (editChanged || reactionsChanged || metaChanged) {
@@ -2355,6 +2411,8 @@ export default function ChatModal() {
                   }
                 : {}),
               ...(reactionsChanged ? { reactions: incoming.reactions || {} } : {}),
+              ...(incoming.replyTo ? { replyTo: incoming.replyTo } : {}),
+              ...(incoming.clan ? { clan: incoming.clan } : {}),
               ...(incoming.role ? { role: incoming.role } : {}),
               ...(incoming.avatarColor ? { avatarColor: incoming.avatarColor } : {}),
               ...(incoming.customization ? { customization: incoming.customization } : {}),
@@ -2367,18 +2425,13 @@ export default function ChatModal() {
           return prev;
         }
         const incomingTs = getMsgTimestampMs(incoming);
-        let updated: ChatMessage[];
-        if (
+        const combined =
           prev.length > 0 &&
           incomingTs > 0 &&
           incomingTs < getMsgTimestampMs(prev[prev.length - 1]!)
-        ) {
-          updated = [...prev, incoming]
-            .sort((a, b) => getMsgTimestampMs(a) - getMsgTimestampMs(b))
-            .slice(-250);
-        } else {
-          updated = [...prev, incoming].slice(-250);
-        }
+            ? [...prev, incoming].sort((a, b) => getMsgTimestampMs(a) - getMsgTimestampMs(b))
+            : [...prev, incoming];
+        const updated = trimClientMessagesPerChannel(combined);
         try {
           batchedLocalStorageSet("cookie_chat_messages_v2", JSON.stringify(updated));
         } catch {}
@@ -3037,9 +3090,22 @@ export default function ChatModal() {
       }
       lastStateFetchAtRef.current = nowReq;
       const isInitial = !initialStateLoadedRef.current;
+      const reqStartedAt = Date.now();
       let authToken = "";
       try { authToken = localStorage.getItem("auth_token") || ""; } catch {}
-      fetch(`/api/chat/state?username=${encodeURIComponent(cloudUser || "")}`, {
+      let activeUsername = cloudUserRef.current || cloudUser || "";
+      if (!activeUsername) {
+        try {
+          const rawStored = localStorage.getItem("auth_user");
+          if (rawStored) {
+            const parsedStored = JSON.parse(rawStored);
+            if (typeof parsedStored?.username === "string") {
+              activeUsername = parsedStored.username.trim();
+            }
+          }
+        } catch {}
+      }
+      fetch(`/api/chat/state?username=${encodeURIComponent(activeUsername)}`, {
         credentials: "same-origin",
         cache: "no-store",
         ...(authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {}),
@@ -3060,11 +3126,17 @@ export default function ChatModal() {
           if (Array.isArray(data.messages)) {
             const serverMsgs = data.messages as ChatMessage[];
             const hasMore = Boolean(data.hasMoreMessages);
-            const myLower = (cloudUser || "guest").toLowerCase();
+            const myLower = (cloudUserRef.current || activeUsername || "guest").toLowerCase();
+            const isUnauthedSnapshot = !authToken && myLower === "guest";
             const serverIds = new Set<string>();
             const newlyArrived: ChatMessage[] = [];
             const minServerTsByChannel = new Map<string, number>();
             const nowTs = Date.now();
+            for (const [sentId, sentAt] of recentlySentMessageAtRef.current.entries()) {
+              if (nowTs - sentAt > 180000) {
+                recentlySentMessageAtRef.current.delete(sentId);
+              }
+            }
 
             for (const m of serverMsgs) {
               if (!m || !m.id) continue;
@@ -3121,6 +3193,8 @@ export default function ChatModal() {
                   const metaChanged =
                     existing.role !== srv.role ||
                     existing.avatarColor !== srv.avatarColor ||
+                    (!existing.replyTo && Boolean(srv.replyTo)) ||
+                    JSON.stringify(existing.clan || null) !== JSON.stringify(srv.clan || null) ||
                     JSON.stringify(existing.customization || null) !==
                       JSON.stringify(srv.customization || null);
                   if (editChanged || reactionsChanged || pollChanged || metaChanged) {
@@ -3132,6 +3206,8 @@ export default function ChatModal() {
                       ...(srv.editedAt !== undefined ? { editedAt: srv.editedAt } : {}),
                       reactions: srv.reactions || {},
                       ...(srv.poll ? { poll: srv.poll } : {}),
+                      ...(srv.replyTo ? { replyTo: srv.replyTo } : {}),
+                      ...(srv.clan ? { clan: srv.clan } : {}),
                       ...(srv.role ? { role: srv.role } : {}),
                       ...(srv.avatarColor ? { avatarColor: srv.avatarColor } : {}),
                       ...(srv.customization ? { customization: srv.customization } : {}),
@@ -3141,13 +3217,23 @@ export default function ChatModal() {
                   }
                 } else {
                   const exTs = getMsgTimestampMs(existing);
-                  const isPending =
+                  const sentAt = recentlySentMessageAtRef.current.get(existing.id) || 0;
+                  const isPrivateCh =
+                    Boolean(existing.channel) &&
+                    (existing.channel.startsWith("dm:") ||
+                      existing.channel.startsWith("group:") ||
+                      existing.channel.startsWith("clan:"));
+                  const isProtectedLocal =
                     pendingMessageIdsRef.current.has(existing.id) ||
-                    (exTs > 0 && nowTs - exTs < 30000);
+                    (sentAt > 0 && nowTs - sentAt < 180000) ||
+                    (exTs > 0 && (exTs >= reqStartedAt - 2000 || nowTs - exTs < 45000)) ||
+                    (isPrivateCh && isUnauthedSnapshot);
                   const chMinTs = minServerTsByChannel.get(existing.channel) ?? Infinity;
-                  const withinChannelServerWindow =
-                    !hasMore || (chMinTs < Infinity && exTs > 0 && exTs >= chMinTs);
-                  if (!isPending && withinChannelServerWindow) {
+                  const channelPresentInSnapshot = chMinTs < Infinity;
+                  const withinChannelServerWindow = isPrivateCh
+                    ? channelPresentInSnapshot && (!hasMore || (exTs > 0 && exTs >= chMinTs))
+                    : !hasMore || (channelPresentInSnapshot && exTs > 0 && exTs >= chMinTs);
+                  if (!isProtectedLocal && withinChannelServerWindow) {
                     changed = true;
                   } else {
                     kept.push(existing);
@@ -3163,21 +3249,7 @@ export default function ChatModal() {
               }
 
               if (!changed) return prev;
-              const sortedAll = kept.sort((a, b) => getMsgTimestampMs(a) - getMsgTimestampMs(b));
-              const perChCounts = new Map<string, number>();
-              const trimmedRev: ChatMessage[] = [];
-              for (let i = sortedAll.length - 1; i >= 0; i--) {
-                const item = sortedAll[i];
-                const ch = item.channel || "general";
-                const isPinnedCh =
-                  ch === "announcements" || ch === "updates" || ch === "rules" || ch === "staff-chat";
-                const limit = isPinnedCh ? 200 : 150;
-                const c = perChCounts.get(ch) || 0;
-                if (c >= limit) continue;
-                perChCounts.set(ch, c + 1);
-                trimmedRev.push(item);
-              }
-              const sorted = trimmedRev.reverse();
+              const sorted = trimClientMessagesPerChannel(kept);
               try {
                 batchedLocalStorageSet("cookie_chat_messages_v2", JSON.stringify(sorted));
               } catch {}
@@ -4123,6 +4195,10 @@ export default function ChatModal() {
           notifyToast(data?.error || "failed to send gift", "error");
           return;
         }
+        if (data?.message) {
+          recentlySentMessageAtRef.current.set(data.message.id, Date.now());
+          ingestIncomingMessage(data.message, { silent: true });
+        }
         notifyToast(
           giftTab === "cookie_master"
             ? `gifted 1 month of cookie master to @${data.recipient || recipient}!`
@@ -4395,11 +4471,16 @@ export default function ChatModal() {
         : null;
 
       const activeReply = replyingTo;
+      const sentCreatedAt = Date.now();
+      const targetChannel = activeChannel.startsWith("dm:")
+        ? makeDmChannelId(cloudUser, getDmPartnerName(activeChannel, cloudUser))
+        : activeChannel;
       const newMsg: ChatMessage = {
-        id: "msg_" + Date.now() + "_" + Math.random().toString(36).substring(2, 7),
+        id: "msg_" + sentCreatedAt + "_" + Math.random().toString(36).substring(2, 7),
         author: cloudUser,
         avatarColor: stringToColor(cloudUser),
         role: selfRole,
+        ...(selfClan ? { clan: selfClan } : {}),
         customization: editingCustom,
         text,
         ...(validGif
@@ -4424,16 +4505,24 @@ export default function ChatModal() {
                 text: (activeReply.text || "").slice(0, 200),
                 hasGif: Boolean(activeReply.gifUrl),
                 hasImage: Boolean(activeReply.imageUrl),
+                hasSticker: Boolean(activeReply.stickerUrl),
+                hasGift: Boolean(activeReply.gift),
+                hasPoll: Boolean(activeReply.poll),
+                partnerCardTitle: activeReply.partnerCard
+                  ? (activeReply.partnerCard.title || activeReply.partnerCard.type || "").slice(0, 80)
+                  : "",
               },
             }
           : {}),
-        timestamp: formatClockTime(new Date()),
-        channel: activeChannel,
+        timestamp: formatClockTime(new Date(sentCreatedAt)),
+        createdAt: sentCreatedAt,
+        channel: targetChannel,
         recipient,
       };
 
       pendingMessageIdsRef.current.add(newMsg.id);
-      ingestIncomingMessage(newMsg);
+      recentlySentMessageAtRef.current.set(newMsg.id, sentCreatedAt);
+      ingestIncomingMessage(newMsg, { silent: true });
       if (text) setInputText("");
       if (activeReply) setReplyingTo(null);
       if (validGif) setShowGifPicker(false);
@@ -4463,6 +4552,7 @@ export default function ChatModal() {
         .then(async (res) => {
           if (!res.ok) {
             pendingMessageIdsRef.current.delete(newMsg.id);
+            recentlySentMessageAtRef.current.delete(newMsg.id);
             filterMessagesLocally((m) => m.id !== newMsg.id);
             const errData = await res.json().catch(() => null);
             if (errData?.timedOut && errData.until !== undefined) {
@@ -4475,19 +4565,20 @@ export default function ChatModal() {
               notifyToast(errData.error, "error");
             }
           } else {
+            recentlySentMessageAtRef.current.set(newMsg.id, Date.now());
             window.setTimeout(() => {
               pendingMessageIdsRef.current.delete(newMsg.id);
-            }, 15000);
+            }, 30000);
             const okData = await res.json().catch(() => null);
             if (okData?.message) {
-              ingestIncomingMessage(okData.message);
+              ingestIncomingMessage(okData.message, { silent: true });
             }
           }
         })
         .catch(() => {
           window.setTimeout(() => {
             pendingMessageIdsRef.current.delete(newMsg.id);
-          }, 15000);
+          }, 30000);
         });
     } finally {
       setIsSending(false);
@@ -5122,14 +5213,25 @@ export default function ChatModal() {
     setCollapsedCategories((prev) => ({ ...prev, [catId]: !prev[catId] }));
   };
 
-  // Filter messages for active channel and exclude blocked authors
-  const channelMessages = useMemo(
-    () =>
-      messages.filter(
-        (m) => m.channel === activeChannel && !isUserBlocked(m.author)
-      ),
-    [messages, activeChannel, isUserBlocked]
-  );
+  // Filter messages for active channel (case-insensitive for DMs) and exclude blocked authors
+  const channelMessages = useMemo(() => {
+    const activeNorm = activeChannel.startsWith("dm:")
+      ? activeChannel.toLowerCase()
+      : activeChannel;
+    return messages.filter((m) => {
+      if (!m || !m.channel) return false;
+      const mCh = m.channel.startsWith("dm:") ? m.channel.toLowerCase() : m.channel;
+      return mCh === activeNorm && !isUserBlocked(m.author);
+    });
+  }, [messages, activeChannel, isUserBlocked]);
+
+  const channelMessagesById = useMemo(() => {
+    const map = new Map<string, ChatMessage>();
+    for (const m of channelMessages) {
+      map.set(m.id, m);
+    }
+    return map;
+  }, [channelMessages]);
 
   // Local user's live game session (updated every 1s via nowMs)
   const myGameSession = useMemo(() => {
@@ -5926,7 +6028,7 @@ export default function ChatModal() {
                       const chanLabel = isDm
                         ? `dm · ${res.channel
                             .slice(3)
-                            .split("|")
+                            .split(/[:|]/)
                             .find((p) => p.toLowerCase() !== (cloudUser || "").toLowerCase()) || "chat"}`
                         : isGrp
                         ? chatGroups.find((g) => g.id === res.channel)?.name || "group"
@@ -7100,14 +7202,27 @@ export default function ChatModal() {
                 );
                 const displayName = msgCustom?.displayName?.trim() || msg.author;
                 const replyRef = msg.replyTo || null;
+                const referencedMsg = replyRef ? channelMessagesById.get(replyRef.id) : undefined;
                 const replyMeta = replyRef
                   ? userMetaMap.get(replyRef.author.toLowerCase())
                   : undefined;
                 const replyAuthorLabel =
-                  replyMeta?.customization?.displayName?.trim() || replyRef?.author || "";
-                const replyMiniCustom = replyMeta?.customization
+                  replyMeta?.customization?.displayName?.trim() ||
+                  referencedMsg?.customization?.displayName?.trim() ||
+                  replyRef?.author ||
+                  "";
+                const replySnippetLabel = replyRef
+                  ? formatReplyRefSnippet(replyRef, referencedMsg)
+                  : "";
+                const replySourceCustom =
+                  replyMeta?.customization ||
+                  (!isStaleUninitializedCustom(referencedMsg?.customization)
+                    ? referencedMsg?.customization
+                    : null) ||
+                  null;
+                const replyMiniCustom = replySourceCustom
                   ? {
-                      ...replyMeta.customization,
+                      ...replySourceCustom,
                       avatarDecoration: "none" as const,
                       decorationUrl: "",
                     }
@@ -7134,9 +7249,10 @@ export default function ChatModal() {
                       canDeleteMsg={canDeleteMsg}
                       displayName={displayName}
                       displayTimestamp={displayTimestamp}
-                    replyAuthorLabel={replyAuthorLabel}
-                    replyMiniCustom={replyMiniCustom}
-                    replyTextColorClass={getNameClasses(replyMeta?.customization)}
+                      replyAuthorLabel={replyAuthorLabel}
+                      replySnippetLabel={replySnippetLabel}
+                      replyMiniCustom={replyMiniCustom}
+                      replyTextColorClass={getNameClasses(replySourceCustom)}
                     isHighlighted={highlightedMsgId === msg.id}
                     isEditingThis={isEditingThis}
                     editingMessageText={isEditingThis ? editingMessageText : ""}
@@ -7250,10 +7366,18 @@ export default function ChatModal() {
                       <span class="chat-replying-bar-snippet">
                         {replyingTo.text
                           ? `— ${replyingTo.text}`
+                          : replyingTo.partnerCard
+                          ? `— [${replyingTo.partnerCard.title || replyingTo.partnerCard.type}]`
                           : replyingTo.imageUrl
                           ? "— [image]"
                           : replyingTo.gifUrl
                           ? "— [GIF]"
+                          : replyingTo.stickerUrl
+                          ? "— [sticker]"
+                          : replyingTo.gift
+                          ? "— [gift]"
+                          : replyingTo.poll
+                          ? "— [poll]"
                           : ""}
                       </span>
                     </div>

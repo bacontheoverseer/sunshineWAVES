@@ -4044,19 +4044,27 @@ function trimChatHistoryPerChannel(list) {
   const sorted = [...list].sort((a, b) => extractChatMessageTs(a) - extractChatMessageTs(b));
   const perChannelCounts = new Map();
   const keptReversed = [];
-  let normalCount = 0;
+  let publicNormalCount = 0;
+  let privateCount = 0;
 
   for (let i = sorted.length - 1; i >= 0; i--) {
     const m = sorted[i];
     if (!m || !m.id || !m.channel) continue;
     const ch = String(m.channel);
-    const pinned = isPinnedHistoryChannel(ch);
+    const isPrivate =
+      ch.startsWith("dm:") || ch.startsWith("group:") || ch.startsWith("clan:");
+    const pinned = !isPrivate && isPinnedHistoryChannel(ch);
     const chLimit = pinned ? 200 : 150;
     const curChCount = perChannelCounts.get(ch) || 0;
     if (curChCount >= chLimit) continue;
-    if (!pinned && normalCount >= 3000) continue;
+    if (isPrivate) {
+      if (privateCount >= 6000) continue;
+      privateCount++;
+    } else if (!pinned) {
+      if (publicNormalCount >= 3000) continue;
+      publicNormalCount++;
+    }
     perChannelCounts.set(ch, curChCount + 1);
-    if (!pinned) normalCount++;
     keptReversed.push(m);
   }
 
@@ -5007,9 +5015,11 @@ async function getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt = false }
     (req.headers.authorization?.startsWith("Bearer ")
       ? req.headers.authorization.slice(7).trim()
       : null);
+  const queryToken = typeof req.query?.token === "string" ? req.query.token.trim() : null;
   const candidateClaims = [
     verifyCloudSyncJwt(headerToken),
     verifyCloudSyncJwt(cookieToken),
+    verifyCloudSyncJwt(queryToken),
   ].filter((c) => c && c.id && c.username && !String(c.typ || "").startsWith("oxium_"));
 
   if (candidateClaims.length === 0) return null;
@@ -7543,9 +7553,10 @@ app.post("/api/chat/gift", async (req, res) => {
         }
       }
 
+      let giftMsg = null;
       if (canAccessChatChannel(channel, senderKey)) {
         const authorProf = userProfiles.get(senderKey);
-        const giftMsg = {
+        giftMsg = {
           id: `msg_${now}_${Math.random().toString(36).slice(2, 8)}`,
           channel,
           author: senderName,
@@ -7557,6 +7568,7 @@ app.post("/api/chat/gift", async (req, res) => {
             to: canonicalRecipient,
             note,
           },
+          createdAt: now,
           timestamp: new Date(now).toISOString(),
           customization: authorProf?.customization || null,
           isGoat: goatUsers.has(senderKey),
@@ -7571,6 +7583,7 @@ app.post("/api/chat/gift", async (req, res) => {
         giftType: "cookie_master",
         recipient: canonicalRecipient,
         expiresAt: nextExpiresAt,
+        message: giftMsg,
       });
     }
 
@@ -7594,10 +7607,11 @@ app.post("/api/chat/gift", async (req, res) => {
       reason: note || `gift from @${senderName}`,
     });
 
+    let coinGiftMsg = null;
     if (canAccessChatChannel(channel, senderKey)) {
       const now = Date.now();
       const authorProf = userProfiles.get(senderKey);
-      const giftMsg = {
+      coinGiftMsg = {
         id: `msg_${now}_${Math.random().toString(36).slice(2, 8)}`,
         channel,
         author: senderName,
@@ -7610,13 +7624,14 @@ app.post("/api/chat/gift", async (req, res) => {
           amount,
           note,
         },
+        createdAt: now,
         timestamp: new Date(now).toISOString(),
         customization: authorProf?.customization || null,
         isGoat: goatUsers.has(senderKey),
       };
-      chatHistory.push(giftMsg);
+      chatHistory.push(coinGiftMsg);
       persistChatHistory();
-      broadcastChatPayload(channel, { type: "chat-event", event: "NEW_MESSAGE", message: giftMsg });
+      broadcastChatPayload(channel, { type: "chat-event", event: "NEW_MESSAGE", message: coinGiftMsg });
     }
 
     return res.json({
@@ -7626,6 +7641,7 @@ app.post("/api/chat/gift", async (req, res) => {
       amount,
       delivered: delivery.delivered,
       queued: delivery.queued,
+      message: coinGiftMsg,
     });
   } catch (err) {
     return res.status(500).json({ success: false, error: err?.message || "Failed to send gift" });
@@ -10713,6 +10729,10 @@ app.post("/api/chat/send", async (req, res) => {
           text: String(message.replyTo.text || "").trim().slice(0, 200),
           hasGif: Boolean(message.replyTo.hasGif),
           hasImage: Boolean(message.replyTo.hasImage),
+          hasSticker: Boolean(message.replyTo.hasSticker),
+          hasGift: Boolean(message.replyTo.hasGift),
+          hasPoll: Boolean(message.replyTo.hasPoll),
+          partnerCardTitle: String(message.replyTo.partnerCardTitle || "").trim().slice(0, 80),
         };
       }
     }
@@ -11015,13 +11035,18 @@ app.get("/api/chat/search", async (req, res) => {
       if (!ch) return false;
       if (ch.startsWith("dm:")) {
         if (!requesterLower) return false;
-        const parts = ch.slice(3).split("|").map((p) => p.toLowerCase());
+        const parts = ch.slice(3).split(/[:|]/).map((p) => p.trim().toLowerCase());
         return parts.includes(requesterLower);
       }
-      if (ch.startsWith("grp:")) {
+      if (ch.startsWith("group:") || ch.startsWith("grp:")) {
         if (!requesterLower) return false;
         const grp = chatGroups.get(ch);
         return Boolean(grp && Array.isArray(grp.members) && grp.members.some((m) => String(m).toLowerCase() === requesterLower));
+      }
+      if (ch.startsWith("clan:")) {
+        if (!requesterLower) return false;
+        const clan = typeof cookieClans !== "undefined" ? cookieClans.get(ch.slice(5).trim().toLowerCase()) : null;
+        return Boolean(clan && Array.isArray(clan.members) && clan.members.some((m) => String(m).toLowerCase() === requesterLower));
       }
       const def = chatChannels.find((c) => c.id === ch);
       if ((def && def.visibility === "staff") || ch === "staff-chat") {
@@ -11049,7 +11074,7 @@ app.get("/api/chat/search", async (req, res) => {
       if (msg.author && shadowbannedUsers.has(String(msg.author).toLowerCase()) && !actor.isMod) continue;
 
       const ch = String(msg.channel || "");
-      const isDmOrGrp = ch.startsWith("dm:") || ch.startsWith("grp:");
+      const isDmOrGrp = ch.startsWith("dm:") || ch.startsWith("group:") || ch.startsWith("grp:") || ch.startsWith("clan:");
       const text = String(msg.text || "");
       const textLower = text.toLowerCase();
       const authorLower = String(msg.author || "").toLowerCase();
