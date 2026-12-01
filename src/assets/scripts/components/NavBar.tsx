@@ -262,7 +262,7 @@ export default function NavBar() {
   const notifyBarToast = (msg: string, type: "success" | "error" | "info" = "info") => {
     const w = window as unknown as { showToast?: (a: string, b?: string) => void };
     if (typeof w.showToast === "function") {
-      w.showToast(msg, type);
+      w.showToast(type, msg);
     }
   };
 

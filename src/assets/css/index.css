@@ -360,7 +360,7 @@ body.browser-view:before {
     overflow: visible;
     padding: 8px;
     position: relative;
-    z-index: 1;
+    z-index: 50;
     width: 100%;
     box-sizing: border-box;
 }

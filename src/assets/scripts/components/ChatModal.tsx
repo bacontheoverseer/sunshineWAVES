@@ -3637,6 +3637,29 @@ export default function ChatModal() {
           };
         });
       }
+      if (cloudUser && combinedUsers.length > 0) {
+        const selfLower = cloudUser.toLowerCase();
+        const myRec = combinedUsers.find((u) => u.username?.toLowerCase() === selfLower);
+        if (myRec && "clan" in myRec) {
+          if (!myRec.clan) {
+            setSelfClan(null);
+          } else {
+            setSelfClan((prev) =>
+              prev && prev.id === myRec.clan?.id
+                ? {
+                    ...prev,
+                    tag: myRec.clan.tag || prev.tag,
+                    name: myRec.clan.name || prev.name,
+                    color: myRec.clan.color || prev.color,
+                    icon: myRec.clan.icon || prev.icon,
+                    rank: myRec.clan.rank ?? prev.rank,
+                    level: myRec.clan.level ?? prev.level,
+                  }
+                : prev,
+            );
+          }
+        }
+      }
       if (Array.isArray(detail.staffMods)) {
         setStaffMods(detail.staffMods);
       }
@@ -5342,7 +5365,7 @@ export default function ChatModal() {
       groupDef: null as ChatGroupDef | null,
       desc: "",
     };
-  }, [activeChannel, cloudUser, onlineUsers, chatGroups, chatChannels, nowMs]);
+  }, [activeChannel, cloudUser, onlineUsers, chatGroups, chatChannels, selfClan, nowMs]);
 
   const isStaffUser = Boolean(cloudUser && (selfRole === "owner" || selfRole === "mod"));
   const selfCreatedAtMs = useMemo(() => {
@@ -5352,8 +5375,10 @@ export default function ChatModal() {
     const parsed = Date.parse(String(selfCreatedAt));
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   }, [selfCreatedAt]);
+  const isExemptFromProbation =
+    activeChannel.startsWith("clan:") || activeChannel.startsWith("group:");
   const probationRemainingMs =
-    !isStaffUser && selfCreatedAtMs > 0
+    !isStaffUser && !isExemptFromProbation && selfCreatedAtMs > 0
       ? Math.max(0, 10 * 60 * 1000 - (nowMs - selfCreatedAtMs))
       : 0;
 
@@ -9241,11 +9266,17 @@ export default function ChatModal() {
             onOpenClanChat={(clan) => {
               setSelfClan(clan);
               setActiveChannel(`clan:${clan.id}`);
+              void fetchChatStateRef.current?.(true);
             }}
             onOpenUserProfile={(u) => openUserProfile(u)}
-            onClanStateChanged={(mine) => {
+            onClanStateChanged={(mine, _allClans, didMutate) => {
               setSelfClan(mine);
-              fetchChatStateRef.current?.(true);
+              if (!mine) {
+                setActiveChannel((prev) => (prev.startsWith("clan:") ? "general" : prev));
+              }
+              if (didMutate) {
+                void fetchChatStateRef.current?.(true);
+              }
             }}
           />
         )}

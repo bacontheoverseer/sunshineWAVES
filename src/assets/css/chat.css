@@ -5047,23 +5047,35 @@ html.chromebook-mode .chat-media-toggle-btn {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 8px;
-  border-radius: 12px;
-  background: var(--bg-surface-4, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--bg-surface-10, rgba(255, 255, 255, 0.07));
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: #18181b;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.chat-partners-track-row:hover {
+  background: #202025;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.chat-partners-track-row.is-playing {
+  background: #1d2220;
+  border-color: rgba(30, 215, 96, 0.35);
 }
 
 .chat-partners-track-art {
-  width: 40px;
-  height: 40px;
-  border-radius: 9px;
+  width: 42px;
+  height: 42px;
+  border-radius: 6px;
   overflow: hidden;
-  background: var(--bg-surface-6);
+  background: #27272a;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--text-muted);
+  color: #a1a1aa;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
 .chat-partners-track-art img {
@@ -5080,18 +5092,23 @@ html.chromebook-mode .chat-media-toggle-btn {
 .chat-partners-track-title {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--text-white);
+  color: #ffffff;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.chat-partners-track-row.is-playing .chat-partners-track-title {
+  color: #1ed760;
+}
+
 .chat-partners-track-artist {
   font-size: 11px;
-  color: var(--text-muted);
+  color: #a1a1aa;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  margin-top: 1px;
 }
 
 .chat-partners-track-actions {
@@ -5260,8 +5277,8 @@ html.chromebook-mode .chat-media-toggle-btn {
 /* ── In-Chat Partner UI Cards ── */
 .chat-partner-card {
   margin-top: 6px;
-  max-width: 340px;
-  border-radius: 16px;
+  max-width: 348px;
+  border-radius: 12px;
   background: var(--bg-surface-4, rgba(255, 255, 255, 0.05));
   border: 1px solid var(--bg-surface-10, rgba(255, 255, 255, 0.1));
   overflow: hidden;
@@ -5270,30 +5287,70 @@ html.chromebook-mode .chat-media-toggle-btn {
 .chat-partner-music-card {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 12px;
   padding: 10px 12px;
-  background: linear-gradient(135deg, rgba(29, 185, 84, 0.14), rgba(20, 20, 28, 0.72));
-  border-color: rgba(29, 185, 84, 0.28);
+  background: #161618;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.chat-partner-music-card:hover {
+  background: #1b1b1e;
+  border-color: rgba(255, 255, 255, 0.13);
+}
+
+.chat-partner-music-card.is-playing {
+  border-color: rgba(30, 215, 96, 0.36);
 }
 
 .chat-partner-music-art {
-  width: 56px;
-  height: 56px;
-  border-radius: 11px;
+  position: relative;
+  width: 58px;
+  height: 58px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
   overflow: hidden;
-  background: var(--bg-surface-6);
+  background: #27272a;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: #1db954;
+  color: #a1a1aa;
   font-size: 20px;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+
+.chat-partner-music-art:disabled {
+  cursor: default;
 }
 
 .chat-partner-music-art img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  display: block;
+}
+
+.chat-partner-music-art-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  color: #ffffff;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.chat-partner-music-art:hover .chat-partner-music-art-overlay,
+.chat-partner-music-card.is-playing .chat-partner-music-art-overlay {
+  opacity: 1;
 }
 
 .chat-partner-music-body {
@@ -5301,33 +5358,41 @@ html.chromebook-mode .chat-media-toggle-btn {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .chat-partner-music-top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
 }
 
 .chat-partner-music-meta {
   min-width: 0;
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .chat-partner-music-title {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-white);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #ffffff;
+  letter-spacing: -0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.chat-partner-music-card.is-playing .chat-partner-music-title {
+  color: #1ed760;
+}
+
 .chat-partner-music-artist {
   font-size: 11.5px;
-  color: var(--text-muted);
+  color: #b3b3b3;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5336,60 +5401,104 @@ html.chromebook-mode .chat-media-toggle-btn {
 .chat-partner-music-controls {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
 .chat-partner-play-btn {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   border: none;
-  background: #1db954;
-  color: #0b0b0f;
-  font-size: 12px;
+  background: #ffffff;
+  color: #09090b;
+  font-size: 11px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: transform 0.12s ease;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.chat-partner-play-btn i.fa-play {
+  margin-left: 1px;
+}
+
+.chat-partner-play-btn.playing {
+  background: #1ed760;
+  color: #09090b;
 }
 
 .chat-partner-play-btn:hover {
-  transform: scale(1.08);
+  transform: scale(1.06);
 }
 
 .chat-partner-spotify-link {
-  color: #1db954;
-  font-size: 18px;
+  color: #a1a1aa;
+  font-size: 16px;
   display: inline-flex;
   align-items: center;
   text-decoration: none;
-  opacity: 0.9;
+  transition: color 0.12s ease;
 }
 
 .chat-partner-spotify-link:hover {
-  opacity: 1;
+  color: #1ed760;
+}
+
+.chat-partner-music-timeline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .chat-partner-music-bar {
-  width: 100%;
+  flex: 1;
   height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.16);
   overflow: hidden;
+  cursor: pointer;
+  position: relative;
+  transition: height 0.12s ease;
+}
+
+.chat-partner-music-bar:hover {
+  height: 6px;
+  background: rgba(255, 255, 255, 0.24);
 }
 
 .chat-partner-music-bar-fill {
   height: 100%;
-  background: #1db954;
+  background: #ffffff;
   border-radius: 999px;
-  transition: width 0.12s linear;
+  transition: width 0.1s linear, background-color 0.12s ease;
 }
 
-.chat-partner-music-foot {
+.chat-partner-music-card.is-playing .chat-partner-music-bar-fill,
+.chat-partner-music-bar:hover .chat-partner-music-bar-fill {
+  background: #1ed760;
+}
+
+.chat-partner-music-time {
   font-size: 10.5px;
-  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  color: #8e8e93;
+  flex-shrink: 0;
+}
+
+.chat-partner-music-open-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #1ed760;
+  text-decoration: none;
+}
+
+.chat-partner-music-open-row:hover {
+  text-decoration: underline;
 }
 
 .chat-partner-embed-card {
@@ -5708,10 +5817,9 @@ html.chromebook-mode .chat-media-toggle-btn {
    ADD-ONS APPS DIRECTORY TAB (IN CHAT ADD-ONS POPOVER)
    ───────────────────────────────────────────────────────────── */
 .chat-partners-apps-sub {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--color-sublabel);
-  margin-bottom: 8px;
-  text-transform: lowercase;
+  margin-bottom: 6px;
 }
 
 .chat-partners-apps-list {
@@ -5769,10 +5877,9 @@ html.chromebook-mode .chat-media-toggle-btn {
 }
 
 .chat-partners-app-name {
-  font-size: 12.5px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--text-primary);
-  text-transform: lowercase;
 }
 
 .chat-partners-app-badge {
@@ -5783,14 +5890,12 @@ html.chromebook-mode .chat-media-toggle-btn {
   background: rgba(74, 222, 128, 0.16);
   color: #4ade80;
   border: 1px solid rgba(74, 222, 128, 0.34);
-  text-transform: lowercase;
 }
 
 .chat-partners-app-desc {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--color-sublabel);
-  line-height: 1.3;
-  text-transform: lowercase;
+  line-height: 1.35;
 }
 
 .chat-partners-app-actions {

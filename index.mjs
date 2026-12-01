@@ -9799,7 +9799,13 @@ function broadcastChatPayload(channel, eventPayload, extraUsernames = []) {
       if (clean) targetSet.add(clean);
     }
     for (const [, client] of liveClients.entries()) {
-      const verifiedU = client.verifiedUsername;
+      const verifiedU =
+        client.verifiedUsername ||
+        (!ch.startsWith("dm:") &&
+        client.username &&
+        !isTemporaryGuestName(client.username)
+          ? String(client.username).trim().toLowerCase()
+          : "");
       if (verifiedU && targetSet.has(verifiedU)) {
         try {
           client.res.write(`data: ${JSON.stringify(eventPayload)}\n\n`);
@@ -9946,35 +9952,123 @@ async function searchItunesSnippets(query, limit = 10) {
     }));
 }
 
+app.get("/api/chat/audio-proxy", async (req, res) => {
+  try {
+    const rawUrl = String(req.query?.url || "").trim();
+    if (!rawUrl || !isSafeExternalHttpUrl(rawUrl)) {
+      return res.status(400).end();
+    }
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const allowedAudioHost =
+      host.endsWith(".mzstatic.com") ||
+      host.endsWith(".apple.com") ||
+      host.endsWith(".scdn.co") ||
+      host.endsWith(".spotifycdn.com");
+    if (!allowedAudioHost) {
+      return res.status(403).end();
+    }
+    const headers = { "User-Agent": "Mozilla/5.0 (OperationCookie/1.0)" };
+    if (req.headers.range) headers.Range = String(req.headers.range);
+    const upstream = await fetch(parsed.toString(), {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!upstream.ok && upstream.status !== 206) {
+      return res.status(502).end();
+    }
+    const ct = upstream.headers.get("content-type") || "audio/mp4";
+    const cl = upstream.headers.get("content-length");
+    const cr = upstream.headers.get("content-range");
+    res.status(upstream.status);
+    res.setHeader("Content-Type", ct);
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    if (cl) res.setHeader("Content-Length", cl);
+    if (cr) res.setHeader("Content-Range", cr);
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    return res.end(buf);
+  } catch {
+    return res.status(502).end();
+  }
+});
+
 app.get("/api/chat/partners/music", async (req, res) => {
   try {
-    const q = String(req.query?.q || "").trim().slice(0, 160);
+    const q = String(req.query?.q || "").trim().slice(0, 220);
     if (!q) {
       return res.json({ success: true, tracks: [] });
     }
 
-    // Direct Spotify track URL via free Spotify oEmbed + 30s preview lookup
-    if (/^https?:\/\/open\.spotify\.com\/track\/[a-zA-Z0-9]+/i.test(q)) {
-      const oembedRes = await fetch(
-        `https://open.spotify.com/oembed?url=${encodeURIComponent(q)}`,
-        { signal: AbortSignal.timeout(6000) }
-      ).catch(() => null);
+    // Direct Spotify track URL via free Spotify oEmbed + page metadata + 30s preview lookup
+    const spTrackMatch = q.match(
+      /^https?:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?track\/([a-zA-Z0-9]+)/i
+    );
+    if (spTrackMatch) {
+      const trackId = spTrackMatch[1];
+      const canonicalSpotifyUrl = `https://open.spotify.com/track/${trackId}`;
+      const [oembedRes, embedHtmlRes] = await Promise.all([
+        fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent(canonicalSpotifyUrl)}`, {
+          signal: AbortSignal.timeout(6000),
+        }).catch(() => null),
+        fetch(`https://open.spotify.com/embed/track/${encodeURIComponent(trackId)}`, {
+          headers: { "User-Agent": "Mozilla/5.0" },
+          signal: AbortSignal.timeout(6000),
+        }).catch(() => null),
+      ]);
+
+      let oembedTitle = "";
+      let oembedThumb = "";
+      let parsedArtist = "";
+      let parsedPreview = "";
+
       if (oembedRes && oembedRes.ok) {
         const meta = await oembedRes.json().catch(() => null);
-        const title = String(meta?.title || "Spotify Track").trim().slice(0, 100);
-        const previews = await searchItunesSnippets(title, 1).catch(() => []);
-        const match = previews[0];
+        oembedTitle = String(meta?.title || "").trim().slice(0, 100);
+        oembedThumb = String(meta?.thumbnail_url || "").trim();
+      }
+      if (embedHtmlRes && embedHtmlRes.ok) {
+        const html = await embedHtmlRes.text().catch(() => "");
+        const nextDataMatch = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
+        if (nextDataMatch) {
+          try {
+            const nextJson = JSON.parse(nextDataMatch[1]);
+            const entity = nextJson?.props?.pageProps?.state?.data?.entity;
+            if (entity) {
+              if (entity.name) oembedTitle = String(entity.name).trim().slice(0, 100);
+              if (Array.isArray(entity.artists) && entity.artists.length > 0) {
+                parsedArtist = entity.artists
+                  .map((a) => a?.name)
+                  .filter(Boolean)
+                  .join(", ")
+                  .slice(0, 80);
+              }
+              if (entity.audioPreview?.url) {
+                parsedPreview = String(entity.audioPreview.url).trim();
+              }
+              if (!oembedThumb && entity.visualIdentity?.image?.[0]?.url) {
+                oembedThumb = String(entity.visualIdentity.image[0].url).trim();
+              }
+            }
+          } catch {}
+        }
+      }
+
+      const lookupTerm = `${oembedTitle} ${parsedArtist}`.trim() || oembedTitle;
+      const previews = lookupTerm ? await searchItunesSnippets(lookupTerm, 1).catch(() => []) : [];
+      const match = previews[0];
+      if (oembedTitle || match) {
         return res.json({
           success: true,
           tracks: [
             {
-              id: `sp_${Date.now()}`,
-              title: match?.title || title,
-              artist: match?.artist || "Spotify",
+              id: `sp_${trackId}`,
+              title: oembedTitle || match?.title || "Spotify Track",
+              artist: parsedArtist || match?.artist || "Unknown Artist",
               album: match?.album || "",
-              artworkUrl: String(meta?.thumbnail_url || match?.artworkUrl || ""),
-              previewUrl: match?.previewUrl || "",
-              spotifyUrl: q,
+              artworkUrl: oembedThumb || match?.artworkUrl || "",
+              previewUrl: parsedPreview || match?.previewUrl || "",
+              spotifyUrl: canonicalSpotifyUrl,
               durationSec: 30,
             },
           ],
@@ -10561,8 +10655,16 @@ app.post("/api/chat/send", async (req, res) => {
     }
 
     const nowMs = Date.now();
+    const msgChannelStr = String(message.channel || "").trim();
+    const isOwnClanOrGroupMsg =
+      msgChannelStr.startsWith("clan:") || msgChannelStr.startsWith("group:");
     const createdAtMs = getUserAccountCreatedAtMs(authorName);
-    if (!isStaffSender && createdAtMs > 0 && nowMs - createdAtMs < ACCOUNT_CHAT_COOLDOWN_MS) {
+    if (
+      !isStaffSender &&
+      !isOwnClanOrGroupMsg &&
+      createdAtMs > 0 &&
+      nowMs - createdAtMs < ACCOUNT_CHAT_COOLDOWN_MS
+    ) {
       const remMs = Math.max(1000, ACCOUNT_CHAT_COOLDOWN_MS - (nowMs - createdAtMs));
       const totalSec = Math.ceil(remMs / 1000);
       const mins = Math.floor(totalSec / 60);
@@ -13612,7 +13714,7 @@ function getUserClanBadgeServer(usernameLower) {
     tag: c.tag,
     name: c.name,
     color: c.color || "#f59e0b",
-    icon: c.icon || "fa-shield-dog",
+    icon: c.icon || "fa-shield-halved",
     rank: c.rank,
     level: c.level,
   };
@@ -13627,10 +13729,11 @@ function getUserClanSummaryServer(usernameLower) {
     tag: c.tag,
     description: c.description || "",
     color: c.color || "#f59e0b",
-    icon: c.icon || "fa-shield-dog",
+    icon: c.icon || "fa-shield-halved",
     owner: c.owner,
     officers: Array.isArray(c.officers) ? c.officers : [],
     members: c.members,
+    memberXp: c.memberXp && typeof c.memberXp === "object" ? c.memberXp : {},
     isOpen: c.isOpen !== false,
     xp: Number(c.xp) || 0,
     level: c.level,
@@ -13649,10 +13752,11 @@ function getPublicClansListServer() {
       tag: c.tag,
       description: c.description || "",
       color: c.color || "#f59e0b",
-      icon: c.icon || "fa-shield-dog",
+      icon: c.icon || "fa-shield-halved",
       owner: c.owner,
       officers: Array.isArray(c.officers) ? c.officers : [],
       members: c.members,
+      memberXp: c.memberXp && typeof c.memberXp === "object" ? c.memberXp : {},
       memberCount: c.members.length,
       maxMembers: 15,
       isOpen: c.isOpen !== false,
@@ -14087,6 +14191,7 @@ app.post("/api/clans/donate", async (req, res) => {
     targetClan.memberXp[userKey] = (Number(targetClan.memberXp[userKey]) || 0) + bonusXp;
     targetClan.updatedAt = Date.now();
     persistCookieClans();
+    broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
     res.json({
       success: true,
       bonusXp,
@@ -14142,6 +14247,9 @@ app.post("/api/clans/manage", async (req, res) => {
       }
       if (typeof color === "string" && /^#[0-9a-fA-F]{6}$/.test(color)) {
         clan.color = color;
+      }
+      if (typeof req.body?.icon === "string" && /^fa-[a-z0-9-]+$/i.test(req.body.icon)) {
+        clan.icon = req.body.icon;
       }
     }
     clan.updatedAt = Date.now();

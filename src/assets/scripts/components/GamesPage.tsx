@@ -20,15 +20,30 @@ const RENDER_BATCH = 48;
 const LUMIN_IMG_PREFIX = "luminsdk-img://";
 
 const WHEEL_COLORS = [
-  "#f59e0b",
-  "#3b82f6",
-  "#10b981",
-  "#ec4899",
-  "#8b5cf6",
-  "#06b6d4",
-  "#ef4444",
-  "#84cc16",
+  "#18181b",
+  "#232329",
+  "#1c2433",
+  "#232329",
+  "#18181b",
+  "#27202b",
+  "#1c2433",
+  "#232329",
 ];
+
+function polarToCartesian(cx: number, cy: number, r: number, angleDegFromTop: number) {
+  const rad = ((angleDegFromTop - 90) * Math.PI) / 180;
+  return {
+    x: cx + r * Math.cos(rad),
+    y: cy + r * Math.sin(rad),
+  };
+}
+
+function describeWheelSlicePath(cx: number, cy: number, r: number, startDeg: number, endDeg: number): string {
+  const start = polarToCartesian(cx, cy, r, endDeg);
+  const end = polarToCartesian(cx, cy, r, startDeg);
+  const largeArcFlag = endDeg - startDeg <= 180 ? "0" : "1";
+  return `M ${cx} ${cy} L ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${r} ${r} 0 ${largeArcFlag} 0 ${end.x.toFixed(2)} ${end.y.toFixed(2)} Z`;
+}
 
 const GameCard = memo(function GameCard({
   game,
@@ -598,14 +613,24 @@ export default function GamesPage() {
     return ordered;
   }, [allGames, favoriteKeys]);
 
+  const showFavoritesShelf = Boolean(
+    loaded &&
+      favoriteGameEntries.length > 0 &&
+      !query &&
+      !debouncedQuery &&
+      !pcGamesOnly &&
+      !cloudGamesOnly &&
+      !favoritesOnly,
+  );
+
   const filteredGames = useMemo(() => {
     const baseList = favoritesOnly
       ? favoriteGameEntries
       : pcGamesOnly
-      ? allGames.filter((g) => g.sourceKey === "wasm.rip")
-      : cloudGamesOnly
-        ? allGames.filter((g) => g.sourceKey === "easyfun")
-        : allGames;
+        ? allGames.filter((g) => g.sourceKey === "wasm.rip")
+        : cloudGamesOnly
+          ? allGames.filter((g) => g.sourceKey === "easyfun")
+          : allGames;
     const activeQuery = chromebookMode ? debouncedQuery : query;
     const searched = (() => {
       if (!activeQuery) return baseList;
@@ -616,7 +641,10 @@ export default function GamesPage() {
       );
     })();
     if (favoriteSet.size === 0 || favoritesOnly) return searched;
-    // Pin favorited games right at the top of the list in user's favorite order!
+    if (!activeQuery && !pcGamesOnly && !cloudGamesOnly) {
+      // Dedicated Favorites shelf renders above, so avoid duplicating favorited cards in All Games
+      return searched.filter((g) => !favoriteSet.has(normalizeGameKey(g.name)));
+    }
     const favOrderMap = new Map<string, number>();
     favoriteKeys.forEach((k, idx) => favOrderMap.set(k, idx));
     const favMatches: GameEntry[] = [];
@@ -840,22 +868,66 @@ export default function GamesPage() {
         )}
       </div>
       <div class="game-grid-container">
-        {loaded && favoriteGameEntries.length > 0 && !query && !pcGamesOnly && !cloudGamesOnly && !favoritesOnly && (
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              padding: "0 4px 8px",
-              fontSize: "12px",
-              color: "var(--color-sublabel)",
-            }}
-          >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontWeight: 600, color: "#fde047" }}>
-              <i class="fa-solid fa-star"></i>
-              <span>your favorites ({favoriteGameEntries.length}) pinned at the top</span>
-            </span>
-            <span>click ★ in the top bar while playing any game to pin/unpin</span>
+        {showFavoritesShelf && (
+          <div style={{ marginBottom: "20px" }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                padding: "0 4px 10px",
+                fontSize: "12px",
+                color: "var(--color-sublabel)",
+                flexWrap: "wrap",
+                gap: "6px",
+              }}
+            >
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  fontWeight: 700,
+                  fontSize: "13px",
+                  color: "#fde047",
+                }}
+              >
+                <i class="fa-solid fa-star"></i>
+                <span>Favorites ({favoriteGameEntries.length})</span>
+              </span>
+              <span style={{ fontSize: "11.5px" }}>
+                Click the star in the top bar while playing any game to pin or unpin
+              </span>
+            </div>
+            <div class="game-grid" style="display:grid">
+              {favoriteGameEntries.map((game) => {
+                const normKey = normalizeGameKey(game.name);
+                return (
+                  <GameCard
+                    key={`fav-${game.sourceKey}-${game.gameUrl}`}
+                    game={game}
+                    isFavorite={true}
+                    reviewSummary={reviewSummaries[normKey]}
+                    onPlay={handlePlay}
+                    onCloudPlay={handleCloudPlayGame}
+                    onOpenReviews={handleOpenGameReviews}
+                    onUnfavorite={handleUnfavoriteCard}
+                  />
+                );
+              })}
+            </div>
+            <div
+              style={{
+                marginTop: "18px",
+                padding: "10px 4px 2px",
+                borderTop: "1px solid var(--bg-surface-10)",
+                fontSize: "12px",
+                fontWeight: 600,
+                color: "var(--color-sublabel)",
+              }}
+            >
+              All Games ({filteredGames.length})
+            </div>
           </div>
         )}
         <div
@@ -965,88 +1037,101 @@ export default function GamesPage() {
               </button>
             </div>
 
-            <div style={{ position: "relative", width: "260px", height: "260px", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <div style={{ position: "relative", width: "272px", height: "272px", display: "flex", alignItems: "center", justifyContent: "center" }}>
               {/* Top Pointer */}
               <div
                 style={{
                   position: "absolute",
-                  top: "-8px",
+                  top: "-4px",
                   left: "50%",
                   transform: "translateX(-50%)",
                   zIndex: 4,
                   width: 0,
                   height: 0,
-                  borderLeft: "11px solid transparent",
-                  borderRight: "11px solid transparent",
-                  borderTop: "18px solid #facc15",
-                  filter: "drop-shadow(0 2px 4px rgba(0,0,0,0.7))",
+                  borderLeft: "10px solid transparent",
+                  borderRight: "10px solid transparent",
+                  borderTop: "16px solid #facc15",
+                  filter: "drop-shadow(0 2px 4px rgba(0,0,0,0.75))",
                 }}
               />
               <div
                 style={{
-                  width: "248px",
-                  height: "248px",
+                  width: "260px",
+                  height: "260px",
                   borderRadius: "50%",
-                  border: "4px solid rgba(255,255,255,0.22)",
-                  position: "relative",
-                  overflow: "hidden",
                   transform: `rotate(${wheelRotation}deg)`,
                   transition: wheelSpinning
                     ? `transform ${chromebookMode ? "1.05s" : "3.1s"} cubic-bezier(0.16, 1, 0.3, 1)`
                     : "none",
-                  background: `conic-gradient(${wheelGames
-                    .map((_, idx) => {
-                      const deg = 360 / Math.max(1, wheelGames.length);
-                      const c = WHEEL_COLORS[idx % WHEEL_COLORS.length];
-                      return `${c} ${idx * deg}deg ${(idx + 1) * deg}deg`;
-                    })
-                    .join(", ")})`,
+                  willChange: "transform",
                 }}
               >
-                {wheelGames.map((g, idx) => {
-                  const sliceDeg = 360 / Math.max(1, wheelGames.length);
-                  const midAngle = idx * sliceDeg + sliceDeg / 2;
-                  return (
-                    <div
-                      key={`${g.gameUrl}-${idx}`}
-                      style={{
-                        position: "absolute",
-                        top: "50%",
-                        left: "50%",
-                        width: "110px",
-                        transformOrigin: "0% 50%",
-                        transform: `rotate(${midAngle - 90}deg) translateX(18px)`,
-                        fontSize: "10px",
-                        fontWeight: 700,
-                        color: "#fff",
-                        textShadow: "0 1px 3px rgba(0,0,0,0.85)",
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        pointerEvents: "none",
-                      }}
-                    >
-                      {g.name}
-                    </div>
-                  );
-                })}
+                <svg viewBox="0 0 280 280" width="260" height="260" style={{ display: "block" }}>
+                  <circle
+                    cx="140"
+                    cy="140"
+                    r="136"
+                    fill="#141418"
+                    stroke="rgba(255,255,255,0.18)"
+                    stroke-width="3"
+                  />
+                  {wheelGames.map((g, idx) => {
+                    const count = Math.max(1, wheelGames.length);
+                    const sliceDeg = 360 / count;
+                    const startDeg = idx * sliceDeg;
+                    const endDeg = (idx + 1) * sliceDeg;
+                    const midDeg = startDeg + sliceDeg / 2;
+                    const fill = WHEEL_COLORS[idx % WHEEL_COLORS.length]!;
+                    const labelText = g.name.length > 15 ? `${g.name.slice(0, 14).trim()}…` : g.name;
+                    return (
+                      <g key={`${g.gameUrl}-${idx}`}>
+                        <path
+                          d={describeWheelSlicePath(140, 140, 134, startDeg, endDeg)}
+                          fill={fill}
+                          stroke="rgba(255,255,255,0.1)"
+                          stroke-width="1.2"
+                        />
+                        <text
+                          x="140"
+                          y="140"
+                          fill="#f1f5f9"
+                          font-size="9.8"
+                          font-weight="600"
+                          dominant-baseline="middle"
+                          text-anchor="end"
+                          transform={`rotate(${midDeg - 90} 140 140) translate(124 0)`}
+                        >
+                          {labelText}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  <circle
+                    cx="140"
+                    cy="140"
+                    r="23"
+                    fill="#0f172a"
+                    stroke="#facc15"
+                    stroke-width="2.5"
+                  />
+                </svg>
               </div>
               <div
                 style={{
                   position: "absolute",
-                  width: "42px",
-                  height: "42px",
+                  width: "38px",
+                  height: "38px",
                   borderRadius: "50%",
-                  backgroundColor: "#0f172a",
-                  border: "3px solid #facc15",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
                   zIndex: 3,
                   color: "#facc15",
+                  fontSize: "14px",
+                  pointerEvents: "none",
                 }}
               >
-                <i class="fa-solid fa-cookie-bite"></i>
+                <i class="fa-solid fa-dice-d20"></i>
               </div>
             </div>
 

@@ -119,7 +119,7 @@ function initToast(): void {
     arg4?: number | ToastAction[],
     arg5?: ToastAction[],
   ): ToastController {
-    const knownTypes = ["success", "error", "info"];
+    const knownTypes = ["success", "error", "info", "warning"];
     let type = typeOrMsg;
     let message = messageOrType;
     if (!knownTypes.includes(typeOrMsg) && knownTypes.includes(messageOrType)) {
@@ -129,6 +129,7 @@ function initToast(): void {
       type = "info";
       message = typeOrMsg;
     }
+    if (type === "warning") type = "info";
 
     let duration = 3500;
     let actions: ToastAction[] = [];

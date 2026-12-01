@@ -27,27 +27,11 @@ export interface FollowedStreamer {
 export const ADDON_APPS_CATALOG: AddonAppDef[] = [
   {
     id: "streamwatcher",
-    name: "streamwatcher",
-    tagline: "follow twitch & youtube streamers — auto-pops a draggable, resizable muted PiP when they go live",
+    name: "StreamWatcher",
+    tagline: "Follow Twitch & YouTube creators — auto-pops a draggable, muted picture-in-picture window when they go live.",
     icon: "fa-tv",
     accent: "#e4e4e7",
     status: "ready",
-  },
-  {
-    id: "addon_slot_2",
-    name: "coming soon",
-    tagline: "second operation cookie customization app — dropping next",
-    icon: "fa-puzzle-piece",
-    accent: "#a1a1aa",
-    status: "coming-soon",
-  },
-  {
-    id: "addon_slot_3",
-    name: "coming soon",
-    tagline: "third operation cookie customization app — dropping next",
-    icon: "fa-sliders",
-    accent: "#a1a1aa",
-    status: "coming-soon",
   },
 ];
 

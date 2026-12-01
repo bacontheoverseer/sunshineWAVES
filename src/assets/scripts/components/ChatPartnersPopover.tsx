@@ -62,6 +62,27 @@ function notifyPartnerAudioListeners() {
   }
 }
 
+function formatAudioSeconds(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const whole = Math.floor(sec);
+  const mins = Math.floor(whole / 60);
+  const rem = whole % 60;
+  return `${mins}:${rem < 10 ? "0" : ""}${rem}`;
+}
+
+function buildProxiedAudioSrc(previewUrl: string): string {
+  if (!previewUrl) return "";
+  if (previewUrl.startsWith("/")) return previewUrl;
+  return `/api/chat/audio-proxy?url=${encodeURIComponent(previewUrl)}`;
+}
+
+function buildSafeMusicArtSrc(artworkUrl?: string): string {
+  const raw = (artworkUrl || "").trim();
+  if (!raw) return "";
+  if (raw.startsWith("/")) return raw;
+  return `/api/chat/image-proxy?url=${encodeURIComponent(raw)}`;
+}
+
 function toggleGlobalSnippetAudio(key: string, previewUrl: string) {
   if (!previewUrl) return;
   if (activePartnerAudio && activePartnerAudioKey === key) {
@@ -79,12 +100,24 @@ function toggleGlobalSnippetAudio(key: string, previewUrl: string) {
       activePartnerAudio.src = "";
     } catch {}
   }
-  const audio = new Audio(previewUrl);
-  audio.crossOrigin = "anonymous";
+  const proxiedSrc = buildProxiedAudioSrc(previewUrl);
+  const audio = new Audio(proxiedSrc);
+  audio.preload = "auto";
   audio.volume = 0.85;
+  let retriedDirect = false;
+  audio.addEventListener("error", () => {
+    if (!retriedDirect && previewUrl.startsWith("http")) {
+      retriedDirect = true;
+      audio.src = previewUrl;
+      audio.play().catch(() => {});
+    } else {
+      notifyPartnerAudioListeners();
+    }
+  });
   activePartnerAudio = audio;
   activePartnerAudioKey = key;
   audio.addEventListener("timeupdate", notifyPartnerAudioListeners);
+  audio.addEventListener("loadedmetadata", notifyPartnerAudioListeners);
   audio.addEventListener("ended", () => {
     if (activePartnerAudio === audio) {
       activePartnerAudioKey = null;
@@ -95,6 +128,19 @@ function toggleGlobalSnippetAudio(key: string, previewUrl: string) {
   audio.addEventListener("play", notifyPartnerAudioListeners);
   audio.play().catch(() => {});
   notifyPartnerAudioListeners();
+}
+
+function seekGlobalSnippetAudio(key: string, previewUrl: string, pct: number) {
+  const clamped = Math.max(0, Math.min(1, pct));
+  if (activePartnerAudio && activePartnerAudioKey === key && activePartnerAudio.duration > 0) {
+    activePartnerAudio.currentTime = clamped * activePartnerAudio.duration;
+    if (activePartnerAudio.paused) {
+      activePartnerAudio.play().catch(() => {});
+    }
+    notifyPartnerAudioListeners();
+    return;
+  }
+  toggleGlobalSnippetAudio(key, previewUrl);
 }
 
 export function stopPickerSnippetAudio(stopAll = false) {
@@ -148,45 +194,73 @@ export function ChatPartnerCard({
     };
   }, [card.type]);
 
+  const [artErrored, setArtErrored] = useState(false);
+
   if (card.type === "music") {
     const audioKey = `card:${card.previewUrl || card.title}:${card.artist}`;
     const isThisActive = activePartnerAudioKey === audioKey && activePartnerAudio !== null;
     const isPlaying = isThisActive && !activePartnerAudio!.paused;
-    const progressPct =
+    const durationSec =
       isThisActive && activePartnerAudio && activePartnerAudio.duration > 0
-        ? Math.min(100, (activePartnerAudio.currentTime / activePartnerAudio.duration) * 100)
-        : 0;
+        ? activePartnerAudio.duration
+        : card.durationSec || 30;
+    const currentSec =
+      isThisActive && activePartnerAudio ? activePartnerAudio.currentTime : 0;
+    const progressPct =
+      durationSec > 0 ? Math.min(100, (currentSec / durationSec) * 100) : 0;
+    const subtitle = card.album && card.album.toLowerCase() !== card.title.toLowerCase()
+      ? `${card.artist} · ${card.album}`
+      : card.artist;
+    const artSrc = !artErrored ? buildSafeMusicArtSrc(card.artworkUrl) : "";
+
+    const handleScrub = (e: MouseEvent) => {
+      if (!card.previewUrl) return;
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = (e.clientX - rect.left) / rect.width;
+      seekGlobalSnippetAudio(audioKey, card.previewUrl, ratio);
+    };
 
     return (
-      <div class="chat-partner-card chat-partner-music-card">
-        <div class="chat-partner-music-art">
-          {card.artworkUrl ? (
-            <img src={card.artworkUrl} alt={card.title} loading="lazy" decoding="async" />
+      <div class={`chat-partner-card chat-partner-music-card${isPlaying ? " is-playing" : ""}`}>
+        <button
+          type="button"
+          class="chat-partner-music-art"
+          disabled={!card.previewUrl}
+          title={card.previewUrl ? (isPlaying ? "Pause preview" : "Play preview") : card.title}
+          onClick={() => {
+            if (card.previewUrl) toggleGlobalSnippetAudio(audioKey, card.previewUrl);
+          }}
+        >
+          {artSrc ? (
+            <img
+              src={artSrc}
+              alt={card.title}
+              loading="lazy"
+              decoding="async"
+              onError={() => setArtErrored(true)}
+            />
           ) : (
-            <i class="fa-solid fa-music"></i>
+            <i class="fa-solid fa-compact-disc"></i>
           )}
-        </div>
+          {card.previewUrl && (
+            <span class="chat-partner-music-art-overlay">
+              <i class={`fa-solid ${isPlaying ? "fa-pause" : "fa-play"}`}></i>
+            </span>
+          )}
+        </button>
+
         <div class="chat-partner-music-body">
           <div class="chat-partner-music-top">
             <div class="chat-partner-music-meta">
               <div class="chat-partner-music-title" title={card.title}>
                 {card.title}
               </div>
-              <div class="chat-partner-music-artist" title={card.artist}>
-                {card.artist}
+              <div class="chat-partner-music-artist" title={subtitle}>
+                {subtitle}
               </div>
             </div>
             <div class="chat-partner-music-controls">
-              {card.previewUrl && (
-                <button
-                  type="button"
-                  class={`chat-partner-play-btn${isPlaying ? " playing" : ""}`}
-                  title={isPlaying ? "Pause snippet" : "Play 30s snippet"}
-                  onClick={() => toggleGlobalSnippetAudio(audioKey, card.previewUrl!)}
-                >
-                  <i class={`fa-solid ${isPlaying ? "fa-pause" : "fa-play"}`}></i>
-                </button>
-              )}
               {card.spotifyUrl && (
                 <a
                   href={card.spotifyUrl}
@@ -198,17 +272,51 @@ export function ChatPartnerCard({
                   <i class="fa-brands fa-spotify"></i>
                 </a>
               )}
+              {card.previewUrl && (
+                <button
+                  type="button"
+                  class={`chat-partner-play-btn${isPlaying ? " playing" : ""}`}
+                  title={isPlaying ? "Pause" : "Play preview"}
+                  onClick={() => toggleGlobalSnippetAudio(audioKey, card.previewUrl!)}
+                >
+                  <i class={`fa-solid ${isPlaying ? "fa-pause" : "fa-play"}`}></i>
+                </button>
+              )}
             </div>
           </div>
-          <div class="chat-partner-music-bar">
-            <div class="chat-partner-music-bar-fill" style={{ width: `${progressPct}%` }} />
-          </div>
-          <div class="chat-partner-music-foot">
-            <span>
-              <i class="fa-brands fa-spotify" style={{ color: "#1db954", marginRight: "4px" }}></i>
-              music snippet · 30s
-            </span>
-          </div>
+
+          {card.previewUrl ? (
+            <div class="chat-partner-music-timeline">
+              <div
+                class="chat-partner-music-bar"
+                role="slider"
+                aria-label="Seek preview"
+                aria-valuenow={Math.round(currentSec)}
+                aria-valuemin={0}
+                aria-valuemax={Math.round(durationSec)}
+                onClick={handleScrub}
+              >
+                <div class="chat-partner-music-bar-fill" style={{ width: `${progressPct}%` }} />
+              </div>
+              <span class="chat-partner-music-time">
+                {isThisActive || currentSec > 0
+                  ? `${formatAudioSeconds(currentSec)} / ${formatAudioSeconds(durationSec)}`
+                  : formatAudioSeconds(durationSec)}
+              </span>
+            </div>
+          ) : (
+            card.spotifyUrl && (
+              <a
+                href={card.spotifyUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="chat-partner-music-open-row"
+              >
+                <span>Listen on Spotify</span>
+                <i class="fa-solid fa-arrow-up-right-from-square"></i>
+              </a>
+            )
+          )}
         </div>
       </div>
     );
@@ -667,11 +775,11 @@ export default function ChatPartnersPopover({
       {tab === "music" && (
         <div class="chat-partners-pane">
           <div class="chat-partners-search-row">
-            <i class="fa-brands fa-spotify" style={{ color: "#1db954" }}></i>
+            <i class="fa-brands fa-spotify" style={{ color: "#1ed760", fontSize: "15px" }}></i>
             <input
               type="text"
               class="chat-partners-input"
-              placeholder="search a song, artist, or paste spotify track link..."
+              placeholder="Search tracks, artists, or paste a Spotify URL..."
               value={musicQuery}
               autoFocus
               onInput={(e) => setMusicQuery((e.target as HTMLInputElement).value)}
@@ -680,14 +788,14 @@ export default function ChatPartnersPopover({
           <div class="chat-partners-music-list">
             {musicLoading ? (
               <div class="chat-partners-empty">
-                <i class="fa-solid fa-spinner fa-spin"></i> searching snippets...
+                <i class="fa-solid fa-spinner fa-spin"></i> Searching tracks...
               </div>
             ) : musicHits.length === 0 ? (
               <div class="chat-partners-empty">
-                <i class="fa-solid fa-headphones"></i>{" "}
+                <i class="fa-solid fa-compact-disc" style={{ marginRight: "6px" }}></i>
                 {musicQuery.trim()
-                  ? "no tracks found — try another song or artist"
-                  : "search any song to send a playable 30s music snippet"}
+                  ? "No matching tracks found."
+                  : "Search a song or paste an open.spotify.com/track link."}
               </div>
             ) : (
               musicHits.map((track) => {
@@ -696,25 +804,47 @@ export default function ChatPartnersPopover({
                   activePartnerAudioKey === pKey &&
                   activePartnerAudio !== null &&
                   !activePartnerAudio.paused;
+                const artSrc = buildSafeMusicArtSrc(track.artworkUrl);
+                const subLine =
+                  track.album && track.album.toLowerCase() !== track.title.toLowerCase()
+                    ? `${track.artist} · ${track.album}`
+                    : track.artist;
                 return (
-                  <div key={track.id} class="chat-partners-track-row">
-                    <div class="chat-partners-track-art">
-                      {track.artworkUrl ? (
-                        <img src={track.artworkUrl} alt={track.title} loading="lazy" />
+                  <div key={track.id} class={`chat-partners-track-row${playing ? " is-playing" : ""}`}>
+                    <div
+                      class="chat-partners-track-art"
+                      onClick={() => {
+                        if (track.previewUrl) toggleGlobalSnippetAudio(pKey, track.previewUrl);
+                      }}
+                      style={{ cursor: track.previewUrl ? "pointer" : "default" }}
+                    >
+                      {artSrc ? (
+                        <img
+                          src={artSrc}
+                          alt={track.title}
+                          loading="lazy"
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).style.display = "none";
+                          }}
+                        />
                       ) : (
-                        <i class="fa-solid fa-music"></i>
+                        <i class="fa-solid fa-compact-disc"></i>
                       )}
                     </div>
                     <div class="chat-partners-track-info">
-                      <div class="chat-partners-track-title">{track.title}</div>
-                      <div class="chat-partners-track-artist">{track.artist}</div>
+                      <div class="chat-partners-track-title" title={track.title}>
+                        {track.title}
+                      </div>
+                      <div class="chat-partners-track-artist" title={subLine}>
+                        {subLine}
+                      </div>
                     </div>
                     <div class="chat-partners-track-actions">
                       {track.previewUrl && (
                         <button
                           type="button"
                           class={`chat-partners-mini-btn${playing ? " active" : ""}`}
-                          title={playing ? "Pause preview" : "Preview 30s"}
+                          title={playing ? "Pause preview" : "Play preview"}
                           onClick={() => toggleGlobalSnippetAudio(pKey, track.previewUrl!)}
                         >
                           <i class={`fa-solid ${playing ? "fa-pause" : "fa-play"}`}></i>
@@ -743,8 +873,7 @@ export default function ChatPartnersPopover({
                           }
                         }}
                       >
-                        <i class="fa-solid fa-paper-plane"></i>
-                        <span>send</span>
+                        <span>Share</span>
                       </button>
                     </div>
                   </div>
@@ -921,7 +1050,7 @@ export default function ChatPartnersPopover({
       {tab === "apps" && (
         <div class="chat-partners-pane">
           <div class="chat-partners-apps-sub">
-            install customization apps to upgrade operation cookie across every page
+            Lightweight built-in extensions that persist across tabs
           </div>
           <div class="chat-partners-apps-list">
             {ADDON_APPS_CATALOG.map((app) => {

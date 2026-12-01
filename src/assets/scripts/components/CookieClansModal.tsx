@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "preact/hooks";
+import { useState, useEffect, useCallback, useRef } from "preact/hooks";
 import { getCookieCoins, spendCookieCoins } from "../core/cookieCoins.ts";
 
 export interface ClanBadgeInfo {
@@ -21,6 +21,7 @@ export interface CookieClanSummary {
   owner: string;
   officers: string[];
   members: string[];
+  memberXp?: Record<string, number>;
   memberCount?: number;
   maxMembers?: number;
   isOpen: boolean;
@@ -88,8 +89,8 @@ export function ClanTagPill({
         letterSpacing: "0.4px",
         padding: "1px 6px",
         borderRadius: "6px",
-        backgroundColor: `${c}24`,
-        border: `1px solid ${isTop3 ? "#facc15" : `${c}75`}`,
+        backgroundColor: `${c}22`,
+        border: `1px solid ${isTop3 ? "#facc15" : `${c}70`}`,
         color: isTop3 ? "#fde047" : c,
         cursor: onClick ? "pointer" : "default",
         lineHeight: 1.35,
@@ -113,7 +114,11 @@ export function CookieClansModal({
   onClose: () => void;
   onOpenClanChat: (clan: CookieClanSummary) => void;
   onOpenUserProfile: (username: string) => void;
-  onClanStateChanged?: (myClan: CookieClanSummary | null, allClans: CookieClanSummary[]) => void;
+  onClanStateChanged?: (
+    myClan: CookieClanSummary | null,
+    allClans: CookieClanSummary[],
+    didMutate?: boolean,
+  ) => void;
 }) {
   const [tab, setTab] = useState<"leaderboard" | "myclan" | "create">("leaderboard");
   const [clans, setClans] = useState<CookieClanSummary[]>([]);
@@ -122,6 +127,8 @@ export function CookieClansModal({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [expandedClanId, setExpandedClanId] = useState<string | null>(null);
 
   // Create form
   const [newName, setNewName] = useState("");
@@ -131,9 +138,31 @@ export function CookieClansModal({
   const [newIcon, setNewIcon] = useState("fa-shield-halved");
   const [newIsOpen, setNewIsOpen] = useState(true);
 
+  // Leader edit state
+  const [editingInfo, setEditingInfo] = useState(false);
+  const [editDesc, setEditDesc] = useState("");
+  const [editColor, setEditColor] = useState("#f59e0b");
+  const [editIcon, setEditIcon] = useState("fa-shield-halved");
+
   // Donate state
   const [donateAmount, setDonateAmount] = useState(50);
   const [myCoins, setMyCoins] = useState(() => getCookieCoins());
+
+  const onClanStateChangedRef = useRef(onClanStateChanged);
+  onClanStateChangedRef.current = onClanStateChanged;
+  const lastNotifiedSigRef = useRef<string>("");
+
+  const notifyParent = useCallback(
+    (mine: CookieClanSummary | null, list: CookieClanSummary[], didMutate = false) => {
+      const sig = mine
+        ? `${mine.id}:${mine.xp}:${mine.bankCoins}:${mine.members.length}:${mine.rank}:${mine.isOpen}:${mine.color}:${mine.icon}:${mine.description}`
+        : "none";
+      if (!didMutate && sig === lastNotifiedSigRef.current) return;
+      lastNotifiedSigRef.current = sig;
+      onClanStateChangedRef.current?.(mine, list, didMutate);
+    },
+    [],
+  );
 
   const refreshClans = useCallback(async () => {
     setLoading(true);
@@ -148,11 +177,11 @@ export function CookieClansModal({
         const mine: CookieClanSummary | null = data.myClan || null;
         setClans(list);
         setMyClan(mine);
-        onClanStateChanged?.(mine, list);
+        notifyParent(mine, list, false);
       }
     } catch {}
     setLoading(false);
-  }, [onClanStateChanged]);
+  }, [notifyParent]);
 
   useEffect(() => {
     void refreshClans();
@@ -161,18 +190,34 @@ export function CookieClansModal({
     return () => window.removeEventListener("cookie-coins-updated", syncCoins);
   }, [refreshClans]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  useEffect(() => {
+    if (tab === "myclan" && !myClan && !loading) {
+      setTab("create");
+    } else if (tab === "create" && myClan) {
+      setTab("myclan");
+    }
+  }, [tab, myClan, loading]);
+
   const handleCreateClan = async (e: Event) => {
     e.preventDefault();
     if (busy) return;
     setErrorMsg("");
     setSuccessMsg("");
     if (!cloudUser) {
-      setErrorMsg("sign in to cloudsync first to create a clan!");
+      setErrorMsg("Sign in to CloudSync first to create a clan.");
       return;
     }
     const CREATE_COST = 100;
     if (getCookieCoins() < CREATE_COST) {
-      setErrorMsg(`creating a cookie clan costs ${CREATE_COST} cookie coins (you have ${getCookieCoins()})`);
+      setErrorMsg(`Creating a Cookie Clan costs ${CREATE_COST} coins (you have ${getCookieCoins()}).`);
       return;
     }
     setBusy(true);
@@ -191,19 +236,20 @@ export function CookieClansModal({
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        setErrorMsg(data?.error || "failed to create clan");
+        setErrorMsg(data?.error || "Failed to create clan");
         setBusy(false);
         return;
       }
       spendCookieCoins(CREATE_COST);
       setMyCoins(getCookieCoins());
+      const nextList = Array.isArray(data.clans) ? data.clans : clans;
       setMyClan(data.clan || null);
-      if (Array.isArray(data.clans)) setClans(data.clans);
-      onClanStateChanged?.(data.clan || null, data.clans || clans);
-      setSuccessMsg(`created [${data.clan?.tag}] ${data.clan?.name}!`);
+      setClans(nextList);
+      notifyParent(data.clan || null, nextList, true);
+      setSuccessMsg(`Created [${data.clan?.tag}] ${data.clan?.name}!`);
       setTab("myclan");
     } catch {
-      setErrorMsg("network error creating clan");
+      setErrorMsg("Network error while creating clan");
     }
     setBusy(false);
   };
@@ -212,6 +258,10 @@ export function CookieClansModal({
     if (busy) return;
     setErrorMsg("");
     setSuccessMsg("");
+    if (!cloudUser) {
+      setErrorMsg("Sign in to CloudSync first to join a clan.");
+      return;
+    }
     setBusy(true);
     try {
       const res = await fetch("/api/clans/join", {
@@ -221,16 +271,17 @@ export function CookieClansModal({
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        setErrorMsg(data?.error || "could not join clan");
+        setErrorMsg(data?.error || "Could not join clan");
       } else {
+        const nextList = Array.isArray(data.clans) ? data.clans : clans;
         setMyClan(data.clan || null);
-        if (Array.isArray(data.clans)) setClans(data.clans);
-        onClanStateChanged?.(data.clan || null, data.clans || clans);
-        setSuccessMsg(`joined [${data.clan?.tag}] ${data.clan?.name}!`);
+        setClans(nextList);
+        notifyParent(data.clan || null, nextList, true);
+        setSuccessMsg(`Joined [${data.clan?.tag}] ${data.clan?.name}!`);
         setTab("myclan");
       }
     } catch {
-      setErrorMsg("network error joining clan");
+      setErrorMsg("Network error while joining clan");
     }
     setBusy(false);
   };
@@ -238,6 +289,7 @@ export function CookieClansModal({
   const handleLeaveClan = async () => {
     if (busy || !myClan) return;
     setErrorMsg("");
+    setSuccessMsg("");
     setBusy(true);
     try {
       const res = await fetch("/api/clans/leave", {
@@ -246,16 +298,18 @@ export function CookieClansModal({
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
+        const nextList = Array.isArray(data.clans) ? data.clans : [];
         setMyClan(null);
-        if (Array.isArray(data.clans)) setClans(data.clans);
-        onClanStateChanged?.(null, data.clans || []);
-        setSuccessMsg("left clan");
+        setClans(nextList);
+        setEditingInfo(false);
+        notifyParent(null, nextList, true);
+        setSuccessMsg("Left clan.");
         setTab("leaderboard");
       } else {
-        setErrorMsg(data?.error || "could not leave clan");
+        setErrorMsg(data?.error || "Could not leave clan");
       }
     } catch {
-      setErrorMsg("network error");
+      setErrorMsg("Network error");
     }
     setBusy(false);
   };
@@ -264,9 +318,9 @@ export function CookieClansModal({
     if (busy || !myClan) return;
     setErrorMsg("");
     setSuccessMsg("");
-    const amt = Math.max(10, Math.floor(Number(donateAmount) || 0));
+    const amt = Math.max(10, Math.min(50000, Math.floor(Number(donateAmount) || 0)));
     if (getCookieCoins() < amt) {
-      setErrorMsg(`not enough cookie coins (you have ${getCookieCoins()})`);
+      setErrorMsg(`Not enough Cookie Coins (balance: ${getCookieCoins()}).`);
       return;
     }
     setBusy(true);
@@ -280,21 +334,23 @@ export function CookieClansModal({
       if (res.ok && data?.success) {
         spendCookieCoins(amt);
         setMyCoins(getCookieCoins());
+        const nextList = Array.isArray(data.clans) ? data.clans : clans;
         setMyClan(data.clan || null);
-        if (Array.isArray(data.clans)) setClans(data.clans);
-        onClanStateChanged?.(data.clan || null, data.clans || clans);
-        setSuccessMsg(`donated ${amt} coins to clan bank (+${data.bonusXp || 0} clan xp)!`);
+        setClans(nextList);
+        notifyParent(data.clan || null, nextList, true);
+        setSuccessMsg(`Donated ${amt} coins to clan bank (+${data.bonusXp || 0} Clan XP)!`);
       } else {
-        setErrorMsg(data?.error || "donation failed");
+        setErrorMsg(data?.error || "Donation failed");
       }
     } catch {
-      setErrorMsg("network error");
+      setErrorMsg("Network error");
     }
     setBusy(false);
   };
 
   const handleToggleOpenClan = async (nextOpen: boolean) => {
     if (busy || !myClan) return;
+    setErrorMsg("");
     setBusy(true);
     try {
       const res = await fetch("/api/clans/manage", {
@@ -304,16 +360,54 @@ export function CookieClansModal({
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
+        const nextList = Array.isArray(data.clans) ? data.clans : clans;
         setMyClan(data.clan || null);
-        if (Array.isArray(data.clans)) setClans(data.clans);
-        onClanStateChanged?.(data.clan || null, data.clans || clans);
+        setClans(nextList);
+        notifyParent(data.clan || null, nextList, true);
+      } else {
+        setErrorMsg(data?.error || "Failed to update clan status");
       }
     } catch {}
     setBusy(false);
   };
 
+  const handleSaveClanInfo = async (e: Event) => {
+    e.preventDefault();
+    if (busy || !myClan) return;
+    setErrorMsg("");
+    setSuccessMsg("");
+    setBusy(true);
+    try {
+      const res = await fetch("/api/clans/manage", {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          action: "update-info",
+          description: editDesc.trim(),
+          color: editColor,
+          icon: editIcon,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        const nextList = Array.isArray(data.clans) ? data.clans : clans;
+        setMyClan(data.clan || null);
+        setClans(nextList);
+        setEditingInfo(false);
+        notifyParent(data.clan || null, nextList, true);
+        setSuccessMsg("Updated clan crest & motto.");
+      } else {
+        setErrorMsg(data?.error || "Failed to update clan");
+      }
+    } catch {
+      setErrorMsg("Network error");
+    }
+    setBusy(false);
+  };
+
   const handleKickMember = async (targetUsername: string) => {
     if (busy || !myClan) return;
+    setErrorMsg("");
     setBusy(true);
     try {
       const res = await fetch("/api/clans/manage", {
@@ -323,9 +417,12 @@ export function CookieClansModal({
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
+        const nextList = Array.isArray(data.clans) ? data.clans : clans;
         setMyClan(data.clan || null);
-        if (Array.isArray(data.clans)) setClans(data.clans);
-        onClanStateChanged?.(data.clan || null, data.clans || clans);
+        setClans(nextList);
+        notifyParent(data.clan || null, nextList, true);
+      } else {
+        setErrorMsg(data?.error || "Could not kick member");
       }
     } catch {}
     setBusy(false);
@@ -334,6 +431,24 @@ export function CookieClansModal({
   const isMyClanOwner = Boolean(
     myClan && cloudUser && myClan.owner.toLowerCase() === cloudUser.toLowerCase(),
   );
+
+  const filteredClans = searchQuery.trim()
+    ? clans.filter((c) => {
+        const q = searchQuery.trim().toLowerCase();
+        return (
+          c.name.toLowerCase().includes(q) ||
+          c.tag.toLowerCase().includes(q) ||
+          c.description.toLowerCase().includes(q) ||
+          c.owner.toLowerCase().includes(q)
+        );
+      })
+    : clans;
+
+  const nextLevelXp = myClan ? myClan.level * myClan.level * 120 : 120;
+  const prevLevelXp = myClan && myClan.level > 1 ? (myClan.level - 1) * (myClan.level - 1) * 120 : 0;
+  const levelProgressPct = myClan
+    ? Math.min(100, Math.max(4, Math.round(((myClan.xp - prevLevelXp) / Math.max(1, nextLevelXp - prevLevelXp)) * 100)))
+    : 0;
 
   return (
     <div
@@ -344,7 +459,15 @@ export function CookieClansModal({
     >
       <div
         class="chat-staff-modal"
-        style={{ maxWidth: "660px", width: "95%", maxHeight: "82vh", display: "flex", flexDirection: "column" }}
+        style={{
+          maxWidth: "660px",
+          width: "95%",
+          maxHeight: "84vh",
+          display: "flex",
+          flexDirection: "column",
+          padding: "18px 20px",
+          boxSizing: "border-box",
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         <div
@@ -355,29 +478,47 @@ export function CookieClansModal({
             gap: "10px",
             paddingBottom: "12px",
             borderBottom: "1px solid var(--bg-surface-10)",
+            flexWrap: "wrap",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "16px", fontWeight: 700 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "15.5px", fontWeight: 700 }}>
             <i class="fa-solid fa-shield-halved" style={{ color: "#f59e0b" }}></i>
-            <span>cookie clans</span>
+            <span>Cookie Clans</span>
             {myClan && <ClanTagPill clan={myClan} />}
           </div>
-          <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+          <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
             <button
               type="button"
               class={`chat-header-btn ${tab === "leaderboard" ? "voice-active" : ""}`}
-              onClick={() => setTab("leaderboard")}
+              onClick={() => {
+                setErrorMsg("");
+                setSuccessMsg("");
+                setTab("leaderboard");
+              }}
             >
               <i class="fa-solid fa-trophy"></i>
-              <span>leaderboard</span>
+              <span>Leaderboard</span>
             </button>
             <button
               type="button"
-              class={`chat-header-btn ${tab === "myclan" ? "voice-active" : ""}`}
-              onClick={() => setTab(myClan ? "myclan" : "create")}
+              class={`chat-header-btn ${tab === "myclan" || tab === "create" ? "voice-active" : ""}`}
+              onClick={() => {
+                setErrorMsg("");
+                setSuccessMsg("");
+                setTab(myClan ? "myclan" : "create");
+              }}
             >
-              <i class="fa-solid fa-users"></i>
-              <span>{myClan ? `my clan` : "create clan"}</span>
+              <i class={`fa-solid ${myClan ? "fa-users" : "fa-plus"}`}></i>
+              <span>{myClan ? "My Clan" : "Create Clan"}</span>
+            </button>
+            <button
+              type="button"
+              class="chat-header-btn"
+              title="Refresh clans"
+              disabled={loading}
+              onClick={() => void refreshClans()}
+            >
+              <i class={`fa-solid fa-rotate-right ${loading ? "fa-spin" : ""}`}></i>
             </button>
             <button type="button" class="chat-window-close" onClick={onClose}>
               <i class="fa-solid fa-xmark"></i>
@@ -392,16 +533,46 @@ export function CookieClansModal({
               padding: "8px 12px",
               borderRadius: "10px",
               fontSize: "12px",
-              backgroundColor: errorMsg ? "rgba(239,68,68,0.15)" : "rgba(34,197,94,0.15)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              backgroundColor: errorMsg ? "rgba(239,68,68,0.14)" : "rgba(34,197,94,0.14)",
               color: errorMsg ? "#fca5a5" : "#86efac",
-              border: `1px solid ${errorMsg ? "rgba(239,68,68,0.35)" : "rgba(34,197,94,0.35)"}`,
+              border: `1px solid ${errorMsg ? "rgba(239,68,68,0.32)" : "rgba(34,197,94,0.32)"}`,
             }}
           >
-            {errorMsg || successMsg}
+            <span>{errorMsg || successMsg}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setErrorMsg("");
+                setSuccessMsg("");
+              }}
+              style={{
+                background: "none",
+                border: "none",
+                color: "inherit",
+                cursor: "pointer",
+                padding: "0 4px",
+                fontSize: "12px",
+              }}
+            >
+              <i class="fa-solid fa-xmark"></i>
+            </button>
           </div>
         )}
 
-        <div style={{ overflowY: "auto", flex: 1, paddingTop: "12px", display: "flex", flexDirection: "column", gap: "10px" }}>
+        <div
+          style={{
+            overflowY: "auto",
+            flex: 1,
+            paddingTop: "12px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "10px",
+          }}
+        >
           {tab === "leaderboard" && (
             <>
               <div
@@ -419,130 +590,219 @@ export function CookieClansModal({
                   gap: "8px",
                 }}
               >
-                <span>
-                  team up in up to 15-player crews! earn clan xp automatically from playing games, unlocking achievements, world records &amp; bank donations. top 3 clans earn golden crown tags in chat!
+                <span style={{ flex: "1 1 280px", lineHeight: 1.4 }}>
+                  Team up in 15-player squads. Earn Clan XP from playing games, achievements, world records, and bank donations. Top 3 clans earn crown tags in chat.
                 </span>
-                {!myClan && (
-                  <button
-                    type="button"
-                    class="chat-auth-login-btn"
-                    style={{ padding: "6px 12px", fontSize: "11.5px" }}
-                    onClick={() => setTab("create")}
-                  >
-                    + create clan (100 coins)
-                  </button>
-                )}
+                <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                  {clans.length > 3 && (
+                    <input
+                      type="text"
+                      class="chat-mod-input"
+                      placeholder="Filter clans..."
+                      value={searchQuery}
+                      onInput={(e) => setSearchQuery((e.target as HTMLInputElement).value)}
+                      style={{ width: "140px", padding: "5px 9px", fontSize: "11.5px" }}
+                    />
+                  )}
+                  {!myClan && (
+                    <button
+                      type="button"
+                      class="chat-auth-login-btn"
+                      style={{ padding: "6px 12px", fontSize: "11.5px", whiteSpace: "nowrap" }}
+                      onClick={() => setTab("create")}
+                    >
+                      + Create Clan (100 coins)
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {loading ? (
+              {loading && clans.length === 0 ? (
                 <div class="chat-empty-state">
-                  <p>loading clans...</p>
+                  <p>Loading clans...</p>
                 </div>
-              ) : clans.length === 0 ? (
+              ) : filteredClans.length === 0 ? (
                 <div class="chat-empty-state">
                   <i class="fa-solid fa-shield-halved"></i>
-                  <p>no cookie clans founded yet — create the #1 clan!</p>
+                  <p>
+                    {clans.length === 0
+                      ? "No Cookie Clans founded yet — start the #1 clan!"
+                      : "No clans match your search."}
+                  </p>
                 </div>
               ) : (
-                clans.map((c) => {
+                filteredClans.map((c) => {
                   const isMine = myClan?.id === c.id;
+                  const isExpanded = expandedClanId === c.id;
                   return (
                     <div
                       key={c.id}
                       style={{
-                        padding: "12px 15px",
-                        borderRadius: "13px",
+                        padding: "11px 14px",
+                        borderRadius: "12px",
                         backgroundColor: isMine ? "var(--bg-surface-5)" : "var(--bg-surface-3)",
                         border: `1px solid ${isMine ? c.color : "var(--bg-surface-10)"}`,
                         display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: "12px",
-                        flexWrap: "wrap",
+                        flexDirection: "column",
+                        gap: "8px",
                       }}
                     >
-                      <div style={{ display: "flex", alignItems: "center", gap: "12px", minWidth: 0 }}>
-                        <span
-                          style={{
-                            fontWeight: 800,
-                            fontSize: "15px",
-                            width: "28px",
-                            color:
-                              c.rank === 1
-                                ? "#facc15"
-                                : c.rank === 2
-                                ? "#cbd5e1"
-                                : c.rank === 3
-                                ? "#fb923c"
-                                : "var(--color-sublabel)",
-                          }}
-                        >
-                          #{c.rank}
-                        </span>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: "12px",
+                          flexWrap: "wrap",
+                        }}
+                      >
                         <div
                           style={{
-                            width: "36px",
-                            height: "36px",
-                            borderRadius: "10px",
-                            backgroundColor: `${c.color}26`,
-                            border: `1px solid ${c.color}66`,
-                            color: c.color,
                             display: "flex",
                             alignItems: "center",
-                            justifyContent: "center",
-                            fontSize: "15px",
-                            flexShrink: 0,
+                            gap: "11px",
+                            minWidth: 0,
+                            flex: 1,
+                            cursor: "pointer",
                           }}
+                          onClick={() => setExpandedClanId(isExpanded ? null : c.id)}
                         >
-                          <i class={`fa-solid ${c.icon || "fa-shield-halved"}`}></i>
+                          <span
+                            style={{
+                              fontWeight: 800,
+                              fontSize: "14px",
+                              width: "26px",
+                              color:
+                                c.rank === 1
+                                  ? "#facc15"
+                                  : c.rank === 2
+                                    ? "#cbd5e1"
+                                    : c.rank === 3
+                                      ? "#fb923c"
+                                      : "var(--color-sublabel)",
+                            }}
+                          >
+                            #{c.rank}
+                          </span>
+                          <div
+                            style={{
+                              width: "36px",
+                              height: "36px",
+                              borderRadius: "10px",
+                              backgroundColor: `${c.color}22`,
+                              border: `1px solid ${c.color}66`,
+                              color: c.color,
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              fontSize: "15px",
+                              flexShrink: 0,
+                            }}
+                          >
+                            <i class={`fa-solid ${c.icon || "fa-shield-halved"}`}></i>
+                          </div>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
+                              <ClanTagPill clan={c} />
+                              <strong style={{ fontSize: "13.5px", color: "var(--text-primary)" }}>
+                                {c.name}
+                              </strong>
+                              <span style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
+                                Lv {c.level} · {c.members.length}/15
+                              </span>
+                            </div>
+                            <div
+                              style={{
+                                fontSize: "11.5px",
+                                color: "var(--color-sublabel)",
+                                marginTop: "2px",
+                                whiteSpace: "nowrap",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                              }}
+                            >
+                              {c.description}
+                            </div>
+                          </div>
                         </div>
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
-                            <ClanTagPill clan={c} />
-                            <strong style={{ fontSize: "13.5px", color: "var(--text-primary)" }}>
-                              {c.name}
-                            </strong>
-                            <span style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
-                              lv {c.level} · {c.members.length}/15 members
+
+                        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexShrink: 0 }}>
+                          <div style={{ textAlign: "right", fontSize: "11.5px" }}>
+                            <div style={{ fontWeight: 700, color: "#fde047" }}>{c.xp.toLocaleString()} XP</div>
+                            <div style={{ color: "var(--color-sublabel)", fontSize: "10.5px" }}>
+                              Bank: {c.bankCoins.toLocaleString()} coins
+                            </div>
+                          </div>
+                          {isMine ? (
+                            <button
+                              type="button"
+                              class="chat-header-btn voice-active"
+                              onClick={() => setTab("myclan")}
+                            >
+                              Manage
+                            </button>
+                          ) : !myClan && c.isOpen && c.members.length < 15 ? (
+                            <button
+                              type="button"
+                              class="chat-auth-login-btn"
+                              disabled={busy}
+                              style={{ padding: "6px 12px", fontSize: "11.5px" }}
+                              onClick={() => void handleJoinClan(c.id)}
+                            >
+                              Join
+                            </button>
+                          ) : (
+                            <span
+                              style={{
+                                fontSize: "10.5px",
+                                color: "var(--color-sublabel)",
+                                padding: "3px 7px",
+                                borderRadius: "6px",
+                                backgroundColor: "var(--bg-surface-4)",
+                              }}
+                            >
+                              {c.members.length >= 15 ? "Full" : !c.isOpen ? "Closed" : "Member"}
                             </span>
-                          </div>
-                          <div style={{ fontSize: "11.5px", color: "var(--color-sublabel)", marginTop: "2px" }}>
-                            {c.description}
-                          </div>
+                          )}
                         </div>
                       </div>
 
-                      <div style={{ display: "flex", alignItems: "center", gap: "10px", flexShrink: 0 }}>
-                        <div style={{ textAlign: "right", fontSize: "11.5px" }}>
-                          <div style={{ fontWeight: 700, color: "#fde047" }}>{c.xp.toLocaleString()} xp</div>
-                          <div style={{ color: "var(--color-sublabel)" }}>
-                            bank: {c.bankCoins.toLocaleString()} 🍪
-                          </div>
+                      {isExpanded && (
+                        <div
+                          style={{
+                            paddingTop: "8px",
+                            borderTop: "1px solid var(--bg-surface-10)",
+                            display: "flex",
+                            flexWrap: "wrap",
+                            gap: "6px",
+                            alignItems: "center",
+                            fontSize: "11px",
+                            color: "var(--color-sublabel)",
+                          }}
+                        >
+                          <span style={{ fontWeight: 600 }}>Members ({c.members.length}/15):</span>
+                          {c.members.map((m) => (
+                            <span
+                              key={m}
+                              onClick={() => {
+                                onOpenUserProfile(m);
+                                onClose();
+                              }}
+                              style={{
+                                padding: "2px 8px",
+                                borderRadius: "6px",
+                                backgroundColor: "var(--bg-surface-4)",
+                                color: "var(--text-primary)",
+                                cursor: "pointer",
+                                fontWeight: m.toLowerCase() === c.owner.toLowerCase() ? 700 : 500,
+                              }}
+                            >
+                              @{m}
+                              {m.toLowerCase() === c.owner.toLowerCase() ? " ★" : ""}
+                            </span>
+                          ))}
                         </div>
-                        {isMine ? (
-                          <button
-                            type="button"
-                            class="chat-header-btn voice-active"
-                            onClick={() => setTab("myclan")}
-                          >
-                            view
-                          </button>
-                        ) : !myClan && c.isOpen && c.members.length < 15 ? (
-                          <button
-                            type="button"
-                            class="chat-auth-login-btn"
-                            disabled={busy}
-                            style={{ padding: "6px 12px", fontSize: "11.5px" }}
-                            onClick={() => void handleJoinClan(c.id)}
-                          >
-                            join
-                          </button>
-                        ) : (
-                          <span style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
-                            {c.members.length >= 15 ? "full" : !c.isOpen ? "closed" : ""}
-                          </span>
-                        )}
-                      </div>
+                      )}
                     </div>
                   );
                 })
@@ -554,88 +814,219 @@ export function CookieClansModal({
             <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
               <div
                 style={{
-                  padding: "16px",
+                  padding: "15px 16px",
                   borderRadius: "14px",
                   backgroundColor: "var(--bg-surface-4)",
                   border: `1px solid ${myClan.color}66`,
                   display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  flexWrap: "wrap",
+                  flexDirection: "column",
                   gap: "12px",
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-                  <div
-                    style={{
-                      width: "44px",
-                      height: "44px",
-                      borderRadius: "12px",
-                      backgroundColor: `${myClan.color}28`,
-                      border: `1px solid ${myClan.color}`,
-                      color: myClan.color,
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      fontSize: "20px",
-                    }}
-                  >
-                    <i class={`fa-solid ${myClan.icon || "fa-shield-halved"}`}></i>
-                  </div>
-                  <div>
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                      <ClanTagPill clan={myClan} />
-                      <span style={{ fontSize: "16px", fontWeight: 700, color: "var(--text-primary)" }}>
-                        {myClan.name}
-                      </span>
-                      <span style={{ fontSize: "11.5px", color: "#fde047", fontWeight: 700 }}>
-                        rank #{myClan.rank} · lv {myClan.level}
-                      </span>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "12px",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "12px", minWidth: 0 }}>
+                    <div
+                      style={{
+                        width: "44px",
+                        height: "44px",
+                        borderRadius: "12px",
+                        backgroundColor: `${myClan.color}24`,
+                        border: `1px solid ${myClan.color}`,
+                        color: myClan.color,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: "19px",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <i class={`fa-solid ${myClan.icon || "fa-shield-halved"}`}></i>
                     </div>
-                    <div style={{ fontSize: "12px", color: "var(--color-sublabel)", marginTop: "3px" }}>
-                      {myClan.description}
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        <ClanTagPill clan={myClan} />
+                        <span style={{ fontSize: "15.5px", fontWeight: 700, color: "var(--text-primary)" }}>
+                          {myClan.name}
+                        </span>
+                        <span style={{ fontSize: "11.5px", color: "#fde047", fontWeight: 700 }}>
+                          Rank #{myClan.rank} · Lv {myClan.level}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: "12px", color: "var(--color-sublabel)", marginTop: "3px" }}>
+                        {myClan.description}
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    class="chat-auth-login-btn"
-                    style={{ padding: "7px 14px", fontSize: "12px" }}
-                    onClick={() => {
-                      onOpenClanChat(myClan);
-                      onClose();
-                    }}
-                  >
-                    <i class="fa-solid fa-comments" style={{ marginRight: "6px" }}></i>
-                    open clan chat
-                  </button>
-                  {isMyClanOwner && (
+                  <div style={{ display: "flex", gap: "7px", flexWrap: "wrap" }}>
                     <button
                       type="button"
-                      class="chat-header-btn"
-                      disabled={busy}
-                      onClick={() => void handleToggleOpenClan(!myClan.isOpen)}
+                      class="chat-auth-login-btn"
+                      style={{ padding: "7px 13px", fontSize: "12px" }}
+                      onClick={() => {
+                        onOpenClanChat(myClan);
+                        onClose();
+                      }}
                     >
-                      <i class={`fa-solid ${myClan.isOpen ? "fa-lock-open" : "fa-lock"}`}></i>
-                      <span>{myClan.isOpen ? "open to join" : "closed"}</span>
+                      <i class="fa-solid fa-comments" style={{ marginRight: "6px" }}></i>
+                      Clan Chat
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    class="chat-header-btn danger"
-                    disabled={busy}
-                    onClick={() => void handleLeaveClan()}
-                  >
-                    leave clan
-                  </button>
+                    {isMyClanOwner && (
+                      <>
+                        <button
+                          type="button"
+                          class="chat-header-btn"
+                          disabled={busy}
+                          onClick={() => {
+                            if (!editingInfo) {
+                              setEditDesc(myClan.description || "");
+                              setEditColor(myClan.color || "#f59e0b");
+                              setEditIcon(myClan.icon || "fa-shield-halved");
+                            }
+                            setEditingInfo((v) => !v);
+                          }}
+                        >
+                          <i class="fa-solid fa-pen"></i>
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="chat-header-btn"
+                          disabled={busy}
+                          onClick={() => void handleToggleOpenClan(!myClan.isOpen)}
+                        >
+                          <i class={`fa-solid ${myClan.isOpen ? "fa-lock-open" : "fa-lock"}`}></i>
+                          <span>{myClan.isOpen ? "Open" : "Closed"}</span>
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      class="chat-header-btn danger"
+                      disabled={busy}
+                      onClick={() => void handleLeaveClan()}
+                    >
+                      Leave
+                    </button>
+                  </div>
                 </div>
+
+                {/* Level XP Progress Bar */}
+                <div>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      fontSize: "10.5px",
+                      color: "var(--color-sublabel)",
+                      marginBottom: "4px",
+                    }}
+                  >
+                    <span>Level {myClan.level} Progress</span>
+                    <span>
+                      {myClan.xp.toLocaleString()} / {nextLevelXp.toLocaleString()} XP
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      height: "6px",
+                      borderRadius: "999px",
+                      backgroundColor: "var(--bg-surface-10)",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <div
+                      style={{
+                        height: "100%",
+                        width: `${levelProgressPct}%`,
+                        backgroundColor: myClan.color || "#f59e0b",
+                        borderRadius: "999px",
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {isMyClanOwner && editingInfo && (
+                  <form
+                    onSubmit={handleSaveClanInfo}
+                    style={{
+                      paddingTop: "10px",
+                      borderTop: "1px solid var(--bg-surface-10)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "10px",
+                    }}
+                  >
+                    <input
+                      type="text"
+                      class="chat-mod-input"
+                      placeholder="Clan motto / description"
+                      maxLength={140}
+                      value={editDesc}
+                      onInput={(e) => setEditDesc((e.target as HTMLInputElement).value)}
+                    />
+                    <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+                      <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                        {CLAN_COLORS.map((col) => (
+                          <button
+                            key={col}
+                            type="button"
+                            onClick={() => setEditColor(col)}
+                            style={{
+                              width: "20px",
+                              height: "20px",
+                              borderRadius: "50%",
+                              backgroundColor: col,
+                              border: editColor === col ? "2px solid #fff" : "1px solid rgba(255,255,255,0.2)",
+                              cursor: "pointer",
+                            }}
+                          />
+                        ))}
+                      </div>
+                      <div style={{ display: "flex", gap: "5px", alignItems: "center" }}>
+                        {CLAN_ICONS.map((ic) => (
+                          <button
+                            key={ic}
+                            type="button"
+                            onClick={() => setEditIcon(ic)}
+                            style={{
+                              width: "26px",
+                              height: "26px",
+                              borderRadius: "7px",
+                              backgroundColor: editIcon === ic ? `${editColor}33` : "var(--bg-surface-3)",
+                              border: `1px solid ${editIcon === ic ? editColor : "var(--bg-surface-10)"}`,
+                              color: editIcon === ic ? editColor : "var(--text-primary)",
+                              cursor: "pointer",
+                            }}
+                          >
+                            <i class={`fa-solid ${ic}`}></i>
+                          </button>
+                        ))}
+                      </div>
+                      <div style={{ display: "flex", gap: "6px" }}>
+                        <button type="button" class="chat-header-btn" onClick={() => setEditingInfo(false)}>
+                          Cancel
+                        </button>
+                        <button type="submit" class="chat-auth-login-btn" disabled={busy} style={{ padding: "5px 12px", fontSize: "11.5px" }}>
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
               </div>
 
               {/* Clan Bank Donation Box */}
               <div
                 style={{
-                  padding: "14px 16px",
+                  padding: "13px 16px",
                   borderRadius: "14px",
                   backgroundColor: "var(--bg-surface-3)",
                   border: "1px solid var(--bg-surface-10)",
@@ -649,13 +1040,13 @@ export function CookieClansModal({
                 <div>
                   <div style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-primary)" }}>
                     <i class="fa-solid fa-vault" style={{ color: "#facc15", marginRight: "6px" }}></i>
-                    clan bank: {myClan.bankCoins.toLocaleString()} coins · {myClan.xp.toLocaleString()} total xp
+                    Clan Bank: {myClan.bankCoins.toLocaleString()} coins
                   </div>
                   <div style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
-                    donate cookie coins (balance: {myCoins}) to boost your clan's rank &amp; level!
+                    Donate Cookie Coins (your balance: {myCoins.toLocaleString()}) — every 2 coins adds +1 Clan XP.
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
                   {[25, 100, 250].map((preset) => (
                     <button
                       key={preset}
@@ -669,11 +1060,11 @@ export function CookieClansModal({
                   <button
                     type="button"
                     class="chat-auth-login-btn"
-                    disabled={busy}
+                    disabled={busy || myCoins < donateAmount}
                     style={{ padding: "6px 12px", fontSize: "12px" }}
                     onClick={() => void handleDonate()}
                   >
-                    donate {donateAmount} 🍪
+                    Donate {donateAmount} coins
                   </button>
                 </div>
               </div>
@@ -681,7 +1072,7 @@ export function CookieClansModal({
               {/* Members Roster */}
               <div
                 style={{
-                  padding: "14px 16px",
+                  padding: "13px 16px",
                   borderRadius: "14px",
                   backgroundColor: "var(--bg-surface-3)",
                   border: "1px solid var(--bg-surface-10)",
@@ -691,11 +1082,12 @@ export function CookieClansModal({
                 }}
               >
                 <div style={{ fontSize: "12.5px", fontWeight: 700, color: "var(--text-primary)" }}>
-                  roster ({myClan.members.length}/15)
+                  Squad Roster ({myClan.members.length}/15)
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: "8px" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(185px, 1fr))", gap: "8px" }}>
                   {myClan.members.map((m) => {
                     const isLeader = m.toLowerCase() === myClan.owner.toLowerCase();
+                    const contributedXp = Number(myClan.memberXp?.[m.toLowerCase()] || 0);
                     return (
                       <div
                         key={m}
@@ -710,19 +1102,38 @@ export function CookieClansModal({
                           gap: "6px",
                         }}
                       >
-                        <span
-                          style={{ fontSize: "12.5px", fontWeight: 600, cursor: "pointer", color: "var(--text-primary)" }}
-                          onClick={() => {
-                            onOpenUserProfile(m);
-                            onClose();
-                          }}
-                        >
-                          @{m} {isLeader && <i class="fa-solid fa-crown" style={{ color: "#facc15", fontSize: "10px" }}></i>}
-                        </span>
+                        <div style={{ minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontSize: "12.5px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                              color: "var(--text-primary)",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                            onClick={() => {
+                              onOpenUserProfile(m);
+                              onClose();
+                            }}
+                          >
+                            @{m}{" "}
+                            {isLeader && (
+                              <i class="fa-solid fa-crown" style={{ color: "#facc15", fontSize: "10px" }}></i>
+                            )}
+                          </div>
+                          {contributedXp > 0 && (
+                            <div style={{ fontSize: "10.5px", color: "var(--color-sublabel)" }}>
+                              {contributedXp.toLocaleString()} XP contributed
+                            </div>
+                          )}
+                        </div>
                         {isMyClanOwner && !isLeader && (
                           <button
                             type="button"
                             title={`Kick @${m}`}
+                            disabled={busy}
                             onClick={() => void handleKickMember(m)}
                             style={{
                               background: "none",
@@ -730,9 +1141,10 @@ export function CookieClansModal({
                               color: "#f87171",
                               cursor: "pointer",
                               fontSize: "11px",
+                              flexShrink: 0,
                             }}
                           >
-                            kick
+                            Kick
                           </button>
                         )}
                       </div>
@@ -745,18 +1157,19 @@ export function CookieClansModal({
 
           {tab === "create" && !myClan && (
             <form onSubmit={handleCreateClan} style={{ display: "flex", flexDirection: "column", gap: "11px" }}>
-              <div style={{ fontSize: "12px", color: "var(--color-sublabel)" }}>
-                founding a cookie clan costs <strong>100 cookie coins</strong> (your balance: <strong>{myCoins}</strong>). your `[TAG]` appears next to every member's name in chat!
+              <div style={{ fontSize: "12px", color: "var(--color-sublabel)", lineHeight: 1.4 }}>
+                Founding a Cookie Clan costs <strong>100 Cookie Coins</strong> (your balance:{" "}
+                <strong>{myCoins.toLocaleString()}</strong>). Your <code>[TAG]</code> appears next to every member's name in chat and leaderboards.
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: "10px" }}>
                 <div>
                   <label style={{ fontSize: "11.5px", color: "var(--color-sublabel)", display: "block", marginBottom: "4px" }}>
-                    clan name (3-28 chars)
+                    Clan Name (3–28 chars)
                   </label>
                   <input
                     type="text"
                     class="chat-mod-input"
-                    placeholder="e.g. Cookie Crusaders"
+                    placeholder="Cookie Crusaders"
                     maxLength={28}
                     value={newName}
                     onInput={(e) => setNewName((e.target as HTMLInputElement).value)}
@@ -765,7 +1178,7 @@ export function CookieClansModal({
                 </div>
                 <div>
                   <label style={{ fontSize: "11.5px", color: "var(--color-sublabel)", display: "block", marginBottom: "4px" }}>
-                    clan [TAG] (2-5 chars)
+                    Clan [TAG] (2–5 chars)
                   </label>
                   <input
                     type="text"
@@ -784,12 +1197,12 @@ export function CookieClansModal({
               </div>
               <div>
                 <label style={{ fontSize: "11.5px", color: "var(--color-sublabel)", display: "block", marginBottom: "4px" }}>
-                  clan motto / description
+                  Clan Motto / Description
                 </label>
                 <input
                   type="text"
                   class="chat-mod-input"
-                  placeholder="grinding top scores & dominating leaderboards..."
+                  placeholder="Grinding top scores & climbing leaderboards"
                   maxLength={140}
                   value={newDesc}
                   onInput={(e) => setNewDesc((e.target as HTMLInputElement).value)}
@@ -798,7 +1211,7 @@ export function CookieClansModal({
               <div style={{ display: "flex", gap: "16px", flexWrap: "wrap", alignItems: "center" }}>
                 <div>
                   <div style={{ fontSize: "11.5px", color: "var(--color-sublabel)", marginBottom: "5px" }}>
-                    tag color
+                    Tag Color
                   </div>
                   <div style={{ display: "flex", gap: "6px" }}>
                     {CLAN_COLORS.map((col) => (
@@ -820,7 +1233,7 @@ export function CookieClansModal({
                 </div>
                 <div>
                   <div style={{ fontSize: "11.5px", color: "var(--color-sublabel)", marginBottom: "5px" }}>
-                    crest icon
+                    Crest Icon
                   </div>
                   <div style={{ display: "flex", gap: "6px" }}>
                     {CLAN_ICONS.map((ic) => (
@@ -850,14 +1263,14 @@ export function CookieClansModal({
                   checked={newIsOpen}
                   onChange={(e) => setNewIsOpen(e.currentTarget.checked)}
                 />
-                <span>open clan (anyone can join up to 15 members)</span>
+                <span>Open clan (anyone can join up to 15 members)</span>
               </label>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "4px" }}>
                 <button type="button" class="chat-header-btn" onClick={() => setTab("leaderboard")}>
-                  cancel
+                  Cancel
                 </button>
                 <button type="submit" class="chat-auth-login-btn" disabled={busy}>
-                  {busy ? "creating..." : "create clan (100 🍪)"}
+                  {busy ? "Creating..." : "Create Clan (100 coins)"}
                 </button>
               </div>
             </form>
