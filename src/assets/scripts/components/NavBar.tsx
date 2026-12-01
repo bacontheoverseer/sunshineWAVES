@@ -1,7 +1,13 @@
-import { useCallback } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { store, useStore } from "../state/store.ts";
 import { navigateIframeTo, stopIframeLoading } from "../core/iframe.ts";
 import { useSearchInputBindings } from "../search/search.ts";
+import {
+  isGameFavorited,
+  restoreActiveGameProgressFromCloud,
+  saveActiveGameProgressToCloud,
+  toggleFavoriteGame,
+} from "../core/gameFavoritesAndCloudSave.ts";
 
 declare global {
   interface Window {
@@ -221,6 +227,92 @@ export default function NavBar() {
   }, []);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || null;
+  const activeGameTitle = activeTab?.isGame ? activeTab.title || "" : "";
+  const [favorited, setFavorited] = useState<boolean>(() => isGameFavorited(activeGameTitle));
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const [vaultBusy, setVaultBusy] = useState<"save" | "restore" | null>(null);
+  const vaultMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setFavorited(isGameFavorited(activeGameTitle));
+    setVaultOpen(false);
+  }, [activeGameTitle, activeTabId]);
+
+  useEffect(() => {
+    const syncFav = () => setFavorited(isGameFavorited(activeGameTitle));
+    window.addEventListener("cookie-favorites-updated", syncFav);
+    document.addEventListener("cloudsync-restored", syncFav);
+    return () => {
+      window.removeEventListener("cookie-favorites-updated", syncFav);
+      document.removeEventListener("cloudsync-restored", syncFav);
+    };
+  }, [activeGameTitle]);
+
+  useEffect(() => {
+    if (!vaultOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (vaultMenuRef.current && !vaultMenuRef.current.contains(e.target as Node)) {
+        setVaultOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [vaultOpen]);
+
+  const notifyBarToast = (msg: string, type: "success" | "error" | "info" = "info") => {
+    const w = window as unknown as { showToast?: (a: string, b?: string) => void };
+    if (typeof w.showToast === "function") {
+      w.showToast(msg, type);
+    }
+  };
+
+  const handleToggleFavorite = useCallback(
+    (e: MouseEvent) => {
+      e.preventDefault();
+      if (!activeGameTitle) return;
+      const res = toggleFavoriteGame(activeGameTitle);
+      setFavorited(res.favorited);
+      notifyBarToast(
+        res.favorited
+          ? `pinned "${activeGameTitle}" to favorites at the top of games!`
+          : `removed "${activeGameTitle}" from favorites`,
+        res.favorited ? "success" : "info",
+      );
+    },
+    [activeGameTitle],
+  );
+
+  const handleSaveGameVault = useCallback(async () => {
+    const cur = store.getActiveTab();
+    if (!cur?.isGame || !cur.title) return;
+    setVaultBusy("save");
+    const res = await saveActiveGameProgressToCloud(cur.title, cur.iframe);
+    setVaultBusy(null);
+    if (res.success) {
+      setVaultOpen(false);
+      notifyBarToast(
+        `saved "${cur.title}" progress to cloudsync (${res.keyCount} keys, ${res.dbCount} dbs)!`,
+        "success",
+      );
+    } else {
+      notifyBarToast(res.error || "failed to save progress", "error");
+    }
+  }, []);
+
+  const handleRestoreGameVault = useCallback(async () => {
+    const cur = store.getActiveTab();
+    if (!cur?.isGame || !cur.title) return;
+    setVaultBusy("restore");
+    const res = await restoreActiveGameProgressFromCloud(cur.title, cur.iframe);
+    setVaultBusy(null);
+    if (res.success) {
+      setVaultOpen(false);
+      notifyBarToast(`restored "${cur.title}" cloud save — reloading game!`, "success");
+    } else {
+      notifyBarToast(res.error || "no cloud save found", "error");
+    }
+  }, []);
+
   useSearchInputBindings({
     inputId: "searchInputt",
     suggestionsId: "suggestions-container-nav",
@@ -285,6 +377,120 @@ export default function NavBar() {
       <div class="window-controls">
         {Boolean(activeTab?.isGame) && (
           <>
+            <a
+              id="gameFavoriteBtn"
+              href="#"
+              title={
+                favorited
+                  ? "Favorited! Pinned to top of Games (click to unfavorite)"
+                  : "Favorite this game (pins to the top of Games)"
+              }
+              onClick={handleToggleFavorite}
+              style={{ color: favorited ? "#facc15" : undefined }}
+            >
+              <i class={favorited ? "fa-solid fa-star" : "fa-regular fa-star"}></i>
+            </a>
+            <div ref={vaultMenuRef} style={{ position: "relative", display: "inline-flex" }}>
+              <a
+                id="gameCloudVaultBtn"
+                href="#"
+                title="CloudSync Game Save Vault — Save or Restore Progress Across Chromebooks"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setVaultOpen((v) => !v);
+                }}
+                style={{ color: vaultOpen ? "#38bdf8" : undefined }}
+              >
+                <i class={`fa-solid ${vaultBusy ? "fa-spinner fa-spin" : "fa-cloud-arrow-up"}`}></i>
+              </a>
+              {vaultOpen && (
+                <div
+                  style={{
+                    position: "absolute",
+                    top: "calc(100% + 8px)",
+                    right: 0,
+                    width: "245px",
+                    padding: "12px",
+                    borderRadius: "14px",
+                    backgroundColor: "rgba(12, 15, 24, 0.98)",
+                    border: "1px solid rgba(255,255,255,0.14)",
+                    boxShadow: "0 14px 36px rgba(0,0,0,0.65)",
+                    zIndex: 99999,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "8px",
+                    color: "#f8fafc",
+                  }}
+                >
+                  <div style={{ fontSize: "12px", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
+                    <i class="fa-solid fa-cloud-bolt" style={{ color: "#38bdf8" }}></i>
+                    <span>cloud save vault</span>
+                  </div>
+                  <div style={{ fontSize: "11px", color: "#94a3b8", lineHeight: 1.35 }}>
+                    sync <strong style={{ color: "#e2e8f0" }}>{activeGameTitle}</strong> saves (localStorage + IndexedDB) across school chromebooks.
+                  </div>
+                  <button
+                    type="button"
+                    disabled={vaultBusy !== null}
+                    onClick={() => void handleSaveGameVault()}
+                    style={{
+                      padding: "7px 10px",
+                      borderRadius: "9px",
+                      border: "1px solid rgba(56,189,248,0.4)",
+                      background: "rgba(56,189,248,0.16)",
+                      color: "#e0f2fe",
+                      fontSize: "11.5px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    <i class="fa-solid fa-cloud-arrow-up"></i>
+                    <span>{vaultBusy === "save" ? "saving to cloud..." : "backup save to cloud"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={vaultBusy !== null}
+                    onClick={() => void handleRestoreGameVault()}
+                    style={{
+                      padding: "7px 10px",
+                      borderRadius: "9px",
+                      border: "1px solid rgba(74,222,128,0.35)",
+                      background: "rgba(74,222,128,0.13)",
+                      color: "#dcfce7",
+                      fontSize: "11.5px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    <i class="fa-solid fa-cloud-arrow-down"></i>
+                    <span>{vaultBusy === "restore" ? "restoring save..." : "restore cloud save"}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+            <a
+              id="gameReviewsBtn"
+              href="#"
+              title="Game Reviews & Ratings"
+              onClick={(e) => {
+                e.preventDefault();
+                document.dispatchEvent(
+                  new CustomEvent("toggleGameSpaceModal", {
+                    detail: { tab: "reviews", gameName: activeTab?.title },
+                  }),
+                );
+              }}
+            >
+              <i class="fa-solid fa-thumbs-up"></i>
+            </a>
             <a
               id="gameLeaderboardBtn"
               href="#"

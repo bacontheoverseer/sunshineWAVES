@@ -15,6 +15,9 @@ interface DBExportRecord {
 interface DBExportStore {
   __isExportFormatV2: boolean;
   usesOutOfLineKeys: boolean;
+  keyPath?: string | string[] | null;
+  autoIncrement?: boolean;
+  version?: number;
   data: DBExportRecord[];
 }
 
@@ -91,24 +94,30 @@ function _initSettings(): void {
               keysRequest.onsuccess = (keyEvent: Event) => {
                 const keys = (keyEvent.target as IDBRequest<IDBValidKey[]>)
                   .result;
+                  exportData[storeName] = {
+                    __isExportFormatV2: true,
+                    usesOutOfLineKeys: true,
+                    keyPath: store.keyPath as string | string[] | null,
+                    autoIncrement: store.autoIncrement,
+                    version: db.version,
+                    data: keys.map((key, i) => ({
+                      key: key,
+                      value: values[i],
+                    })),
+                  };
+                  resolve();
+                };
+              } else {
                 exportData[storeName] = {
                   __isExportFormatV2: true,
-                  usesOutOfLineKeys: true,
-                  data: keys.map((key, i) => ({
-                    key: key,
-                    value: values[i],
-                  })),
+                  usesOutOfLineKeys: false,
+                  keyPath: store.keyPath as string | string[] | null,
+                  autoIncrement: store.autoIncrement,
+                  version: db.version,
+                  data: values as DBExportRecord[],
                 };
                 resolve();
-              };
-            } else {
-              exportData[storeName] = {
-                __isExportFormatV2: true,
-                usesOutOfLineKeys: false,
-                data: values as DBExportRecord[],
-              };
-              resolve();
-            }
+              }
           };
         });
       }),
@@ -142,13 +151,18 @@ function _initSettings(): void {
       indexedDB: {},
     };
 
+    const IDB_EXPORT_SKIP = new Set([
+      "workbox-expiration",
+      "sunshine-device-db",
+      "__scramjet",
+    ]);
     if ("indexedDB" in window && typeof indexedDB.databases === "function") {
       const dbs = await indexedDB.databases();
       if (dbs && dbs.length > 0) {
         await Promise.all(
           dbs.map(async (dbInfo: IDBDatabaseInfo) => {
             const dbName = dbInfo.name;
-            if (!dbName) return;
+            if (!dbName || IDB_EXPORT_SKIP.has(dbName)) return;
             try {
               const dbData = await _exportDB(dbName);
               if (dbData) {
@@ -279,14 +293,44 @@ function _initSettings(): void {
             if (storeNames.length === 0) return;
 
             try {
-              const db = await openDB(dbName);
-              const dbStoreNames = Array.from(db.objectStoreNames);
-              const validStoreNames = storeNames.filter((name) => {
-                if (!dbStoreNames.includes(name)) {
-                  return false;
-                }
-                return true;
-              });
+              let db = await openDB(dbName);
+              let dbStoreNames = Array.from(db.objectStoreNames);
+              const missingStores = storeNames.filter((name) => !dbStoreNames.includes(name));
+
+              // Create missing IndexedDB objectStores on fresh Chromebooks before importing game saves!
+              if (missingStores.length > 0) {
+                const nextVersion = Math.max(
+                  (db.version || 1) + 1,
+                  ...storeNames.map((s) => Number(dbData[s]?.version) || 1),
+                );
+                db.close();
+                db = await new Promise<IDBDatabase>((resolve, reject) => {
+                  const upReq = indexedDB.open(dbName, nextVersion);
+                  upReq.onupgradeneeded = () => {
+                    const upgradeDb = upReq.result;
+                    for (const sName of storeNames) {
+                      if (upgradeDb.objectStoreNames.contains(sName)) continue;
+                      const meta = dbData[sName];
+                      const opts: IDBObjectStoreParameters = {};
+                      if (meta?.keyPath) {
+                        opts.keyPath = meta.keyPath;
+                      }
+                      if (meta?.autoIncrement) {
+                        opts.autoIncrement = true;
+                      }
+                      try {
+                        upgradeDb.createObjectStore(sName, opts);
+                      } catch {}
+                    }
+                  };
+                  upReq.onsuccess = () => resolve(upReq.result);
+                  upReq.onerror = () => reject(upReq.error);
+                  upReq.onblocked = () => reject(new Error("blocked"));
+                });
+                dbStoreNames = Array.from(db.objectStoreNames);
+              }
+
+              const validStoreNames = storeNames.filter((name) => dbStoreNames.includes(name));
 
               if (validStoreNames.length === 0) {
                 db.close();

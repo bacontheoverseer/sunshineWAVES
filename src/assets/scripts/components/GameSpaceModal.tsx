@@ -16,6 +16,10 @@ import { awardGamePassXp } from "../core/gamePass.ts";
 import { checkGameplayMilestoneAchievements } from "../core/achievements.ts";
 import { getClientId } from "../core/liveClient.ts";
 import { isChromebookModeEnabled, useChromebookMode } from "../core/chromebookMode.ts";
+import {
+  computePlaytimeMastery,
+  type GameReviewEntry,
+} from "../core/gameFavoritesAndCloudSave.ts";
 
 interface SpaceMessage {
   id: string;
@@ -306,8 +310,15 @@ function notifyToast(message: string, type: "success" | "error" | "info" = "info
 
 export default function GameSpaceModal() {
   const [isOpen, setIsOpen] = useState(false);
-  const [activeTabMode, setActiveTabMode] = useState<"leaderboard" | "space" | "cloudplay">("leaderboard");
+  const [activeTabMode, setActiveTabMode] = useState<
+    "leaderboard" | "reviews" | "space" | "cloudplay"
+  >("leaderboard");
   const [overrideGameName, setOverrideGameName] = useState<string | null>(null);
+  const [reviewsList, setReviewsList] = useState<GameReviewEntry[]>([]);
+  const [reviewStats, setReviewStats] = useState({ up: 0, down: 0, total: 0, pct: 0 });
+  const [myVotePositive, setMyVotePositive] = useState<boolean>(true);
+  const [myReviewComment, setMyReviewComment] = useState<string>("");
+  const [submittingReview, setSubmittingReview] = useState(false);
 
   const tabs = useStore((s) => s.tabs);
   const activeTabId = useStore((s) => s.activeTabId);
@@ -688,6 +699,7 @@ export default function GameSpaceModal() {
       if (
         detail?.tab === "space" ||
         detail?.tab === "leaderboard" ||
+        detail?.tab === "reviews" ||
         detail?.tab === "cloudplay"
       ) {
         setActiveTabMode(detail.tab);
@@ -848,6 +860,81 @@ export default function GameSpaceModal() {
     };
   }, [spaceVoiceRoomId, createSpacePeerConnection, sendSpaceVoiceSignal]);
 
+  const fetchReviewsForGame = useCallback(async (gameTitle: string) => {
+    if (!gameTitle || isWebsiteNotGame(gameTitle)) return;
+    try {
+      const token = localStorage.getItem("auth_token") || "";
+      const res = await fetch(`/api/games/reviews?game=${encodeURIComponent(gameTitle)}`, {
+        cache: "no-store",
+        headers: token ? { Authorization: `Bearer ${token}`, "x-cloudsync-token": token } : {},
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.success) {
+        setReviewsList(Array.isArray(data.reviews) ? data.reviews : []);
+        setReviewStats({
+          up: Number(data.up) || 0,
+          down: Number(data.down) || 0,
+          total: Number(data.total) || 0,
+          pct: Number(data.pct) || 0,
+        });
+        if (data.myReview) {
+          setMyVotePositive(Boolean(data.myReview.positive));
+          setMyReviewComment(String(data.myReview.comment || ""));
+        }
+      }
+    } catch {}
+  }, []);
+
+  const handleSubmitGameReview = async (e: Event) => {
+    e.preventDefault();
+    if (submittingReview || !hasActiveGameContext) return;
+    setSubmittingReview(true);
+    try {
+      const token = localStorage.getItem("auth_token") || "";
+      const res = await fetch("/api/games/reviews", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}`, "x-cloudsync-token": token } : {}),
+        },
+        body: JSON.stringify({
+          game: activeGameTitle,
+          positive: myVotePositive,
+          comment: myReviewComment.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        notifyToast(data?.error || "sign in to cloudsync to rate & review games", "error");
+        return;
+      }
+      setReviewsList(Array.isArray(data.reviews) ? data.reviews : []);
+      setReviewStats({
+        up: Number(data.up) || 0,
+        down: Number(data.down) || 0,
+        total: Number(data.total) || 0,
+        pct: Number(data.pct) || 0,
+      });
+      window.dispatchEvent(
+        new CustomEvent("cookie-game-reviews-updated", {
+          detail: {
+            game: activeGameTitle,
+            summary: {
+              up: Number(data.up) || 0,
+              down: Number(data.down) || 0,
+              total: Number(data.total) || 0,
+              pct: Number(data.pct) || 0,
+            },
+          },
+        }),
+      );
+      notifyToast("review saved!", "success");
+    } finally {
+      setSubmittingReview(false);
+    }
+  };
+
   useEffect(() => {
     if (isOpen) {
       if (pendingSyncSecondsRef.current > 0) {
@@ -856,11 +943,12 @@ export default function GameSpaceModal() {
         syncGameActivityToServer(activeGameTitle, delta, 0).then((list) => setEntries(list));
       }
       refreshLeaderboard();
+      void fetchReviewsForGame(activeGameTitle);
       setTimeout(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
       }, 40);
     }
-  }, [isOpen, activeGameTitle, refreshLeaderboard]);
+  }, [isOpen, activeGameTitle, refreshLeaderboard, fetchReviewsForGame]);
 
   const handleSendSpaceMessage = async (e: Event) => {
     e.preventDefault();
@@ -2054,6 +2142,16 @@ export default function GameSpaceModal() {
                   </button>
                   <button
                     type="button"
+                    class={`chat-header-btn ${activeTabMode === "reviews" ? "voice-active" : ""}`}
+                    onClick={() => setActiveTabMode("reviews")}
+                  >
+                    <i class="fa-solid fa-thumbs-up"></i>
+                    <span>
+                      reviews {reviewStats.total > 0 ? `(${reviewStats.pct}%)` : ""}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
                     class={`chat-header-btn ${activeTabMode === "space" ? "voice-active" : ""}`}
                     onClick={() => setActiveTabMode("space")}
                   >
@@ -2774,6 +2872,29 @@ export default function GameSpaceModal() {
                         >
                           <span>@{entry.username}</span>
                           {isMe && <span class="chat-you-pill">you</span>}
+                          {(() => {
+                            const mBadge = computePlaytimeMastery(entry.seconds);
+                            if (mBadge.tier === "none") return null;
+                            return (
+                              <span
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "4px",
+                                  fontSize: "10px",
+                                  fontWeight: 700,
+                                  padding: "2px 7px",
+                                  borderRadius: "999px",
+                                  backgroundColor: "rgba(255,255,255,0.06)",
+                                  border: `1px solid ${mBadge.color}55`,
+                                  color: mBadge.color,
+                                }}
+                              >
+                                <i class={`fa-solid ${mBadge.icon}`}></i>
+                                <span>{mBadge.label}</span>
+                              </span>
+                            );
+                          })()}
                         </div>
                         <div style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
                           {entry.plays} sessions played
@@ -2798,6 +2919,195 @@ export default function GameSpaceModal() {
                       ></i>
                       <span>{formatPlayTime(entry.seconds)}</span>
                     </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        ) : activeTabMode === "reviews" ? (
+          /* GAME REVIEWS & RATINGS VIEW */
+          <div class="chat-feed" style={{ gap: "12px", padding: "16px" }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: "12px",
+                padding: "14px 16px",
+                borderRadius: "14px",
+                backgroundColor: "var(--bg-surface-3)",
+                border: "1px solid var(--bg-surface-10)",
+              }}
+            >
+              <div>
+                <div style={{ fontSize: "15px", fontWeight: 700, color: "var(--text-primary)" }}>
+                  {reviewStats.total > 0 ? (
+                    <>
+                      <span
+                        style={{
+                          color:
+                            reviewStats.pct >= 75
+                              ? "#4ade80"
+                              : reviewStats.pct >= 50
+                              ? "#facc15"
+                              : "#f87171",
+                        }}
+                      >
+                        {reviewStats.pct}% positive
+                      </span>{" "}
+                      <span style={{ fontSize: "12px", fontWeight: 500, color: "var(--color-sublabel)" }}>
+                        ({reviewStats.up} 👍 · {reviewStats.down} 👎 · {reviewStats.total} total)
+                      </span>
+                    </>
+                  ) : (
+                    <span>no ratings yet — be the first to review {activeGameTitle}!</span>
+                  )}
+                </div>
+                <div style={{ fontSize: "11.5px", color: "var(--color-sublabel)", marginTop: "2px" }}>
+                  verified cloudsync players earn +15 clan xp for their first review on each game
+                </div>
+              </div>
+            </div>
+
+            <form
+              onSubmit={handleSubmitGameReview}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "10px",
+                padding: "14px 16px",
+                borderRadius: "14px",
+                backgroundColor: "var(--bg-surface-4)",
+                border: "1px solid var(--bg-surface-10)",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                <span style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-primary)" }}>
+                  do you recommend {activeGameTitle}?
+                </span>
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <button
+                    type="button"
+                    class={`chat-header-btn ${myVotePositive ? "voice-active" : ""}`}
+                    onClick={() => setMyVotePositive(true)}
+                  >
+                    <i class="fa-solid fa-thumbs-up" style={{ color: myVotePositive ? "#4ade80" : undefined }}></i>
+                    <span>yes, banger</span>
+                  </button>
+                  <button
+                    type="button"
+                    class={`chat-header-btn ${!myVotePositive ? "danger" : ""}`}
+                    onClick={() => setMyVotePositive(false)}
+                  >
+                    <i class="fa-solid fa-thumbs-down"></i>
+                    <span>mid / skip</span>
+                  </button>
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: "8px" }}>
+                <input
+                  type="text"
+                  class="chat-mod-input"
+                  maxLength={180}
+                  placeholder="write a short review (optional, up to 180 chars)..."
+                  value={myReviewComment}
+                  onInput={(e) => setMyReviewComment((e.target as HTMLInputElement).value)}
+                  style={{ flex: 1 }}
+                />
+                <button
+                  type="submit"
+                  class="chat-auth-login-btn"
+                  disabled={submittingReview}
+                  style={{ padding: "8px 16px", flexShrink: 0 }}
+                >
+                  {submittingReview ? "posting..." : "post review"}
+                </button>
+              </div>
+            </form>
+
+            {reviewsList.length === 0 ? (
+              <div class="chat-empty-state">
+                <i class="fa-solid fa-comments"></i>
+                <p>no player reviews yet for {activeGameTitle}</p>
+              </div>
+            ) : (
+              reviewsList.map((rev) => {
+                const mastery = computePlaytimeMastery(rev.playSeconds || 0);
+                return (
+                  <div
+                    key={rev.username}
+                    style={{
+                      padding: "12px 15px",
+                      borderRadius: "12px",
+                      backgroundColor: "var(--bg-surface-3)",
+                      border: "1px solid var(--bg-surface-10)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "6px",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
+                        <span
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px",
+                            fontSize: "11px",
+                            fontWeight: 700,
+                            padding: "2px 8px",
+                            borderRadius: "8px",
+                            backgroundColor: rev.positive ? "rgba(34,197,94,0.16)" : "rgba(239,68,68,0.16)",
+                            color: rev.positive ? "#4ade80" : "#f87171",
+                          }}
+                        >
+                          <i class={`fa-solid ${rev.positive ? "fa-thumbs-up" : "fa-thumbs-down"}`}></i>
+                          <span>{rev.positive ? "recommended" : "not recommended"}</span>
+                        </span>
+                        <strong style={{ fontSize: "13px", color: "var(--text-primary)" }}>
+                          @{rev.username}
+                        </strong>
+                        {rev.clan?.tag && (
+                          <span
+                            style={{
+                              fontSize: "10px",
+                              fontWeight: 800,
+                              padding: "1.5px 6px",
+                              borderRadius: "6px",
+                              backgroundColor: `${rev.clan.color || "#f59e0b"}22`,
+                              border: `1px solid ${rev.clan.color || "#f59e0b"}66`,
+                              color: rev.clan.color || "#f59e0b",
+                            }}
+                          >
+                            [{rev.clan.tag}]
+                          </span>
+                        )}
+                        {mastery.tier !== "none" && (
+                          <span
+                            style={{
+                              fontSize: "10px",
+                              fontWeight: 600,
+                              color: mastery.color,
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "4px",
+                            }}
+                          >
+                            <i class={`fa-solid ${mastery.icon}`}></i>
+                            {formatPlayTime(rev.playSeconds || 0)} played
+                          </span>
+                        )}
+                      </div>
+                      <span style={{ fontSize: "10.5px", color: "var(--color-sublabel)" }}>
+                        {rev.updatedAt ? new Date(rev.updatedAt).toLocaleDateString() : ""}
+                      </span>
+                    </div>
+                    {rev.comment && (
+                      <div style={{ fontSize: "12.5px", color: "var(--text-primary)", lineHeight: 1.45 }}>
+                        {rev.comment}
+                      </div>
+                    )}
                   </div>
                 );
               })

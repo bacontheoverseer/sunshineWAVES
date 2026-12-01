@@ -334,6 +334,14 @@ export const store = {
     if (tabIndex === -1) return;
 
     const closedTab = this.tabs.splice(tabIndex, 1)[0]!;
+    const wasGameTab = Boolean(closedTab.isGame && closedTab.title && closedTab.title !== "new tab");
+    if (wasGameTab) {
+      try {
+        window.dispatchEvent(
+          new CustomEvent("cloudsync-force-sync", { detail: { game: closedTab.title } }),
+        );
+      } catch {}
+    }
 
     if (closedTab.iframe) {
       closedTab.iframe.removeEventListener(

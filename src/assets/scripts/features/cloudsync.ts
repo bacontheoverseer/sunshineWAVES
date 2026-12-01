@@ -163,6 +163,7 @@ export class CloudSync {
   _loginTurnstileWidgetId: string | null;
   _turnstileSiteKey: string;
   _turnstileEnabled: boolean;
+  _idbDirty: boolean;
 
   constructor() {
     this.user = JSON.parse(localStorage.getItem("auth_user") || "{}");
@@ -195,6 +196,7 @@ export class CloudSync {
     this._loginTurnstileWidgetId = null;
     this._turnstileSiteKey = "";
     this._turnstileEnabled = false;
+    this._idbDirty = false;
 
     void getDeviceSignature();
     this.init();
@@ -553,6 +555,7 @@ export class CloudSync {
         const original = proto[method] as (...args: unknown[]) => IDBRequest;
         if (!original) return;
         proto[method] = function (this: IDBObjectStore, ...args: unknown[]) {
+          self._idbDirty = true;
           self.markDirty();
           return original.apply(this, args);
         };
@@ -562,6 +565,25 @@ export class CloudSync {
       hookIDB("delete");
       hookIDB("clear");
     }
+
+    // Listen for explicit game save / iframe storage sync triggers (e.g. closing game tab or visibility hide)
+    window.addEventListener("cloudsync-force-sync", () => {
+      if (!self.isAuthenticated || self.isRestoring) return;
+      self._idbDirty = true;
+      self.syncMeta.dirty = true;
+      self.saveMeta();
+      void self.syncData(true);
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && self.isAuthenticated && !self.isRestoring && self.syncMeta.dirty) {
+        if (self.syncTimeout) {
+          clearTimeout(self.syncTimeout);
+          self.syncTimeout = null;
+        }
+        void self.syncData(true);
+      }
+    });
   }
 
   markDirty(): void {
@@ -654,8 +676,14 @@ export class CloudSync {
 
       let body: string;
 
-      if (shouldFullSync || dirtyKeyCount === 0 || dirtyKeyCount > DELTA_MAX_KEYS) {
+      if (
+        shouldFullSync ||
+        this._idbDirty ||
+        dirtyKeyCount === 0 ||
+        dirtyKeyCount > DELTA_MAX_KEYS
+      ) {
         const data = await window.sunshineExportAllData();
+        this._idbDirty = false;
         body = JSON.stringify(data);
       } else {
         const newIdbHashes = await this.computeIDBHashes();
@@ -2004,7 +2032,8 @@ export class CloudSync {
 }
 
 function initCloudSync(): void {
-  void new CloudSync();
+  const instance = new CloudSync();
+  (window as unknown as { __sunshineCloudSync?: CloudSync }).__sunshineCloudSync = instance;
 }
 
 if (document.readyState === "loading") {

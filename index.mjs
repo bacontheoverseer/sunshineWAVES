@@ -1599,6 +1599,11 @@ const CHAT_META_KV_KEYS = [
   "user_recovery_questions_v1",
   "pending_coin_grants_v1",
   "coin_claim_cooldowns_v1",
+  "game_leaderboards_v1",
+  "game_reviews_v1",
+  "cookie_clans_v1",
+  "studio_ghost_runs_v1",
+  "studio_progress_v1",
   ECONOMY_CONFIG_KV_KEY,
   STUDIO_GAMES_KV_KEY,
   STUDIO_PROFILES_KV_KEY,
@@ -2672,6 +2677,9 @@ function applyChatMetaKvMap(kvMap) {
       }
     }
   }
+  if (typeof hydrateCommunityFeaturesFromKvMap === "function") {
+    hydrateCommunityFeaturesFromKvMap(kvMap);
+  }
 }
 
 function ensureChatMetaLoaded() {
@@ -2698,6 +2706,11 @@ function ensureChatMetaLoaded() {
     user_created_at_v1: kvGetJson("user_created_at_v1", {}),
     user_last_active_v1: kvGetJson("user_last_active_v1", {}),
     user_recovery_questions_v1: kvGetJson("user_recovery_questions_v1", {}),
+    game_leaderboards_v1: kvGetJson("game_leaderboards_v1", {}),
+    game_reviews_v1: kvGetJson("game_reviews_v1", {}),
+    cookie_clans_v1: kvGetJson("cookie_clans_v1", {}),
+    studio_ghost_runs_v1: kvGetJson("studio_ghost_runs_v1", {}),
+    studio_progress_v1: kvGetJson("studio_progress_v1", {}),
     [STUDIO_GAMES_KV_KEY]: kvGetJson(STUDIO_GAMES_KV_KEY, []),
     [STUDIO_PROFILES_KV_KEY]: kvGetJson(STUDIO_PROFILES_KV_KEY, []),
   });
@@ -3816,6 +3829,12 @@ function canAccessChatChannel(channel, usernameLower) {
     if (!usernameLower) return false;
     const grp = chatGroups.get(ch);
     return Boolean(grp && Array.isArray(grp.members) && grp.members.includes(usernameLower));
+  }
+  if (ch.startsWith("clan:")) {
+    if (!usernameLower) return false;
+    const clanId = ch.slice(5).trim().toLowerCase();
+    const clan = typeof cookieClans !== "undefined" ? cookieClans.get(clanId) : null;
+    return Boolean(clan && Array.isArray(clan.members) && clan.members.includes(usernameLower));
   }
   const chCfg = getChatChannelConfig(ch);
   if (chCfg && chCfg.visibility === "staff") {
@@ -5533,14 +5552,17 @@ app.post("/api/sync/upload", async (req, res) => {
     const payload = req.body || {};
     const updatedAt = new Date().toISOString();
     let finalPayload = payload;
+    const existingRow = await dbGetSyncPayload(user.id, user.username);
+    let existingParsed = null;
+    if (existingRow?.payload_json) {
+      try {
+        existingParsed = JSON.parse(String(existingRow.payload_json));
+      } catch {}
+    }
     if (payload._delta) {
-      const existingRow = await dbGetSyncPayload(user.id, user.username);
-      let baseObj = { localStorage: {}, indexedDB: {} };
-      if (existingRow?.payload_json) {
-        try {
-          baseObj = JSON.parse(String(existingRow.payload_json));
-        } catch {}
-      }
+      const baseObj = existingParsed && typeof existingParsed === "object"
+        ? existingParsed
+        : { localStorage: {}, indexedDB: {} };
       if (payload.localStorage && typeof payload.localStorage === "object") {
         baseObj.localStorage = baseObj.localStorage || {};
         for (const [k, v] of Object.entries(payload.localStorage)) {
@@ -5552,6 +5574,15 @@ app.post("/api/sync/upload", async (req, res) => {
         baseObj.indexedDB = { ...(baseObj.indexedDB || {}), ...payload.indexedDB };
       }
       finalPayload = baseObj;
+    } else if (
+      existingParsed?.gameSaveVaults &&
+      typeof existingParsed.gameSaveVaults === "object" &&
+      !finalPayload.gameSaveVaults
+    ) {
+      finalPayload = {
+        ...finalPayload,
+        gameSaveVaults: existingParsed.gameSaveVaults,
+      };
     }
 
     await dbUpsertSyncPayload(user.id, JSON.stringify(finalPayload), updatedAt, user.username);
@@ -6128,6 +6159,7 @@ function getPresenceSnapshot() {
         statusText: prof.statusText || "",
         customization: prof.customization || null,
         role,
+        clan: typeof getUserClanBadgeServer === "function" ? getUserClanBadgeServer(canonicalKey) : null,
         isGoat: goatUsers.has(canonicalKey),
         isTimedOut: Boolean(timeoutEntry),
         timeoutUntil: timeoutEntry ? timeoutEntry.until : 0,
@@ -6169,6 +6201,7 @@ function getPresenceSnapshot() {
       statusText: prof.statusText || "",
       customization: prof.customization || null,
       role: getUserChatRole(canonicalName),
+      clan: typeof getUserClanBadgeServer === "function" ? getUserClanBadgeServer(canonicalKey) : null,
       isGoat: goatUsers.has(canonicalKey),
       isTimedOut: Boolean(timeoutEntry),
       timeoutUntil: timeoutEntry ? timeoutEntry.until : 0,
@@ -9381,6 +9414,8 @@ app.get("/api/chat/state", async (req, res) => {
     ownerUsers: getCanonicalOwnerUsers(csMap),
     goatUsers: presence.goatUsers,
     cookieMasterUsers: presence.cookieMasterUsers || [],
+    clans: typeof getPublicClansListServer === "function" ? getPublicClansListServer() : [],
+    selfClan: verifiedUserKey && typeof getUserClanSummaryServer === "function" ? getUserClanSummaryServer(verifiedUserKey) : null,
     selfRole,
     selfTimeout,
     selfCreatedAt: authUser ? getUserAccountCreatedAtMs(authUser.username) : 0,
@@ -9604,6 +9639,7 @@ app.get("/api/chat/user-profile", async (req, res) => {
           }
         : null,
       publishedGamesCount: userPublishedGames.length,
+      clan: typeof getUserClanSummaryServer === "function" ? getUserClanSummaryServer(canonicalKey || key) : null,
       achievements: getUserAchievementsSummaryServer(canonicalKey || key),
       ...(actor.isMod
         ? {
@@ -9733,7 +9769,7 @@ app.post("/api/chat/user-profile", async (req, res) => {
 
 function broadcastChatPayload(channel, eventPayload, extraUsernames = []) {
   const ch = String(channel || "");
-  if (ch.startsWith("dm:") || ch.startsWith("group:")) {
+  if (ch.startsWith("dm:") || ch.startsWith("group:") || ch.startsWith("clan:")) {
     let targetSet;
     if (ch.startsWith("dm:")) {
       targetSet = new Set(
@@ -9742,6 +9778,13 @@ function broadcastChatPayload(channel, eventPayload, extraUsernames = []) {
           .split(":")
           .map((p) => (p || "").trim().toLowerCase())
           .filter(Boolean)
+      );
+    } else if (ch.startsWith("clan:")) {
+      const clan = typeof cookieClans !== "undefined" ? cookieClans.get(ch.slice(5).trim().toLowerCase()) : null;
+      targetSet = new Set(
+        Array.isArray(clan?.members)
+          ? clan.members.map((m) => String(m || "").trim().toLowerCase()).filter(Boolean)
+          : []
       );
     } else {
       const grp = chatGroups.get(ch);
@@ -10572,10 +10615,14 @@ app.post("/api/chat/send", async (req, res) => {
       }
     }
 
+    const authorClanBadge =
+      typeof getUserClanBadgeServer === "function" ? getUserClanBadgeServer(authorKey) : null;
+
     const sanitizedMsg = {
       ...message,
       author: authorName,
       role: authorRole,
+      ...(authorClanBadge ? { clan: authorClanBadge } : {}),
       ...(authorCustom
         ? {
             customization: authorCustom,
@@ -10673,6 +10720,18 @@ app.post("/api/chat/send", async (req, res) => {
       }
       if (!grp.members.includes(authUser.username.toLowerCase())) {
         return res.status(403).json({ success: false, error: "You are not a member of this group chat" });
+      }
+    } else if (sanitizedMsg.channel.startsWith("clan:")) {
+      if (!authUser) {
+        return res.status(401).json({ success: false, error: "Sign in to CloudSync to send clan messages" });
+      }
+      const clanId = sanitizedMsg.channel.slice(5).trim().toLowerCase();
+      const clan = typeof cookieClans !== "undefined" ? cookieClans.get(clanId) : null;
+      if (!clan) {
+        return res.status(404).json({ success: false, error: "Clan not found" });
+      }
+      if (!Array.isArray(clan.members) || !clan.members.includes(authUser.username.toLowerCase())) {
+        return res.status(403).json({ success: false, error: "You are not a member of this clan" });
       }
     } else if (!sanitizedMsg.channel.startsWith("voice:")) {
       const chCfg = getChatChannelConfig(sanitizedMsg.channel);
@@ -12819,6 +12878,9 @@ app.post("/api/studio/progress", (req, res) => {
     }
     prev.lastUpdated = new Date().toISOString();
     gameMap.set(userKey, prev);
+    if (typeof schedulePersistStudioProgress === "function") {
+      schedulePersistStudioProgress();
+    }
 
     // Also update the game's leaderboard score if provided
     if (gameTitle && typeof score === "number") {
@@ -13332,14 +13394,294 @@ app.post("/api/achievements/unlock", async (req, res) => {
     userAchievements.set(key, next);
     persistUserAchievements();
 
-    const summary = getUserAchievementsSummaryServer(key);
-    res.json({ success: true, unlocked: true, achievement: entry, ...summary });
+    const unlockedSummary = getUserAchievementsSummaryServer(key);
+    if (typeof awardUserClanXpServer === "function") {
+      awardUserClanXpServer(key, 50);
+    }
+    res.json({ success: true, unlocked: true, achievement: entry, ...unlockedSummary });
   } catch (err) {
     res.status(500).json({ success: false, error: err?.message || "Failed to log achievement" });
   }
 });
 
+// ============================================================================
+// COMMUNITY PERSISTENCE: LEADERBOARDS, GAME REVIEWS, COOKIE CLANS, GHOST RUNS & CLOUD GAME VAULTS
+// ============================================================================
+const gameReviews = new Map(); // gameKey -> Map<usernameLower, { username, positive: boolean, comment: string, createdAt: number, updatedAt: number }>
+const cookieClans = new Map(); // clanId -> ClanObject
+const studioGhostRuns = new Map(); // `${gameId}:${levelIndex}` -> { gameId, levelIndex, username, durationFrames, score, path: number[][], updatedAt }
+let gameLeaderboardsPersistTimer = null;
+let studioProgressPersistTimer = null;
+
+function schedulePersistGameLeaderboards() {
+  if (gameLeaderboardsPersistTimer) return;
+  gameLeaderboardsPersistTimer = setTimeout(() => {
+    gameLeaderboardsPersistTimer = null;
+    try {
+      const out = {};
+      let gCount = 0;
+      for (const [gKey, board] of gameLeaderboards.entries()) {
+        if (!board || board.size === 0) continue;
+        const arr = Array.from(board.values())
+          .sort((a, b) => (Number(b.seconds) || 0) - (Number(a.seconds) || 0))
+          .slice(0, 60);
+        if (arr.length > 0) {
+          out[gKey] = arr;
+          if (++gCount >= 300) break;
+        }
+      }
+      kvSetJson("game_leaderboards_v1", out);
+    } catch {}
+  }, 5000);
+}
+
+function schedulePersistStudioProgress() {
+  if (studioProgressPersistTimer) return;
+  studioProgressPersistTimer = setTimeout(() => {
+    studioProgressPersistTimer = null;
+    try {
+      const out = {};
+      let gCount = 0;
+      for (const [gId, gameMap] of studioCloudProgress.entries()) {
+        if (!gameMap || gameMap.size === 0) continue;
+        out[gId] = Array.from(gameMap.values()).slice(0, 120);
+        if (++gCount >= 120) break;
+      }
+      kvSetJson("studio_progress_v1", out);
+    } catch {}
+  }, 4000);
+}
+
+function persistGameReviews() {
+  try {
+    const out = {};
+    let gCount = 0;
+    for (const [gKey, revMap] of gameReviews.entries()) {
+      if (!revMap || revMap.size === 0) continue;
+      out[gKey] = Array.from(revMap.values())
+        .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))
+        .slice(0, 120);
+      if (++gCount >= 400) break;
+    }
+    kvSetJson("game_reviews_v1", out);
+  } catch {}
+}
+
+function persistCookieClans() {
+  try {
+    const out = {};
+    for (const [id, clan] of cookieClans.entries()) {
+      if (clan && clan.id && Array.isArray(clan.members) && clan.members.length > 0) {
+        out[id] = clan;
+      }
+    }
+    kvSetJson("cookie_clans_v1", out);
+  } catch {}
+}
+
+function persistStudioGhostRuns() {
+  try {
+    const out = {};
+    let count = 0;
+    for (const [rk, run] of studioGhostRuns.entries()) {
+      if (run && Array.isArray(run.path) && run.path.length > 1) {
+        out[rk] = run;
+        if (++count >= 350) break;
+      }
+    }
+    kvSetJson("studio_ghost_runs_v1", out);
+  } catch {}
+}
+
+function hydrateCommunityFeaturesFromKvMap(kvMap) {
+  if (!kvMap || typeof kvMap !== "object") return;
+
+  const lbs = kvMap.game_leaderboards_v1;
+  if (lbs && typeof lbs === "object") {
+    for (const [gKey, entries] of Object.entries(lbs)) {
+      if (!gKey || !Array.isArray(entries)) continue;
+      if (!gameLeaderboards.has(gKey)) gameLeaderboards.set(gKey, new Map());
+      const board = gameLeaderboards.get(gKey);
+      for (const item of entries) {
+        if (!item?.username) continue;
+        const uk = String(item.username).trim().toLowerCase();
+        const prev = board.get(uk);
+        if (!prev || (Number(item.seconds) || 0) > (Number(prev.seconds) || 0)) {
+          board.set(uk, {
+            username: String(item.username).trim(),
+            seconds: Math.max(0, Number(item.seconds) || 0),
+            plays: Math.max(0, Number(item.plays) || 0),
+            highScore: Math.max(Number(prev?.highScore) || 0, Number(item.highScore) || 0),
+            lastPlayed: item.lastPlayed || new Date().toISOString(),
+          });
+        }
+      }
+    }
+  }
+
+  const revs = kvMap.game_reviews_v1;
+  if (revs && typeof revs === "object") {
+    for (const [gKey, list] of Object.entries(revs)) {
+      if (!gKey || !Array.isArray(list)) continue;
+      if (!gameReviews.has(gKey)) gameReviews.set(gKey, new Map());
+      const revMap = gameReviews.get(gKey);
+      for (const r of list) {
+        if (!r?.username) continue;
+        const uk = String(r.username).trim().toLowerCase();
+        const prev = revMap.get(uk);
+        if (!prev || (Number(r.updatedAt) || 0) >= (Number(prev.updatedAt) || 0)) {
+          revMap.set(uk, {
+            username: String(r.username).trim(),
+            positive: Boolean(r.positive),
+            comment: String(r.comment || "").slice(0, 180),
+            createdAt: Number(r.createdAt) || Date.now(),
+            updatedAt: Number(r.updatedAt) || Date.now(),
+          });
+        }
+      }
+    }
+  }
+
+  const clansObj = kvMap.cookie_clans_v1;
+  if (clansObj && typeof clansObj === "object") {
+    for (const [cid, clan] of Object.entries(clansObj)) {
+      if (!clan || typeof clan !== "object" || !clan.id || !Array.isArray(clan.members)) continue;
+      const existing = cookieClans.get(cid);
+      if (!existing || (Number(clan.updatedAt) || 0) >= (Number(existing.updatedAt) || 0)) {
+        cookieClans.set(cid, clan);
+      }
+    }
+  }
+
+  const ghostsObj = kvMap.studio_ghost_runs_v1;
+  if (ghostsObj && typeof ghostsObj === "object") {
+    for (const [rk, run] of Object.entries(ghostsObj)) {
+      if (!run || typeof run !== "object" || !Array.isArray(run.path)) continue;
+      const existing = studioGhostRuns.get(rk);
+      if (
+        !existing ||
+        (Number(run.durationFrames) > 0 && Number(run.durationFrames) < Number(existing.durationFrames || Infinity))
+      ) {
+        studioGhostRuns.set(rk, run);
+      }
+    }
+  }
+
+  const progObj = kvMap.studio_progress_v1;
+  if (progObj && typeof progObj === "object") {
+    for (const [gId, list] of Object.entries(progObj)) {
+      if (!gId || !Array.isArray(list)) continue;
+      if (!studioCloudProgress.has(gId)) studioCloudProgress.set(gId, new Map());
+      const gm = studioCloudProgress.get(gId);
+      for (const p of list) {
+        if (!p?.username) continue;
+        const uk = String(p.username).trim().toLowerCase();
+        const prev = gm.get(uk);
+        if (!prev || (Number(p.highestLevel) || 0) >= (Number(prev.highestLevel) || 0)) {
+          gm.set(uk, p);
+        }
+      }
+    }
+  }
+}
+
+function getRankedClansArrayServer() {
+  const list = Array.from(cookieClans.values()).filter(
+    (c) => c && Array.isArray(c.members) && c.members.length > 0
+  );
+  list.sort((a, b) => (Number(b.xp) || 0) - (Number(a.xp) || 0) || (Number(b.bankCoins) || 0) - (Number(a.bankCoins) || 0));
+  return list.map((c, idx) => ({
+    ...c,
+    rank: idx + 1,
+    level: Math.max(1, Math.floor(Math.sqrt(Math.max(0, Number(c.xp) || 0) / 120)) + 1),
+  }));
+}
+
+function findUserClanServer(usernameLower) {
+  const uk = String(usernameLower || "").trim().toLowerCase();
+  if (!uk) return null;
+  const ranked = getRankedClansArrayServer();
+  return ranked.find((c) => c.members.includes(uk)) || null;
+}
+
+function getUserClanBadgeServer(usernameLower) {
+  const c = findUserClanServer(usernameLower);
+  if (!c) return null;
+  return {
+    id: c.id,
+    tag: c.tag,
+    name: c.name,
+    color: c.color || "#f59e0b",
+    icon: c.icon || "fa-shield-dog",
+    rank: c.rank,
+    level: c.level,
+  };
+}
+
+function getUserClanSummaryServer(usernameLower) {
+  const c = findUserClanServer(usernameLower);
+  if (!c) return null;
+  return {
+    id: c.id,
+    name: c.name,
+    tag: c.tag,
+    description: c.description || "",
+    color: c.color || "#f59e0b",
+    icon: c.icon || "fa-shield-dog",
+    owner: c.owner,
+    officers: Array.isArray(c.officers) ? c.officers : [],
+    members: c.members,
+    isOpen: c.isOpen !== false,
+    xp: Number(c.xp) || 0,
+    level: c.level,
+    rank: c.rank,
+    bankCoins: Number(c.bankCoins) || 0,
+    createdAt: c.createdAt,
+  };
+}
+
+function getPublicClansListServer() {
+  return getRankedClansArrayServer()
+    .slice(0, 50)
+    .map((c) => ({
+      id: c.id,
+      name: c.name,
+      tag: c.tag,
+      description: c.description || "",
+      color: c.color || "#f59e0b",
+      icon: c.icon || "fa-shield-dog",
+      owner: c.owner,
+      officers: Array.isArray(c.officers) ? c.officers : [],
+      members: c.members,
+      memberCount: c.members.length,
+      maxMembers: 15,
+      isOpen: c.isOpen !== false,
+      xp: Number(c.xp) || 0,
+      level: c.level,
+      rank: c.rank,
+      bankCoins: Number(c.bankCoins) || 0,
+      createdAt: c.createdAt,
+    }));
+}
+
+function awardUserClanXpServer(usernameLower, addXp) {
+  const uk = String(usernameLower || "").trim().toLowerCase();
+  const delta = Math.max(0, Math.floor(Number(addXp) || 0));
+  if (!uk || delta <= 0) return;
+  for (const [, clan] of cookieClans.entries()) {
+    if (clan && Array.isArray(clan.members) && clan.members.includes(uk)) {
+      clan.xp = (Number(clan.xp) || 0) + delta;
+      clan.memberXp = clan.memberXp && typeof clan.memberXp === "object" ? clan.memberXp : {};
+      clan.memberXp[uk] = (Number(clan.memberXp[uk]) || 0) + delta;
+      clan.updatedAt = Date.now();
+      persistCookieClans();
+      break;
+    }
+  }
+}
+
 app.get("/api/games/leaderboard", (req, res) => {
+  ensureChatMetaLoaded();
   const gameKey = ((req.query.game || "") + "").trim().toLowerCase();
   if (!gameKey || isWebsiteNotGameServer(gameKey)) {
     return res.json({ success: true, game: gameKey, entries: [], activePlayers: [] });
@@ -13355,6 +13697,7 @@ app.get("/api/games/leaderboard", (req, res) => {
 });
 
 app.post("/api/games/leaderboard", (req, res) => {
+  ensureChatMetaLoaded();
   try {
     const { game, username, addSeconds, addPlay, score } = req.body || {};
     const gameKey = ((game || "") + "").trim().toLowerCase();
@@ -13379,14 +13722,23 @@ app.post("/api/games/leaderboard", (req, res) => {
       highScore: 0,
       lastPlayed: new Date().toISOString(),
     };
+    const addedSecs = Math.max(0, Math.min(600, Number(addSeconds) || 0));
+    const addedPlays = Math.max(0, Math.min(5, Number(addPlay) || 0));
     current.username = cleanUser;
-    current.seconds += Math.max(0, Number(addSeconds) || 0);
-    current.plays += Math.max(0, Number(addPlay) || 0);
+    current.seconds += addedSecs;
+    current.plays += addedPlays;
     if (typeof score === "number" && score > current.highScore) {
       current.highScore = score;
     }
     current.lastPlayed = new Date().toISOString();
     board.set(userKey, current);
+    schedulePersistGameLeaderboards();
+
+    // Award Clan XP automatically as clan members play games (1 XP per 6s played + 5 XP per session launch)
+    if (!isTemporaryGuestName(cleanUser)) {
+      const xpGain = Math.floor(addedSecs / 6) + addedPlays * 5;
+      if (xpGain > 0) awardUserClanXpServer(userKey, xpGain);
+    }
 
     const entries = Array.from(board.values()).sort(
       (a, b) => b.seconds - a.seconds || b.plays - a.plays
@@ -13394,6 +13746,564 @@ app.post("/api/games/leaderboard", (req, res) => {
     res.json({ success: true, entries: entries.slice(0, 50) });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// --- Game Ratings, Reviews & Playtime Summary API ---
+app.get("/api/games/reviews/summaries", (_req, res) => {
+  ensureChatMetaLoaded();
+  const summaries = {};
+  for (const [gKey, revMap] of gameReviews.entries()) {
+    if (!revMap || revMap.size === 0) continue;
+    let up = 0;
+    let total = 0;
+    for (const r of revMap.values()) {
+      total++;
+      if (r.positive) up++;
+    }
+    if (total > 0) {
+      summaries[gKey] = {
+        up,
+        down: total - up,
+        total,
+        pct: Math.round((up / total) * 100),
+      };
+    }
+  }
+  res.setHeader("Cache-Control", "public, max-age=15");
+  res.json({ success: true, summaries });
+});
+
+app.get("/api/games/reviews", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  const gameKey = String(req.query.game || "").trim().toLowerCase();
+  if (!gameKey) {
+    return res.json({ success: true, game: "", up: 0, down: 0, total: 0, pct: 0, reviews: [], myReview: null });
+  }
+  const authUser = await getAuthenticatedCloudSyncUser(req).catch(() => null);
+  const myKey = authUser ? authUser.username.toLowerCase() : "";
+  const revMap = gameReviews.get(gameKey);
+  const all = revMap
+    ? Array.from(revMap.values()).sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))
+    : [];
+  let up = 0;
+  for (const r of all) if (r.positive) up++;
+  const total = all.length;
+  const board = gameLeaderboards.get(gameKey);
+  const enriched = all.slice(0, 60).map((r) => {
+    const uk = String(r.username || "").toLowerCase();
+    const playRec = board?.get(uk);
+    return {
+      ...r,
+      playSeconds: Number(playRec?.seconds) || 0,
+      clan: getUserClanBadgeServer(uk),
+    };
+  });
+  const myReview = myKey && revMap ? revMap.get(myKey) || null : null;
+  res.json({
+    success: true,
+    game: gameKey,
+    up,
+    down: total - up,
+    total,
+    pct: total > 0 ? Math.round((up / total) * 100) : 0,
+    reviews: enriched,
+    myReview,
+  });
+});
+
+app.post("/api/games/reviews", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser?.username) {
+      return res.status(401).json({ success: false, error: "Sign in to CloudSync to rate & review games" });
+    }
+    const body = req.body || {};
+    const gameKey = String(body.game || "").trim().toLowerCase().slice(0, 80);
+    if (!gameKey || isWebsiteNotGameServer(gameKey)) {
+      return res.status(400).json({ success: false, error: "Invalid game title" });
+    }
+    const positive = body.positive !== false;
+    const rawComment = String(body.comment || "")
+      .replace(/<[^>]*>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 180);
+
+    if (rawComment) {
+      const mod = await moderateTextWithOpenAI(rawComment);
+      if (mod.blocked || mod.flagged) {
+        return res.status(400).json({
+          success: false,
+          error: mod.reason || "Review comment blocked by moderation",
+        });
+      }
+    }
+
+    if (!gameReviews.has(gameKey)) gameReviews.set(gameKey, new Map());
+    const revMap = gameReviews.get(gameKey);
+    const userKey = authUser.username.toLowerCase();
+    const existing = revMap.get(userKey);
+    const now = Date.now();
+    const record = {
+      username: authUser.username,
+      positive,
+      comment: rawComment,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    revMap.set(userKey, record);
+    persistGameReviews();
+
+    if (!existing) {
+      awardUserClanXpServer(userKey, 15);
+    }
+
+    const all = Array.from(revMap.values()).sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+    let up = 0;
+    for (const r of all) if (r.positive) up++;
+    const total = all.length;
+    const board = gameLeaderboards.get(gameKey);
+    res.json({
+      success: true,
+      up,
+      down: total - up,
+      total,
+      pct: total > 0 ? Math.round((up / total) * 100) : 0,
+      myReview: record,
+      reviews: all.slice(0, 60).map((r) => {
+        const uk = String(r.username || "").toLowerCase();
+        return {
+          ...r,
+          playSeconds: Number(board?.get(uk)?.seconds) || 0,
+          clan: getUserClanBadgeServer(uk),
+        };
+      }),
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to submit review" });
+  }
+});
+
+// --- Cookie Clans (Squads, Clan Tags, Shared Bank & XP Leaderboard) ---
+app.get("/api/clans", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  const authUser = await getAuthenticatedCloudSyncUser(req).catch(() => null);
+  const myKey = authUser ? authUser.username.toLowerCase() : "";
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.json({
+    success: true,
+    clans: getPublicClansListServer(),
+    myClan: myKey ? getUserClanSummaryServer(myKey) : null,
+  });
+});
+
+app.post("/api/clans/create", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser?.username) {
+      return res.status(401).json({ success: false, error: "Sign in to CloudSync to create a Cookie Clan" });
+    }
+    const userKey = authUser.username.toLowerCase();
+    if (findUserClanServer(userKey)) {
+      return res.status(400).json({ success: false, error: "Leave your current clan before creating a new one" });
+    }
+    const body = req.body || {};
+    const rawName = String(body.name || "").trim().replace(/\s+/g, " ").slice(0, 28);
+    const rawTag = String(body.tag || "")
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, "")
+      .slice(0, 5);
+    const rawDesc = String(body.description || "").trim().slice(0, 140);
+    const color = /^#[0-9a-fA-F]{6}$/.test(String(body.color || "")) ? String(body.color) : "#f59e0b";
+    const icon = /^fa-[a-z0-9-]+$/i.test(String(body.icon || "")) ? String(body.icon) : "fa-shield-halved";
+    const isOpen = body.isOpen !== false;
+
+    if (rawName.length < 3) {
+      return res.status(400).json({ success: false, error: "Clan name must be 3-28 characters" });
+    }
+    if (rawTag.length < 2 || rawTag.length > 5) {
+      return res.status(400).json({ success: false, error: "Clan tag must be 2-5 letters/numbers (e.g. COOK)" });
+    }
+
+    for (const c of cookieClans.values()) {
+      if (!c || !Array.isArray(c.members) || c.members.length === 0) continue;
+      if (String(c.tag || "").toUpperCase() === rawTag) {
+        return res.status(409).json({ success: false, error: `Clan tag [${rawTag}] is already taken` });
+      }
+      if (String(c.name || "").toLowerCase() === rawName.toLowerCase()) {
+        return res.status(409).json({ success: false, error: "A clan with that name already exists" });
+      }
+    }
+
+    const mod = await moderateTextWithOpenAI(`${rawName} ${rawTag} ${rawDesc}`);
+    if (mod.blocked || mod.flagged) {
+      return res.status(400).json({ success: false, error: mod.reason || "Clan name/tag blocked by moderation" });
+    }
+
+    const id = `clan_${rawTag.toLowerCase()}_${Date.now().toString(36)}`;
+    const now = Date.now();
+    const clan = {
+      id,
+      name: rawName,
+      tag: rawTag,
+      description: rawDesc || "grinding games & climbing the cookie clan leaderboard",
+      color,
+      icon,
+      owner: userKey,
+      officers: [],
+      members: [userKey],
+      isOpen,
+      xp: 100,
+      memberXp: { [userKey]: 100 },
+      bankCoins: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    cookieClans.set(id, clan);
+    persistCookieClans();
+    await flushKvKeyToSqliteAndSupabaseAsync("cookie_clans_v1", Object.fromEntries(cookieClans), {
+      awaitRemote: false,
+    }).catch(() => {});
+
+    broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+    res.json({
+      success: true,
+      clan: getUserClanSummaryServer(userKey),
+      clans: getPublicClansListServer(),
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to create clan" });
+  }
+});
+
+app.post("/api/clans/join", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser?.username) {
+      return res.status(401).json({ success: false, error: "Sign in to CloudSync to join a clan" });
+    }
+    const userKey = authUser.username.toLowerCase();
+    if (findUserClanServer(userKey)) {
+      return res.status(400).json({ success: false, error: "You are already in a clan — leave it first" });
+    }
+    const clanId = String(req.body?.clanId || "").trim().toLowerCase();
+    const clan = cookieClans.get(clanId);
+    if (!clan || !Array.isArray(clan.members) || clan.members.length === 0) {
+      return res.status(404).json({ success: false, error: "Clan not found" });
+    }
+    if (clan.isOpen === false) {
+      return res.status(403).json({ success: false, error: "This clan is invite-only right now" });
+    }
+    if (clan.members.length >= 15) {
+      return res.status(400).json({ success: false, error: "This clan is full (15/15 members)" });
+    }
+    clan.members.push(userKey);
+    clan.xp = (Number(clan.xp) || 0) + 25;
+    clan.updatedAt = Date.now();
+    persistCookieClans();
+    broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+    res.json({
+      success: true,
+      clan: getUserClanSummaryServer(userKey),
+      clans: getPublicClansListServer(),
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to join clan" });
+  }
+});
+
+app.post("/api/clans/leave", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser?.username) {
+      return res.status(401).json({ success: false, error: "Unauthorized" });
+    }
+    const userKey = authUser.username.toLowerCase();
+    let foundId = "";
+    for (const [id, c] of cookieClans.entries()) {
+      if (c && Array.isArray(c.members) && c.members.includes(userKey)) {
+        foundId = id;
+        break;
+      }
+    }
+    if (!foundId) {
+      return res.status(400).json({ success: false, error: "You are not in a clan" });
+    }
+    const clan = cookieClans.get(foundId);
+    clan.members = clan.members.filter((m) => m !== userKey);
+    if (Array.isArray(clan.officers)) {
+      clan.officers = clan.officers.filter((o) => o !== userKey);
+    }
+    if (clan.members.length === 0) {
+      cookieClans.delete(foundId);
+    } else if (clan.owner === userKey) {
+      clan.owner = clan.officers?.[0] || clan.members[0];
+    }
+    clan.updatedAt = Date.now();
+    persistCookieClans();
+    broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+    res.json({
+      success: true,
+      myClan: null,
+      clans: getPublicClansListServer(),
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to leave clan" });
+  }
+});
+
+app.post("/api/clans/donate", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser?.username) {
+      return res.status(401).json({ success: false, error: "Sign in to CloudSync to donate to your clan" });
+    }
+    const userKey = authUser.username.toLowerCase();
+    const amount = Math.floor(Number(req.body?.amount) || 0);
+    if (amount < 10 || amount > 50000) {
+      return res.status(400).json({ success: false, error: "Donation must be between 10 and 50,000 coins" });
+    }
+    let targetClan = null;
+    for (const c of cookieClans.values()) {
+      if (c && Array.isArray(c.members) && c.members.includes(userKey)) {
+        targetClan = c;
+        break;
+      }
+    }
+    if (!targetClan) {
+      return res.status(400).json({ success: false, error: "Join a clan first" });
+    }
+    targetClan.bankCoins = (Number(targetClan.bankCoins) || 0) + amount;
+    // Donating coins boosts clan XP (1 XP per 2 coins donated)
+    const bonusXp = Math.max(5, Math.floor(amount / 2));
+    targetClan.xp = (Number(targetClan.xp) || 0) + bonusXp;
+    targetClan.memberXp = targetClan.memberXp || {};
+    targetClan.memberXp[userKey] = (Number(targetClan.memberXp[userKey]) || 0) + bonusXp;
+    targetClan.updatedAt = Date.now();
+    persistCookieClans();
+    res.json({
+      success: true,
+      bonusXp,
+      clan: getUserClanSummaryServer(userKey),
+      clans: getPublicClansListServer(),
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to donate" });
+  }
+});
+
+app.post("/api/clans/manage", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser?.username) {
+      return res.status(401).json({ success: false, error: "Unauthorized" });
+    }
+    const actorKey = authUser.username.toLowerCase();
+    let clan = null;
+    for (const c of cookieClans.values()) {
+      if (c && Array.isArray(c.members) && c.members.includes(actorKey)) {
+        clan = c;
+        break;
+      }
+    }
+    if (!clan) {
+      return res.status(404).json({ success: false, error: "You are not in a clan" });
+    }
+    const isOwner = clan.owner === actorKey;
+    const isOfficer = isOwner || (Array.isArray(clan.officers) && clan.officers.includes(actorKey));
+    if (!isOfficer) {
+      return res.status(403).json({ success: false, error: "Only clan leaders & officers can manage the clan" });
+    }
+    const { action, targetUsername, isOpen, description, color } = req.body || {};
+    if (action === "kick") {
+      const tk = String(targetUsername || "").trim().toLowerCase();
+      if (!tk || tk === clan.owner || (!isOwner && clan.officers?.includes(tk))) {
+        return res.status(403).json({ success: false, error: "Cannot kick that member" });
+      }
+      clan.members = clan.members.filter((m) => m !== tk);
+      clan.officers = (clan.officers || []).filter((o) => o !== tk);
+    } else if (action === "toggle-open") {
+      clan.isOpen = Boolean(isOpen);
+    } else if (action === "update-info") {
+      if (typeof description === "string") {
+        const cleanDesc = description.trim().slice(0, 140);
+        const mod = await moderateTextWithOpenAI(cleanDesc);
+        if (mod.blocked || mod.flagged) {
+          return res.status(400).json({ success: false, error: mod.reason || "Description blocked" });
+        }
+        clan.description = cleanDesc;
+      }
+      if (typeof color === "string" && /^#[0-9a-fA-F]{6}$/.test(color)) {
+        clan.color = color;
+      }
+    }
+    clan.updatedAt = Date.now();
+    persistCookieClans();
+    broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+    res.json({
+      success: true,
+      clan: getUserClanSummaryServer(actorKey),
+      clans: getPublicClansListServer(),
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to update clan" });
+  }
+});
+
+// --- Studio World Record Ghost Runs API ---
+app.get("/api/studio/ghost", (req, res) => {
+  ensureChatMetaLoaded();
+  const gameId = String(req.query.gameId || "").trim();
+  const levelIdx = Math.max(0, Math.floor(Number(req.query.level) || 0));
+  if (!gameId) {
+    return res.json({ success: true, ghost: null });
+  }
+  const ghost = studioGhostRuns.get(`${gameId}:${levelIdx}`) || null;
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.json({ success: true, ghost });
+});
+
+app.post("/api/studio/ghost", async (req, res) => {
+  ensureChatMetaLoaded();
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req).catch(() => null);
+    const body = req.body || {};
+    const gameId = String(body.gameId || "").trim().slice(0, 80);
+    const levelIndex = Math.max(0, Math.min(50, Math.floor(Number(body.levelIndex) || 0)));
+    const durationFrames = Math.floor(Number(body.durationFrames) || 0);
+    const rawPath = Array.isArray(body.path) ? body.path : [];
+    const username = (authUser?.username || String(body.username || "guest")).trim().slice(0, 32);
+
+    if (!gameId || durationFrames < 15 || rawPath.length < 2) {
+      return res.status(400).json({ success: false, error: "Invalid ghost run data" });
+    }
+
+    const key = `${gameId}:${levelIndex}`;
+    const existing = studioGhostRuns.get(key);
+    if (existing && Number(existing.durationFrames) > 0 && durationFrames >= Number(existing.durationFrames)) {
+      return res.json({ success: true, newRecord: false, ghost: existing });
+    }
+
+    const cleanPath = rawPath.slice(0, 900).map((pt) => [
+      Math.round(Number(pt?.[0]) || 0),
+      Math.round(Number(pt?.[1]) || 0),
+      Number(pt?.[2]) === -1 ? -1 : 1,
+    ]);
+
+    const record = {
+      gameId,
+      levelIndex,
+      username,
+      durationFrames,
+      score: Math.max(0, Math.floor(Number(body.score) || 0)),
+      path: cleanPath,
+      updatedAt: Date.now(),
+    };
+    studioGhostRuns.set(key, record);
+    persistStudioGhostRuns();
+
+    if (authUser?.username) {
+      awardUserClanXpServer(authUser.username.toLowerCase(), 35);
+    }
+
+    res.json({ success: true, newRecord: true, ghost: record });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to save ghost run" });
+  }
+});
+
+// --- Universal CloudSync Game Save Vault API (Per-Game Cross-Chromebook Save Sync) ---
+app.get("/api/games/cloud-save", async (req, res) => {
+  const user = await getAuthenticatedCloudSyncUser(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: "Sign in to CloudSync to load cloud game saves" });
+  }
+  const gameKey = String(req.query.game || "").trim().toLowerCase().slice(0, 80);
+  try {
+    const row = await dbGetSyncPayload(user.id, user.username);
+    let parsed = {};
+    if (row?.payload_json) {
+      try {
+        parsed = JSON.parse(String(row.payload_json));
+      } catch {}
+    }
+    const vaults = parsed?.gameSaveVaults && typeof parsed.gameSaveVaults === "object" ? parsed.gameSaveVaults : {};
+    if (!gameKey) {
+      const index = Object.entries(vaults).map(([k, v]) => ({
+        game: k,
+        updatedAt: v?.updatedAt || "",
+        keyCount: Object.keys(v?.localStorage || {}).length,
+        idbCount: Object.keys(v?.indexedDB || {}).length,
+      }));
+      return res.json({ success: true, saves: index });
+    }
+    return res.json({
+      success: true,
+      game: gameKey,
+      save: vaults[gameKey] || null,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err?.message || "Failed to read game save" });
+  }
+});
+
+app.post("/api/games/cloud-save", async (req, res) => {
+  const user = await getAuthenticatedCloudSyncUser(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: "Sign in to CloudSync to save game progress to the cloud" });
+  }
+  try {
+    const { game, save } = req.body || {};
+    const gameKey = String(game || "").trim().toLowerCase().slice(0, 80);
+    if (!gameKey || !save || typeof save !== "object") {
+      return res.status(400).json({ success: false, error: "Missing game or save snapshot" });
+    }
+    const existingRow = await dbGetSyncPayload(user.id, user.username);
+    let baseObj = { localStorage: {}, indexedDB: {}, gameSaveVaults: {} };
+    if (existingRow?.payload_json) {
+      try {
+        baseObj = JSON.parse(String(existingRow.payload_json));
+      } catch {}
+    }
+    baseObj.gameSaveVaults =
+      baseObj.gameSaveVaults && typeof baseObj.gameSaveVaults === "object" ? baseObj.gameSaveVaults : {};
+
+    const updatedAt = new Date().toISOString();
+    baseObj.gameSaveVaults[gameKey] = {
+      game: gameKey,
+      updatedAt,
+      originKey: String(save.originKey || "").slice(0, 180),
+      localStorage: save.localStorage && typeof save.localStorage === "object" ? save.localStorage : {},
+      indexedDB: save.indexedDB && typeof save.indexedDB === "object" ? save.indexedDB : {},
+    };
+    // Cap total per-game vaults to 40 most recent so payload stays lean
+    const vaultKeys = Object.keys(baseObj.gameSaveVaults);
+    if (vaultKeys.length > 40) {
+      vaultKeys
+        .sort(
+          (a, b) =>
+            Date.parse(baseObj.gameSaveVaults[a]?.updatedAt || "") -
+            Date.parse(baseObj.gameSaveVaults[b]?.updatedAt || "")
+        )
+        .slice(0, vaultKeys.length - 40)
+        .forEach((oldK) => delete baseObj.gameSaveVaults[oldK]);
+    }
+
+    await dbUpsertSyncPayload(user.id, JSON.stringify(baseObj), updatedAt, user.username);
+    return res.json({
+      success: true,
+      game: gameKey,
+      updatedAt,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err?.message || "Failed to upload game save" });
   }
 });
 

@@ -84,6 +84,13 @@ import {
   isAllowedChatImageUrl,
   uploadChatImage,
 } from "../core/imageUpload.ts";
+import {
+  ClanTagPill,
+  CookieClansModal,
+  type ClanBadgeInfo,
+  type CookieClanSummary,
+} from "./CookieClansModal.tsx";
+import { computePlaytimeMastery } from "../core/gameFavoritesAndCloudSave.ts";
 
 interface ChatReplyRef {
   id: string;
@@ -106,6 +113,7 @@ interface ChatMessage {
   author: string;
   avatarColor: string;
   role?: ChatRole;
+  clan?: ClanBadgeInfo | null;
   customization?: ProfileCustomization | null;
   text: string;
   gift?: ChatGiftPayload | null;
@@ -167,6 +175,7 @@ interface OnlineUser {
   statusText?: string;
   customization?: ProfileCustomization | null;
   role?: ChatRole;
+  clan?: ClanBadgeInfo | null;
   isGoat?: boolean | undefined;
   isTimedOut?: boolean;
   timeoutUntil?: number;
@@ -212,6 +221,7 @@ interface UserProfileDetails {
     icon: string;
   } | null;
   publishedGamesCount: number;
+  clan?: CookieClanSummary | null;
   achievements?: UserAchievementsSummary;
   isShadowbanned?: boolean;
   staffNotes?: StaffNoteRecord[];
@@ -792,6 +802,7 @@ interface ChatMessageRowProps {
   msgCustom: ProfileCustomization | null;
   safeFallbackColor: string;
   authorRole: ChatRole;
+  authorClan?: ClanBadgeInfo | null;
   isAuthorGoat: boolean;
   isAuthorCookieMaster?: boolean;
   canDeleteMsg: boolean;
@@ -842,6 +853,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   msgCustom,
   safeFallbackColor,
   authorRole,
+  authorClan,
   isAuthorGoat,
   isAuthorCookieMaster,
   canDeleteMsg,
@@ -981,6 +993,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
               >
                 {displayName}
               </span>
+              {authorClan && <ClanTagPill clan={authorClan} />}
               <MasterVerifiedBadge isCookieMaster={isAuthorCookieMaster} />
               <RoleBadge role={authorRole} />
               <GoatBadge isGoat={isAuthorGoat} />
@@ -1355,6 +1368,7 @@ const ChatUserRow = memo(function ChatUserRow({
           >
             {displayName}
           </span>
+          {u.clan && <ClanTagPill clan={u.clan} />}
           <MasterVerifiedBadge isCookieMaster={isCookieMaster} />
           <RoleBadge role={u.role} />
           <GoatBadge isGoat={isGoat} />
@@ -1647,6 +1661,8 @@ export default function ChatModal() {
   const [savingChannel, setSavingChannel] = useState(false);
   const fetchChatStateRef = useRef<((force?: boolean) => void) | null>(null);
   const [groupModalMode, setGroupModalMode] = useState<"create" | "members" | null>(null);
+  const [showClansModal, setShowClansModal] = useState(false);
+  const [selfClan, setSelfClan] = useState<CookieClanSummary | null>(null);
   const [reactingMessageId, setReactingMessageId] = useState<string | null>(null);
   const [reactPickerMessageId, setReactPickerMessageId] = useState<string | null>(null);
   const reactPickerRef = useRef<HTMLDivElement>(null);
@@ -3234,6 +3250,9 @@ export default function ChatModal() {
           }
           if (Array.isArray(data.cookieMasterUsers)) {
             setCookieMasterUsers(data.cookieMasterUsers);
+          }
+          if (data.selfClan !== undefined) {
+            setSelfClan(data.selfClan || null);
           }
           if (typeof data.selfRole === "string") {
             setSelfRole(data.selfRole as ChatRole);
@@ -5116,6 +5135,7 @@ export default function ChatModal() {
         statusText: myServerRecord?.statusText ?? editingStatusText,
         customization: editingCustom || myServerRecord?.customization || null,
         role: (myServerRecord?.role as ChatRole) || selfRole,
+        clan: selfClan || myServerRecord?.clan || null,
         isTimedOut: Boolean(selfTimeout) || Boolean(myServerRecord?.isTimedOut),
         timeoutUntil: selfTimeout?.until || Number(myServerRecord?.timeoutUntil) || 0,
         createdAt: myServerRecord?.createdAt || null,
@@ -5140,6 +5160,7 @@ export default function ChatModal() {
           statusText: su.statusText || "",
           customization: su.customization || null,
           role: (su.role as ChatRole) || "member",
+          clan: su.clan || null,
           isTimedOut: Boolean(su.isTimedOut),
           timeoutUntil: Number(su.timeoutUntil) || 0,
           createdAt: su.createdAt || null,
@@ -5155,6 +5176,7 @@ export default function ChatModal() {
     editingStatusText,
     editingCustom,
     selfRole,
+    selfClan,
     selfTimeout,
     selfIdle,
   ]);
@@ -5182,6 +5204,7 @@ export default function ChatModal() {
           statusText: off.statusText || "",
           customization: off.customization || null,
           role: (off.role as ChatRole) || "member",
+          clan: off.clan || null,
           isTimedOut: Boolean(off.isTimedOut),
           timeoutUntil: Number(off.timeoutUntil) || 0,
           createdAt: off.createdAt || null,
@@ -5220,6 +5243,20 @@ export default function ChatModal() {
 
   // Active channel metadata
   const activeChannelDef = useMemo(() => {
+    if (activeChannel.startsWith("clan:")) {
+      return {
+        id: activeChannel,
+        name: selfClan ? `[${selfClan.tag}] ${selfClan.name}` : "clan chat",
+        icon: selfClan?.icon || "fa-shield-halved",
+        isDm: false,
+        isGroup: false,
+        isVoice: false,
+        groupDef: null,
+        desc: selfClan
+          ? `rank #${selfClan.rank} · lv ${selfClan.level} · ${selfClan.members.length}/15 clan members`
+          : "private cookie clan chat",
+      };
+    }
     if (activeChannel.startsWith("group:")) {
       const grp = chatGroups.find((g) => g.id === activeChannel) || null;
       return {
@@ -6083,6 +6120,54 @@ export default function ChatModal() {
                 })}
             </div>
 
+            {/* Cookie Clans Category */}
+            <div class="chat-category">
+              <div class="chat-category-title">
+                <div
+                  class="chat-category-title-left"
+                  onClick={() => setShowClansModal(true)}
+                  style={{ cursor: "pointer" }}
+                >
+                  <i class="fa-solid fa-shield-halved" style={{ color: "#f59e0b", fontSize: "11px" }}></i>
+                  <span>cookie clans</span>
+                </div>
+                <i
+                  class="fa-solid fa-trophy"
+                  title="Open Cookie Clans Leaderboard & Hub"
+                  onClick={() => setShowClansModal(true)}
+                ></i>
+              </div>
+              {selfClan ? (
+                <button
+                  type="button"
+                  class={`chat-channel-item ${activeChannel === `clan:${selfClan.id}` ? "active" : ""}`}
+                  onClick={() => setActiveChannel(`clan:${selfClan.id}`)}
+                >
+                  <div class="chat-channel-item-left">
+                    <i
+                      class={`fa-solid ${selfClan.icon || "fa-shield-halved"} chat-channel-prefix`}
+                      style={{ color: selfClan.color || "#f59e0b" }}
+                    ></i>
+                    <span>
+                      [{selfClan.tag}] {selfClan.name}
+                    </span>
+                  </div>
+                  <span class="chat-group-count">#{selfClan.rank}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  class="chat-channel-item"
+                  onClick={() => setShowClansModal(true)}
+                >
+                  <div class="chat-channel-item-left">
+                    <i class="fa-solid fa-plus chat-channel-prefix" style={{ color: "#f59e0b" }}></i>
+                    <span>join or create a clan</span>
+                  </div>
+                </button>
+              )}
+            </div>
+
             {/* Group Chats Category */}
             {cloudUser && (
               <div class="chat-category">
@@ -6534,6 +6619,16 @@ export default function ChatModal() {
                   </span>
                 </button>
               )}
+
+              <button
+                type="button"
+                class="chat-header-btn is-compact"
+                title="Cookie Clans — Crews, [TAG] Badges, Bank & XP Leaderboard"
+                onClick={() => setShowClansModal(true)}
+              >
+                <i class="fa-solid fa-shield-halved" style={{ color: "#f59e0b" }}></i>
+                <span>{selfClan ? `[${selfClan.tag}]` : "clans"}</span>
+              </button>
 
               {cloudUser && (selfRole === "owner" || selfRole === "mod") && (
                 <button
@@ -7008,6 +7103,7 @@ export default function ChatModal() {
                       msgCustom={msgCustom}
                       safeFallbackColor={safeFallbackColor}
                       authorRole={authorRole}
+                      authorClan={authorMeta?.clan || msg.clan || null}
                       isAuthorGoat={isUserGoat(msg.author)}
                       isAuthorCookieMaster={isUserCookieMaster(msg.author)}
                       canDeleteMsg={canDeleteMsg}
@@ -7953,6 +8049,15 @@ export default function ChatModal() {
                           <h3 class={`chat-profile-username ${getNameClasses(custom)}`}>
                             {displayLabel}
                           </h3>
+                          {verifiedProfile?.clan && (
+                            <ClanTagPill
+                              clan={verifiedProfile.clan}
+                              onClick={() => {
+                                closeUserProfile();
+                                setShowClansModal(true);
+                              }}
+                            />
+                          )}
                           <MasterVerifiedBadge isCookieMaster={isUserCookieMaster(targetName)} />
                           <RoleBadge role={targetRole} />
                           <GoatBadge isGoat={targetIsGoat} />
@@ -8313,11 +8418,42 @@ export default function ChatModal() {
                         );
                       })()}
 
-                      {/* Dynamic Studio & Top Games (only shown when data exists) */}
-                      {(verifiedProfile?.studio ||
+                      {/* Dynamic Clan, Studio & Top Games + Mastery Badges */}
+                      {(verifiedProfile?.clan ||
+                        verifiedProfile?.studio ||
                         (verifiedProfile?.stats?.topGames &&
                           verifiedProfile.stats.topGames.length > 0)) && (
                         <div class="chat-profile-extras-block">
+                          {verifiedProfile?.clan && (
+                            <div
+                              class="chat-profile-studio-row"
+                              style={{ cursor: "pointer" }}
+                              onClick={() => {
+                                closeUserProfile();
+                                setShowClansModal(true);
+                              }}
+                            >
+                              <i
+                                class={`fa-solid ${verifiedProfile.clan.icon || "fa-shield-halved"}`}
+                                style={{ color: verifiedProfile.clan.color || "#f59e0b" }}
+                              ></i>
+                              <div class="chat-profile-studio-info">
+                                <div class="chat-profile-studio-name" style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                  <ClanTagPill clan={verifiedProfile.clan} />
+                                  <span>{verifiedProfile.clan.name}</span>
+                                  <span style={{ fontSize: "10.5px", color: "#fde047" }}>
+                                    #{verifiedProfile.clan.rank} · lv {verifiedProfile.clan.level}
+                                  </span>
+                                </div>
+                                {verifiedProfile.clan.description && (
+                                  <div class="chat-profile-studio-tag">
+                                    {verifiedProfile.clan.description}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
                           {verifiedProfile?.studio && (
                             <div class="chat-profile-studio-row">
                               <i
@@ -8340,15 +8476,35 @@ export default function ChatModal() {
                           {verifiedProfile?.stats?.topGames &&
                             verifiedProfile.stats.topGames.length > 0 && (
                               <div class="chat-profile-top-games">
-                                {verifiedProfile.stats.topGames.slice(0, 3).map((g) => (
-                                  <div key={g.game} class="chat-profile-top-game-row">
-                                    <span class="chat-profile-top-game-name">{g.game}</span>
-                                    <span class="chat-profile-top-game-time">
-                                      {formatPlayTime(g.seconds)}
-                                      {g.highScore > 0 ? ` · score ${g.highScore}` : ""}
-                                    </span>
-                                  </div>
-                                ))}
+                                {verifiedProfile.stats.topGames.slice(0, 3).map((g) => {
+                                  const mastery = computePlaytimeMastery(g.seconds);
+                                  return (
+                                    <div key={g.game} class="chat-profile-top-game-row">
+                                      <span class="chat-profile-top-game-name" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                                        <span>{g.game}</span>
+                                        {mastery.tier !== "none" && (
+                                          <span
+                                            style={{
+                                              fontSize: "9.5px",
+                                              fontWeight: 700,
+                                              color: mastery.color,
+                                              display: "inline-flex",
+                                              alignItems: "center",
+                                              gap: "3px",
+                                            }}
+                                          >
+                                            <i class={`fa-solid ${mastery.icon}`}></i>
+                                            {mastery.label}
+                                          </span>
+                                        )}
+                                      </span>
+                                      <span class="chat-profile-top-game-time">
+                                        {formatPlayTime(g.seconds)}
+                                        {g.highScore > 0 ? ` · score ${g.highScore}` : ""}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
                               </div>
                             )}
                         </div>
@@ -9075,6 +9231,22 @@ export default function ChatModal() {
             }}
             onFallbackUpload={() => imageFileInputRef.current?.click()}
             onClose={() => setShowCameraModal(false)}
+          />
+        )}
+
+        {showClansModal && (
+          <CookieClansModal
+            cloudUser={cloudUser}
+            onClose={() => setShowClansModal(false)}
+            onOpenClanChat={(clan) => {
+              setSelfClan(clan);
+              setActiveChannel(`clan:${clan.id}`);
+            }}
+            onOpenUserProfile={(u) => openUserProfile(u)}
+            onClanStateChanged={(mine) => {
+              setSelfClan(mine);
+              fetchChatStateRef.current?.(true);
+            }}
           />
         )}
 

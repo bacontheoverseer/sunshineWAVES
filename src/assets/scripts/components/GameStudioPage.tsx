@@ -513,6 +513,25 @@ export default function GameStudioPage() {
   const [mouseAim, setMouseAim] = useState(true);
   const [autoFire, setAutoFire] = useState(false);
   const [render3DInTest, setRender3DInTest] = useState(false);
+  const [ghostRaceEnabled, setGhostRaceEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("cookie_studio_ghost_race_v1") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const ghostRaceEnabledRef = useRef(ghostRaceEnabled);
+  ghostRaceEnabledRef.current = ghostRaceEnabled;
+  const worldRecordGhostRef = useRef<{
+    username: string;
+    durationFrames: number;
+    path: number[][];
+  } | null>(null);
+  const currentGhostSamplesRef = useRef<number[][]>([]);
+  const [ghostRecordHolder, setGhostRecordHolder] = useState<{
+    username: string;
+    seconds: string;
+  } | null>(null);
 
   const [winCondition, setWinCondition] = useState<WinConditionType>("portal");
   const [timeLimitSec, setTimeLimitSec] = useState<number>(45);
@@ -1013,6 +1032,28 @@ export default function GameStudioPage() {
     }
 
     simRef.current = newSim;
+    currentGhostSamplesRef.current = [[Math.round(spawnX), Math.round(spawnY), 1]];
+    const gId = p.activeGameId || "editor_preview";
+    worldRecordGhostRef.current = null;
+    setGhostRecordHolder(null);
+    fetch(`/api/studio/ghost?gameId=${encodeURIComponent(gId)}&level=${safeLvlIdx}`, {
+      cache: "no-store",
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.ghost && Array.isArray(d.ghost.path) && d.ghost.path.length > 1) {
+          worldRecordGhostRef.current = {
+            username: String(d.ghost.username || "record"),
+            durationFrames: Number(d.ghost.durationFrames) || d.ghost.path.length * 3,
+            path: d.ghost.path,
+          };
+          setGhostRecordHolder({
+            username: String(d.ghost.username || "record"),
+            seconds: ((Number(d.ghost.durationFrames) || 60) / 60).toFixed(2),
+          });
+        }
+      })
+      .catch(() => {});
     setLivePlayLevelIdx(safeLvlIdx);
     setLiveScore(carryScore);
     setLiveHp(startHp);
@@ -1335,8 +1376,57 @@ export default function GameStudioPage() {
       const activeDarkness = Boolean(activeLvl?.darknessMode ?? cfg.darknessMode);
       const use3D = isPlayingRef.current && (cfg.mode === "fps3d" || cfg.render3DInTest);
 
+      const submitGhostRunIfFaster = (completedLvlIdx: number, runFrames: number, runScore: number) => {
+        const samples = currentGhostSamplesRef.current;
+        const gId = cfg.activeGameId || "editor_preview";
+        if (!gId || runFrames < 15 || samples.length < 2) return;
+        const existingWr = worldRecordGhostRef.current;
+        if (existingWr && existingWr.durationFrames > 0 && runFrames >= existingWr.durationFrames) {
+          return;
+        }
+        let token = "";
+        try {
+          token = localStorage.getItem("auth_token") || "";
+        } catch {}
+        fetch("/api/studio/ghost", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}`, "x-cloudsync-token": token } : {}),
+          },
+          body: JSON.stringify({
+            gameId: gId,
+            levelIndex: completedLvlIdx,
+            durationFrames: runFrames,
+            score: runScore,
+            username: getActiveAuthor(),
+            path: samples.slice(0, 900),
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d?.newRecord && d.ghost) {
+              worldRecordGhostRef.current = {
+                username: String(d.ghost.username || getActiveAuthor()),
+                durationFrames: Number(d.ghost.durationFrames) || runFrames,
+                path: d.ghost.path,
+              };
+              const secStr = (runFrames / 60).toFixed(2);
+              setGhostRecordHolder({
+                username: String(d.ghost.username || getActiveAuthor()),
+                seconds: secStr,
+              });
+              if (ghostRaceEnabledRef.current) {
+                notifyToast(`new world record ghost on level ${completedLvlIdx + 1}: ${secStr}s!`, "success");
+              }
+            }
+          })
+          .catch(() => {});
+      };
+
       const completeLevelOrGame = () => {
         if (!sim || sim.status !== "playing") return;
+        submitGhostRunIfFaster(sim.levelIndex, sim.tick, sim.score);
         playStudioSfx("win", cfg.sfxEnabled);
         spawnParticles(sim.player.x + 11, sim.player.y + 11, "#10b981", 24, 8);
         const nextLvlIdx = sim.levelIndex + 1;
@@ -1541,6 +1631,13 @@ export default function GameStudioPage() {
         sim.tick++;
         const keys = keysRef.current;
         const pl = sim.player;
+        if (sim.tick % 3 === 0 && currentGhostSamplesRef.current.length < 900) {
+          currentGhostSamplesRef.current.push([
+            Math.round(pl.x),
+            Math.round(pl.y),
+            pl.facing >= 0 ? 1 : -1,
+          ]);
+        }
         if (pl.invulnFrames > 0) pl.invulnFrames--;
         if (pl.dashCd > 0) pl.dashCd--;
         if (pl.shootCd > 0) pl.shootCd--;
@@ -2933,6 +3030,43 @@ export default function GameStudioPage() {
             ctx.fillRect(tr.x, tr.y, sim.player.w, sim.player.h);
           }
           ctx.globalAlpha = 1;
+
+          // Optional World Record Ghost Racer (semi-transparent cyan phantom + WR nametag)
+          if (ghostRaceEnabledRef.current && worldRecordGhostRef.current) {
+            const wr = worldRecordGhostRef.current;
+            const sampleIdx = Math.min(
+              wr.path.length - 1,
+              Math.floor(sim.tick / 3),
+            );
+            const sampleNext = Math.min(wr.path.length - 1, sampleIdx + 1);
+            const frac = (sim.tick % 3) / 3;
+            const p0 = wr.path[sampleIdx];
+            const p1 = wr.path[sampleNext] || p0;
+            if (p0 && p1) {
+              const gx = p0[0]! + (p1[0]! - p0[0]!) * frac;
+              const gy = p0[1]! + (p1[1]! - p0[1]!) * frac;
+              const gFacing = p0[2] ?? 1;
+              ctx.save();
+              ctx.globalAlpha = sim.tick > wr.durationFrames ? 0.25 : 0.48;
+              ctx.fillStyle = "#38bdf8";
+              ctx.fillRect(gx, gy, sim.player.w, sim.player.h);
+              ctx.strokeStyle = "#bae6fd";
+              ctx.lineWidth = 1.5;
+              ctx.strokeRect(gx, gy, sim.player.w, sim.player.h);
+              ctx.fillStyle = "#fff";
+              ctx.fillRect(gFacing >= 0 ? gx + 14 : gx + 3, gy + 5, 5, 5);
+              ctx.globalAlpha = 0.88;
+              ctx.font = "bold 9.5px system-ui, sans-serif";
+              ctx.textAlign = "center";
+              ctx.fillStyle = "#7dd3fc";
+              ctx.fillText(
+                `👻 WR @${wr.username} (${(wr.durationFrames / 60).toFixed(1)}s)`,
+                gx + 11,
+                gy - 6,
+              );
+              ctx.restore();
+            }
+          }
 
           if (sim.player.invulnFrames % 4 < 3) {
             ctx.fillStyle = cfg.playerColor;
@@ -5369,6 +5503,35 @@ export default function GameStudioPage() {
                       title="Toggle Arcade WebAudio Sound Effects"
                     >
                       <i class={`fa-solid ${sfxEnabled ? "fa-volume-high" : "fa-volume-xmark"}`}></i>
+                    </button>
+
+                    <button
+                      type="button"
+                      id="studio-ghost-toggle-btn"
+                      class={`studio-tool-btn ${ghostRaceEnabled ? "active" : ""}`}
+                      onClick={() => {
+                        setGhostRaceEnabled((prev) => {
+                          const next = !prev;
+                          try {
+                            localStorage.setItem("cookie_studio_ghost_race_v1", String(next));
+                          } catch {}
+                          return next;
+                        });
+                      }}
+                      title={
+                        ghostRecordHolder
+                          ? `Race against World Record Ghost (@${ghostRecordHolder.username} · ${ghostRecordHolder.seconds}s)`
+                          : "Optional: Race against the World Record Ghost on this level!"
+                      }
+                    >
+                      <i class="fa-solid fa-ghost" style={{ color: ghostRaceEnabled ? "#38bdf8" : undefined }}></i>
+                      <span>
+                        {ghostRaceEnabled
+                          ? ghostRecordHolder
+                            ? `ghost: @${ghostRecordHolder.username} (${ghostRecordHolder.seconds}s)`
+                            : "ghost race: on"
+                          : "ghost race"}
+                      </span>
                     </button>
 
                     {isPlaying && (
