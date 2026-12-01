@@ -7,6 +7,8 @@
 import { store } from "../state/store.ts";
 import { getActiveUser, isWebsiteNotGame } from "./cookieCoins.ts";
 
+import { isChromebookModeEnabled } from "./chromebookMode.ts";
+
 export interface UserAchievement {
   id: string;
   game: string;
@@ -340,12 +342,14 @@ const IGNORED_TITLES = new Set([
 
 function extractAchievementFromElement(el: Element): { title: string; description?: string } | null {
   if (!(el instanceof HTMLElement)) return null;
-  const rawText = (el.innerText || el.textContent || "").trim();
+  if (el.childElementCount > 16) return null;
+  const classAndId = `${el.className || ""} ${el.id || ""} ${el.getAttribute("data-type") || ""}`;
+  const hasClassHint = ACH_CLASS_HINT_REGEX.test(String(classAndId));
+  // Use textContent instead of innerText to never trigger synchronous browser layout reflow
+  const rawText = (el.textContent || "").trim();
   if (!rawText || rawText.length < 6 || rawText.length > 320) return null;
 
   const hasHeaderMatch = ACH_HEADER_REGEX.test(rawText);
-  const classAndId = `${el.className || ""} ${el.id || ""} ${el.getAttribute("data-type") || ""}`;
-  const hasClassHint = ACH_CLASS_HINT_REGEX.test(String(classAndId));
 
   if (!hasHeaderMatch && !hasClassHint) return null;
   if (!hasHeaderMatch) {
@@ -528,21 +532,26 @@ function attachConsoleHook(win: Window, gameTitle: string): void {
       if (typeof orig !== "function") continue;
       c[method] = function (...args: unknown[]) {
         try {
-          const joined = args
-            .map((a) => (typeof a === "string" ? a : typeof a === "object" && a ? JSON.stringify(a).slice(0, 180) : String(a)))
-            .join(" ");
-          if (ACH_HEADER_REGEX.test(joined)) {
-            const stripped = cleanText(
-              joined.replace(ACH_HEADER_REGEX, "").replace(/^[\s:!\-–—\[\]]+/, ""),
-              76
-            );
-            if (stripped.length >= 3 && !IGNORED_TITLES.has(stripped.toLowerCase())) {
-              void unlockAchievement({
-                game: gameTitle,
-                title: stripped,
-                source: "scraped",
-                icon: "fa-trophy",
-              });
+          const hasCandidateString = args.some(
+            (a) => typeof a === "string" && a.length >= 6 && a.length <= 240 && ACH_HEADER_REGEX.test(a),
+          );
+          if (hasCandidateString) {
+            const joined = args
+              .filter((a): a is string => typeof a === "string")
+              .join(" ");
+            if (ACH_HEADER_REGEX.test(joined)) {
+              const stripped = cleanText(
+                joined.replace(ACH_HEADER_REGEX, "").replace(/^[\s:!\-–—\[\]]+/, ""),
+                76,
+              );
+              if (stripped.length >= 3 && !IGNORED_TITLES.has(stripped.toLowerCase())) {
+                void unlockAchievement({
+                  game: gameTitle,
+                  title: stripped,
+                  source: "scraped",
+                  icon: "fa-trophy",
+                });
+              }
             }
           }
         } catch {}
@@ -620,32 +629,31 @@ function ensureWatchingDoc(win: Window, doc: Document, gameTitle: string): void 
   attachConsoleHook(win, gameTitle);
   scanStorageDiff(ctx);
 
-  // Attach MutationObserver to catch live achievement toasts/banners
+  // Attach lightweight childList-only MutationObserver (never observe style/class attributes!)
   try {
     const target = doc.body || doc.documentElement;
     if (target) {
       const obs = new MutationObserver((mutations) => {
+        if (isChromebookModeEnabled()) return;
         for (const m of mutations) {
-          if (m.type === "childList") {
+          if (m.type === "childList" && m.addedNodes.length > 0 && m.addedNodes.length <= 12) {
             m.addedNodes.forEach((node) => {
               if (node instanceof Element) {
                 handleScrapedElement(ctx!, node);
-                const nested = node.querySelectorAll?.(
-                  '[class*="achiev" i], [id*="achiev" i], [class*="trophy" i], [class*="medal" i], [class*="toast" i], [class*="advanc" i]'
-                );
-                nested?.forEach((child) => handleScrapedElement(ctx!, child));
+                if (node.childElementCount > 0 && node.childElementCount <= 25) {
+                  const nested = node.querySelectorAll?.(
+                    '[class*="achiev" i], [id*="achiev" i], [class*="trophy" i], [class*="medal" i], [class*="advanc" i]',
+                  );
+                  nested?.forEach((child) => handleScrapedElement(ctx!, child));
+                }
               }
             });
-          } else if (m.type === "attributes" && m.target instanceof Element) {
-            handleScrapedElement(ctx!, m.target);
           }
         }
       });
       obs.observe(target, {
         childList: true,
         subtree: true,
-        attributes: true,
-        attributeFilter: ["class", "style"],
       });
       ctx.observer = obs;
     }
@@ -689,8 +697,9 @@ export function startAchievementWatcher(): void {
     } catch {}
   });
 
-  // 2) Poll active game iframe every 4s to attach observers & diff localStorage
+  // 2) Poll active game iframe every 6s to attach observers & diff localStorage (skipped in Chromebook Mode)
   window.setInterval(() => {
+    if (isChromebookModeEnabled() || document.hidden) return;
     try {
       const { gameTitle, iframe } = getActiveGameInfo();
       if (!gameTitle || !iframe) return;
@@ -700,5 +709,5 @@ export function startAchievementWatcher(): void {
         ensureWatchingDoc(win, doc, gameTitle);
       }
     } catch {}
-  }, 4000);
+  }, 6000);
 }

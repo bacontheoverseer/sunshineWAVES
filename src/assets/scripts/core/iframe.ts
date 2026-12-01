@@ -930,25 +930,82 @@ const SUSPEND_KEY = "__sunshineSuspend";
 
 function trySuspendAnimations(win: Window & typeof globalThis): void {
   try {
-    (win as any).__sunshineSuspendedRAF = win.requestAnimationFrame;
-    (win as any).__sunshineSuspendedCAF = win.cancelAnimationFrame;
-    let pending = 0;
-    const id = win.requestAnimationFrame(() => {
-      pending--;
-    });
-    win.cancelAnimationFrame(id);
-    (win as any).requestAnimationFrame = () => 0;
-    (win as any).cancelAnimationFrame = () => {};
+    if ((win as any).__sunshineSuspendedRAF) return;
+    const origRAF = win.requestAnimationFrame;
+    const origCAF = win.cancelAnimationFrame;
+    (win as any).__sunshineSuspendedRAF = origRAF;
+    (win as any).__sunshineSuspendedCAF = origCAF;
+    const queued = new Map<number, FrameRequestCallback>();
+    let seq = 900000;
+    (win as any).__sunshineQueuedRAF = queued;
+    (win as any).requestAnimationFrame = (cb: FrameRequestCallback) => {
+      const id = ++seq;
+      if (typeof cb === "function") {
+        // Keep bounded to the latest 32 callbacks so runaway loops don't leak memory while suspended
+        if (queued.size >= 32) {
+          const oldest = queued.keys().next().value;
+          if (oldest !== undefined) queued.delete(oldest);
+        }
+        queued.set(id, cb);
+      }
+      return id;
+    };
+    (win as any).cancelAnimationFrame = (id: number) => {
+      queued.delete(id);
+      try {
+        origCAF.call(win, id);
+      } catch {}
+    };
+  } catch (e) {}
+  try {
+    const doc = win.document;
+    if (doc) {
+      const pausedMedia: HTMLMediaElement[] = [];
+      doc.querySelectorAll("audio, video").forEach((el) => {
+        const m = el as HTMLMediaElement;
+        if (!m.paused) {
+          try {
+            m.pause();
+            pausedMedia.push(m);
+          } catch {}
+        }
+      });
+      (win as any).__sunshinePausedMedia = pausedMedia;
+    }
   } catch (e) {}
 }
 
 function tryRestoreAnimations(win: Window & typeof globalThis): void {
   try {
-    if ((win as any).__sunshineSuspendedRAF) {
-      win.requestAnimationFrame = (win as any).__sunshineSuspendedRAF;
-      win.cancelAnimationFrame = (win as any).__sunshineSuspendedCAF;
+    const origRAF = (win as any).__sunshineSuspendedRAF as typeof window.requestAnimationFrame | undefined;
+    const origCAF = (win as any).__sunshineSuspendedCAF as typeof window.cancelAnimationFrame | undefined;
+    const queued = (win as any).__sunshineQueuedRAF as Map<number, FrameRequestCallback> | undefined;
+    if (origRAF) {
+      win.requestAnimationFrame = origRAF;
+      if (origCAF) win.cancelAnimationFrame = origCAF;
       (win as any).__sunshineSuspendedRAF = undefined;
       (win as any).__sunshineSuspendedCAF = undefined;
+      (win as any).__sunshineQueuedRAF = undefined;
+      if (queued && queued.size > 0) {
+        const callbacks = Array.from(queued.values());
+        queued.clear();
+        for (const cb of callbacks) {
+          try {
+            origRAF.call(win, cb);
+          } catch {}
+        }
+      }
+    }
+  } catch (e) {}
+  try {
+    const pausedMedia = (win as any).__sunshinePausedMedia as HTMLMediaElement[] | undefined;
+    (win as any).__sunshinePausedMedia = undefined;
+    if (Array.isArray(pausedMedia)) {
+      for (const m of pausedMedia) {
+        try {
+          void m.play()?.catch?.(() => {});
+        } catch {}
+      }
     }
   } catch (e) {}
 }

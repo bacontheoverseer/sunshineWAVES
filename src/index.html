@@ -75,7 +75,17 @@
         if (localStorage.getItem("darkMode") === "true") {
           document.documentElement.classList.add("dark-mode");
         }
-        if (localStorage.getItem("chromebookMode") === "true") {
+        var cbPref = localStorage.getItem("chromebookMode");
+        if (cbPref === null) {
+          var ua = (navigator && navigator.userAgent) || "";
+          var isCrOS = /\bCrOS\b/i.test(ua);
+          var lowSpec = (navigator.deviceMemory && navigator.deviceMemory <= 2) || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2);
+          if (isCrOS || lowSpec) {
+            try { localStorage.setItem("chromebookMode", "true"); } catch (_e) {}
+            cbPref = "true";
+          }
+        }
+        if (cbPref === "true") {
           document.documentElement.classList.add("chromebook-mode");
         }
       })();
@@ -207,10 +217,6 @@
               if (src.indexOf("acscdn") !== -1 || src.indexOf("adcash") !== -1) return true;
             }
           } catch (_e) {}
-          try {
-            var st = new Error().stack || "";
-            if (/acscdn|aclib|runAutoTag/i.test(st)) return true;
-          } catch (_e) {}
           return false;
         }
 
@@ -223,6 +229,20 @@
             } finally {
               _acDepth--;
             }
+          };
+        }
+
+        if (typeof Promise !== "undefined" && Promise.prototype && Promise.prototype.then) {
+          var origThen = Promise.prototype.then;
+          Promise.prototype.then = function (onFulfilled, onRejected) {
+            if (_acDepth > 0 || isAcCaller()) {
+              return origThen.call(
+                this,
+                typeof onFulfilled === "function" ? withAcScope(onFulfilled) : onFulfilled,
+                typeof onRejected === "function" ? withAcScope(onRejected) : onRejected
+              );
+            }
+            return origThen.call(this, onFulfilled, onRejected);
           };
         }
 

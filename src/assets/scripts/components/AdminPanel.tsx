@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "preact/hooks";
+import "../../css/admin.css";
 import { playAudioUrl, clearChaosEffects, normalizeSoundUrl } from "../core/liveClient";
 import { ADMIN_VISUAL_TROLLS, type TrollCategory } from "../core/visualTrolls";
 import { StaffManagerContent } from "./StaffManagerModal";

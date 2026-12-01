@@ -9,7 +9,6 @@ import "../css/themes.css";
 import "../css/index.css";
 import "../css/tabs.css";
 import "../css/chat.css";
-import "../css/admin.css";
 import "../css/apps.css";
 
 window.__sunshineStuffData = fetch("/api/stuff", { cache: "no-store" })
@@ -148,10 +147,13 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  scheduleIdleLoad(() => {
+  if (shouldPreloadCloudSync()) {
     void ensureCloudSyncLoaded();
-  });
-  void ensureCloudSyncLoaded();
+  } else {
+    scheduleIdleLoad(() => {
+      void ensureCloudSyncLoaded();
+    });
+  }
 
   const onSwMessage = (e: MessageEvent) => store.handleServiceWorkerMessage(e);
   if ("serviceWorker" in navigator) {

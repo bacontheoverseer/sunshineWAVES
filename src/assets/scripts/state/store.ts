@@ -282,10 +282,14 @@ export const store = {
     }
 
     const oldActiveTab = this.tabs.find((t) => t.id === previousActiveId);
-    if (oldActiveTab && oldActiveTab.iframe.contentWindow) {
+    if (oldActiveTab && oldActiveTab.id !== this.activeTabId && oldActiveTab.iframe) {
       try {
-        oldActiveTab.scrollX = oldActiveTab.iframe.contentWindow.scrollX;
-        oldActiveTab.scrollY = oldActiveTab.iframe.contentWindow.scrollY;
+        if (oldActiveTab.iframe.contentWindow) {
+          oldActiveTab.scrollX = oldActiveTab.iframe.contentWindow.scrollX;
+          oldActiveTab.scrollY = oldActiveTab.iframe.contentWindow.scrollY;
+        }
+      } catch (e) {}
+      try {
         reduceIframeMemory(oldActiveTab.iframe);
       } catch (e) {}
     }
@@ -374,17 +378,12 @@ export const store = {
       this.isPickingSplitTab = false;
     }
 
-    if (this.activeTabId === tabId) {
-      this.activeTabId = null;
-      if (this.tabs.length > 0) {
-        this.activeTabId = this.tabs[Math.max(0, tabIndex - 1)]!.id;
-      }
-    }
-
     if (this.tabs.length === 0) {
       this.addTab(null, "new tab");
-    } else if (this.activeTabId === null) {
-      this.switchTab(this.tabs[0]!.id);
+    } else if (this.activeTabId === tabId || this.activeTabId === null) {
+      const fallbackTab = this.tabs[Math.max(0, tabIndex - 1)] || this.tabs[0]!;
+      this.activeTabId = null;
+      this.switchTab(fallbackTab.id);
     } else {
       this.updateIframeView();
     }
@@ -429,12 +428,13 @@ export const store = {
       tab.wrapper.classList.toggle("active-split-right", isSplitRight);
       tab.wrapper.classList.toggle("active", isSingleActive);
 
-      const isVisible = isSplitLeft || isSplitRight || isSingleActive;
+      const inBrowserView = document.body.classList.contains("browser-view");
+      const isVisible = inBrowserView && (isSplitLeft || isSplitRight || isSingleActive);
       if (isVisible && tab.iframe) {
         try {
           restoreIframeMemory(tab.iframe);
         } catch (e) {}
-      } else if (!isVisible && tab.iframe && tab.iframe.contentWindow) {
+      } else if (!isVisible && tab.iframe) {
         try {
           reduceIframeMemory(tab.iframe);
         } catch (e) {}
@@ -907,7 +907,17 @@ export function showBrowserView() {
   syncGameActivePerfMode();
 }
 export function showHomeView() {
+  const wasBrowserView = document.body.classList.contains("browser-view");
   document.body.classList.remove("browser-view");
+  if (wasBrowserView) {
+    for (const tab of store.tabs) {
+      if (tab.iframe) {
+        try {
+          reduceIframeMemory(tab.iframe);
+        } catch {}
+      }
+    }
+  }
   syncGameActivePerfMode();
 }
 export function syncRefreshButtonWithActiveTab() {

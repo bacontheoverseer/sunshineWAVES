@@ -89,6 +89,7 @@ const TURN_SCRIPT_RELAY = `<script>(function(){var _cs=document.currentScript;if
 })();</script>`;
 
 const HOVER_PREFETCH_SCRIPT = `<script>(function(){var _cs=document.currentScript;if(_cs&&_cs.parentNode)_cs.parentNode.removeChild(_cs);
+  try{if(/\\bCrOS\\b/i.test(navigator.userAgent||'')||(navigator.deviceMemory&&navigator.deviceMemory<=4))return}catch(e){}
   var D=window._W.D,S=window._W.S,V=window._W.V;
   if(!('serviceWorker'in navigator))return;
   var max=40,sent=Object.create(null),cnt=0,tm=null,sw=null;
