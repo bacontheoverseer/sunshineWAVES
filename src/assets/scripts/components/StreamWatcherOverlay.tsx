@@ -132,6 +132,21 @@ export default function StreamWatcherOverlay() {
   const openStreamInPip = useCallback(
     (s: FollowedStreamer, liveInfo?: LiveStatusInfo, opts?: { autoTriggered?: boolean }) => {
       dismissedLiveIdsRef.current.delete(s.id);
+      const w = window as unknown as {
+        sunshineApp?: { ensureProxyReady?: () => Promise<void> };
+        ensureScramjetReady?: () => Promise<void>;
+      };
+      const readyPromise =
+        w.sunshineApp?.ensureProxyReady?.() || w.ensureScramjetReady?.();
+      if (readyPromise) {
+        void Promise.resolve(readyPromise)
+          .then(() => {
+            if (navigator.serviceWorker?.controller) {
+              setReloadNonce((n) => n + 1);
+            }
+          })
+          .catch(() => {});
+      }
       setActiveStream({
         streamerId: s.id,
         platform: s.platform,
@@ -615,7 +630,7 @@ export default function StreamWatcherOverlay() {
                   class="streamwatcher-iframe"
                   allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
                   allowFullScreen
-                  referrerPolicy="no-referrer-when-downgrade"
+                  referrerPolicy="origin-when-cross-origin"
                 />
               )}
 

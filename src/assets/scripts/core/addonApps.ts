@@ -262,14 +262,30 @@ export function buildStreamEmbedUrl(
   channel: string,
   opts: { muted: boolean; videoId?: string; useProxy?: boolean }
 ): string {
-  const host =
-    typeof window !== "undefined" && window.location.hostname
-      ? window.location.hostname
-      : "localhost";
-  const bareHost = host.replace(/^www\./i, "");
-  const parents = Array.from(
-    new Set([host, bareHost, `www.${bareHost}`, "player.twitch.tv", "twitch.tv"].filter(Boolean))
-  );
+  const rawHosts: string[] = [];
+  if (typeof window !== "undefined") {
+    if (window.location.hostname) rawHosts.push(window.location.hostname);
+    try {
+      if (window.top && window.top !== window && window.top.location?.hostname) {
+        rawHosts.push(window.top.location.hostname);
+      }
+    } catch {}
+  }
+  if (rawHosts.length === 0) rawHosts.push("localhost");
+
+  const validParents: string[] = [];
+  const isIp = (h: string) => /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(":");
+  for (const raw of rawHosts) {
+    const h = raw.trim().toLowerCase();
+    if (!h) continue;
+    validParents.push(h);
+    if (h.includes(".") && !isIp(h)) {
+      const bare = h.replace(/^www\./i, "");
+      validParents.push(bare);
+      validParents.push(`www.${bare}`);
+    }
+  }
+  const parents = Array.from(new Set(validParents));
 
   let targetUrl = "";
   if (platform === "twitch") {
@@ -289,5 +305,19 @@ export function buildStreamEmbedUrl(
     typeof navigator !== "undefined" &&
     "serviceWorker" in navigator &&
     Boolean(navigator.serviceWorker.controller);
-  return hasSw ? `/!!/${encodeMochiUrl(targetUrl)}/` : encodeHttpProxyUrl(targetUrl);
+
+  if (hasSw) {
+    try {
+      const backend = localStorage.getItem("backend") ?? "scramjet";
+      const uvCfg = (window as unknown as Record<string, any>)["__uv$config"];
+      if (backend === "ultraviolet" && uvCfg?.encodeUrl) {
+        return `${uvCfg.prefix || "/b/u/r/"}${uvCfg.encodeUrl(targetUrl)}`;
+      }
+    } catch {}
+    // Route through Scramjet (/b/s/r/...) so X-Frame-Options & CSP frame-ancestors are stripped
+    // and Twitch/YouTube player JS/HLS subrequests are properly rewritten.
+    return `/b/s/r/${targetUrl}`;
+  }
+
+  return encodeHttpProxyUrl(targetUrl);
 }
