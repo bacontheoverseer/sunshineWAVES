@@ -17,7 +17,3 @@
     type = "connections"
     soft_limit = 500
     hard_limit = 1000
-
-[[vm]]
-  size = "shared-cpu-1x"
-  memory = "512mb"
