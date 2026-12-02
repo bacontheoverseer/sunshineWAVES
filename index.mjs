@@ -1432,6 +1432,25 @@ const staffActionLogs = []; // Array<{ id, timestamp, action, actor, actorRole, 
 const staffUserNotes = new Map(); // usernameLower -> Array<{ id, targetUsername, author, authorRole, note, category, createdAt }>
 const deletedStaffNoteIds = new Set(); // Set<noteId>
 const deletedChatMessageIds = new Set(); // Set<messageId>
+const deletedClanIds = new Set(); // Set<clanIdLower>
+const TEST_CLAN_IDS_TO_PURGE = new Set([
+  "clan_crum_mx45z33l",
+  "clan_cixe_mx462j2f",
+  "clan_coj6_mx464op4",
+  "clan_cwv6_mx465x0a",
+  "clan_star_mx4v87zg",
+  "clan_st15_mx4vbg9l",
+  "clan_st19_mx4vdgi1",
+  "clan_st55_mx4vi163",
+]);
+function isAutomatedTestClanServer(clan) {
+  if (!clan || typeof clan !== "object") return true;
+  const cid = String(clan.id || "").trim().toLowerCase();
+  if (cid && TEST_CLAN_IDS_TO_PURGE.has(cid)) return true;
+  const owner = String(clan.owner || "").trim().toLowerCase();
+  if (/^(tester_|clantester|alicechat|bobchat)/.test(owner)) return true;
+  return false;
+}
 const bannedDevices = []; // Array<{ id, fingerprint_id, storage_token, banned_username, banned_reason, high_confidence_spam, created_at }>
 const shadowbannedUsers = new Set(); // Set<usernameLower>
 const bannedAccounts = new Map(); // usernameLower -> { username, reason, by, createdAt }
@@ -2024,6 +2043,26 @@ function mergeKvValueBeforeRemoteWrite(key, remoteVal, localVal) {
   }
   if (k === "chat_groups_v1" && typeof remoteVal === "object" && typeof localVal === "object") {
     return { ...remoteVal, ...localVal };
+  }
+  if (k === "cookie_clans_v1" && typeof remoteVal === "object" && typeof localVal === "object") {
+    const merged = {};
+    const keys = new Set([...Object.keys(remoteVal || {}), ...Object.keys(localVal || {})]);
+    for (const cid of keys) {
+      const cidLower = String(cid || "").trim().toLowerCase();
+      if (!cidLower || deletedClanIds.has(cidLower)) continue;
+      const r = remoteVal?.[cid];
+      const l = localVal?.[cid];
+      const chosen =
+        l && r
+          ? (Number(l.updatedAt) || 0) >= (Number(r.updatedAt) || 0)
+            ? l
+            : r
+          : l || r;
+      if (!chosen || isAutomatedTestClanServer(chosen)) continue;
+      if (!Array.isArray(chosen.members) || chosen.members.length === 0) continue;
+      merged[cid] = chosen;
+    }
+    return merged;
   }
   if (k === "chat_timeouts_v1" && typeof remoteVal === "object" && typeof localVal === "object") {
     const now = Date.now();
@@ -3832,9 +3871,12 @@ function canAccessChatChannel(channel, usernameLower) {
   }
   if (ch.startsWith("clan:")) {
     if (!usernameLower) return false;
-    const clanId = ch.slice(5).trim().toLowerCase();
-    const clan = typeof cookieClans !== "undefined" ? cookieClans.get(clanId) : null;
-    return Boolean(clan && Array.isArray(clan.members) && clan.members.includes(usernameLower));
+    const clan = getClanByChannelServer(ch);
+    return Boolean(
+      clan &&
+        Array.isArray(clan.members) &&
+        clan.members.some((m) => String(m || "").trim().toLowerCase() === usernameLower)
+    );
   }
   const chCfg = getChatChannelConfig(ch);
   if (chCfg && chCfg.visibility === "staff") {
@@ -6693,6 +6735,53 @@ function savePendingCoinGrantsObj(obj) {
   kvSetJson("pending_coin_grants_v1", obj);
 }
 
+const SERVER_COIN_MULTIPLIERS = {
+  k: 1e3,
+  m: 1e6,
+  b: 1e9,
+  t: 1e12,
+  qa: 1e15,
+  qd: 1e15,
+  qi: 1e18,
+  qn: 1e18,
+  sx: 1e21,
+  sp: 1e24,
+  oc: 1e27,
+  no: 1e30,
+  dc: 1e33,
+};
+
+function parseCoinAmountServer(raw) {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw >= 1 ? Math.min(1e33, Math.floor(raw)) : 0;
+  }
+  const cleaned = String(raw ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[,_\s]+/g, "");
+  if (!cleaned) return 0;
+  const match = cleaned.match(/^(\d+(?:\.\d+)?)\s*(dc|no|oc|sp|sx|qi|qn|qa|qd|t|b|m|k)?$/);
+  let val = 0;
+  if (match) {
+    const base = Number(match[1]);
+    const mult = match[2] ? SERVER_COIN_MULTIPLIERS[match[2]] || 1 : 1;
+    val = base * mult;
+  } else {
+    val = Number(cleaned);
+  }
+  if (!Number.isFinite(val) || val < 1) return 0;
+  return Math.min(1e33, Math.floor(val));
+}
+
+function getClanByChannelServer(ch) {
+  if (typeof ch !== "string" || !ch.startsWith("clan:") || typeof cookieClans === "undefined") {
+    return null;
+  }
+  const rawId = ch.slice(5).trim();
+  if (!rawId) return null;
+  return cookieClans.get(rawId) || cookieClans.get(rawId.toLowerCase()) || null;
+}
+
 function deliverCoinGrant({
   username = "",
   targetClientId = "",
@@ -6700,7 +6789,7 @@ function deliverCoinGrant({
   from = "admin",
   reason = "",
 }) {
-  const cleanAmount = Math.max(1, Math.min(10000000, Math.floor(Number(amount) || 0)));
+  const cleanAmount = Math.max(1, parseCoinAmountServer(amount));
   const grantId = `grant_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const cleanFrom = String(from || "admin").trim().slice(0, 40);
   const cleanReason = String(reason || "").trim().slice(0, 120);
@@ -7282,11 +7371,11 @@ app.post("/api/admin/give-coins", verifyAdmin, async (req, res) => {
   try {
     const rawTarget = String(req.body?.target || "all").trim();
     const rawUsername = String(req.body?.username || "").trim().replace(/^@/, "");
-    const amount = Math.floor(Number(req.body?.amount) || 0);
+    const amount = parseCoinAmountServer(req.body?.amount);
     const reason = String(req.body?.reason || "admin treasury gift").trim().slice(0, 120);
 
-    if (!Number.isFinite(amount) || amount < 1 || amount > 10000000) {
-      return res.status(400).json({ success: false, error: "Amount must be between 1 and 10,000,000" });
+    if (!Number.isFinite(amount) || amount < 1) {
+      return res.status(400).json({ success: false, error: "Amount must be at least 1 coin" });
     }
 
     let resolvedUsername = rawUsername;
@@ -7587,16 +7676,12 @@ app.post("/api/chat/gift", async (req, res) => {
       });
     }
 
-    // Default: Cookie Coins gift
-    const amount = Math.floor(Number(req.body?.amount) || 0);
-    const minAmount = isOwnerSender ? 1 : 10;
-    const maxAmount = isOwnerSender ? 1000000000 : 1000000;
-    if (!Number.isFinite(amount) || amount < minAmount || amount > maxAmount) {
+    // Default: Cookie Coins gift (no upper limit)
+    const amount = parseCoinAmountServer(req.body?.amount);
+    if (!Number.isFinite(amount) || amount < 1) {
       return res.status(400).json({
         success: false,
-        error: isOwnerSender
-          ? "Gift amount must be at least 1 coin"
-          : "Gift amount must be between 10 and 1,000,000 coins",
+        error: "Gift amount must be at least 1 coin",
       });
     }
 
@@ -9796,7 +9881,7 @@ function broadcastChatPayload(channel, eventPayload, extraUsernames = []) {
           .filter(Boolean)
       );
     } else if (ch.startsWith("clan:")) {
-      const clan = typeof cookieClans !== "undefined" ? cookieClans.get(ch.slice(5).trim().toLowerCase()) : null;
+      const clan = getClanByChannelServer(ch);
       targetSet = new Set(
         Array.isArray(clan?.members)
           ? clan.members.map((m) => String(m || "").trim().toLowerCase()).filter(Boolean)
@@ -10847,12 +10932,15 @@ app.post("/api/chat/send", async (req, res) => {
       if (!authUser) {
         return res.status(401).json({ success: false, error: "Sign in to CloudSync to send clan messages" });
       }
-      const clanId = sanitizedMsg.channel.slice(5).trim().toLowerCase();
-      const clan = typeof cookieClans !== "undefined" ? cookieClans.get(clanId) : null;
+      const clan = getClanByChannelServer(sanitizedMsg.channel);
       if (!clan) {
         return res.status(404).json({ success: false, error: "Clan not found" });
       }
-      if (!Array.isArray(clan.members) || !clan.members.includes(authUser.username.toLowerCase())) {
+      const senderLower = authUser.username.toLowerCase();
+      if (
+        !Array.isArray(clan.members) ||
+        !clan.members.some((m) => String(m || "").trim().toLowerCase() === senderLower)
+      ) {
         return res.status(403).json({ success: false, error: "You are not a member of this clan" });
       }
     } else if (!sanitizedMsg.channel.startsWith("voice:")) {
@@ -11045,7 +11133,7 @@ app.get("/api/chat/search", async (req, res) => {
       }
       if (ch.startsWith("clan:")) {
         if (!requesterLower) return false;
-        const clan = typeof cookieClans !== "undefined" ? cookieClans.get(ch.slice(5).trim().toLowerCase()) : null;
+        const clan = getClanByChannelServer(ch);
         return Boolean(clan && Array.isArray(clan.members) && clan.members.some((m) => String(m).toLowerCase() === requesterLower));
       }
       const def = chatChannels.find((c) => c.id === ch);
@@ -12191,11 +12279,16 @@ app.post("/api/chat/mod/delete-message", async (req, res) => {
     const targetMsg = idx >= 0 ? chatHistory[idx] : null;
     const isAuthor =
       Boolean(targetMsg && actor.usernameLower && targetMsg.author?.toLowerCase() === actor.usernameLower);
+    const targetClan =
+      targetMsg?.channel?.startsWith("clan:") ? getClanByChannelServer(targetMsg.channel) : null;
+    const isClanLeader = Boolean(
+      targetClan && actor.usernameLower && String(targetClan.owner || "").trim().toLowerCase() === actor.usernameLower
+    );
 
-    if (!actor.isMod && !isAuthor) {
+    if (!actor.isMod && !isAuthor && !isClanLeader) {
       return res.status(403).json({
         success: false,
-        error: "Only staff moderators or the message author can delete this message",
+        error: "Only staff moderators, clan leaders, or the message author can delete this message",
       });
     }
     if (targetMsg && (targetMsg.channel?.startsWith("dm:") || targetMsg.channel?.startsWith("group:")) && !isAuthor) {
@@ -13598,6 +13691,8 @@ function persistCookieClans() {
   try {
     const out = {};
     for (const [id, clan] of cookieClans.entries()) {
+      const cidLower = String(id || "").trim().toLowerCase();
+      if (!cidLower || deletedClanIds.has(cidLower) || isAutomatedTestClanServer(clan)) continue;
       if (clan && clan.id && Array.isArray(clan.members) && clan.members.length > 0) {
         out[id] = clan;
       }
@@ -13671,12 +13766,27 @@ function hydrateCommunityFeaturesFromKvMap(kvMap) {
 
   const clansObj = kvMap.cookie_clans_v1;
   if (clansObj && typeof clansObj === "object") {
+    let purgedAnyTestClan = false;
     for (const [cid, clan] of Object.entries(clansObj)) {
+      const cidLower = String(cid || "").trim().toLowerCase();
+      if (deletedClanIds.has(cidLower) || isAutomatedTestClanServer(clan)) {
+        cookieClans.delete(cid);
+        cookieClans.delete(cidLower);
+        purgedAnyTestClan = true;
+        continue;
+      }
       if (!clan || typeof clan !== "object" || !clan.id || !Array.isArray(clan.members)) continue;
       const existing = cookieClans.get(cid);
       if (!existing || (Number(clan.updatedAt) || 0) >= (Number(existing.updatedAt) || 0)) {
         cookieClans.set(cid, clan);
       }
+    }
+    if (purgedAnyTestClan) {
+      queueMicrotask(() => {
+        try {
+          persistCookieClans();
+        } catch {}
+      });
     }
   }
 
@@ -13728,7 +13838,9 @@ function findUserClanServer(usernameLower) {
   const uk = String(usernameLower || "").trim().toLowerCase();
   if (!uk) return null;
   const ranked = getRankedClansArrayServer();
-  return ranked.find((c) => c.members.includes(uk)) || null;
+  return (
+    ranked.find((c) => c.members.some((m) => String(m || "").trim().toLowerCase() === uk)) || null
+  );
 }
 
 function getUserClanBadgeServer(usernameLower) {
@@ -14170,6 +14282,7 @@ app.post("/api/clans/leave", async (req, res) => {
     }
     if (clan.members.length === 0) {
       cookieClans.delete(foundId);
+      deletedClanIds.add(String(foundId).trim().toLowerCase());
     } else if (clan.owner === userKey) {
       clan.owner = clan.officers?.[0] || clan.members[0];
     }
@@ -14194,13 +14307,17 @@ app.post("/api/clans/donate", async (req, res) => {
       return res.status(401).json({ success: false, error: "Sign in to CloudSync to donate to your clan" });
     }
     const userKey = authUser.username.toLowerCase();
-    const amount = Math.floor(Number(req.body?.amount) || 0);
-    if (amount < 10 || amount > 50000) {
-      return res.status(400).json({ success: false, error: "Donation must be between 10 and 50,000 coins" });
+    const amount = parseCoinAmountServer(req.body?.amount);
+    if (!Number.isFinite(amount) || amount < 1) {
+      return res.status(400).json({ success: false, error: "Donation must be at least 1 coin" });
     }
     let targetClan = null;
     for (const c of cookieClans.values()) {
-      if (c && Array.isArray(c.members) && c.members.includes(userKey)) {
+      if (
+        c &&
+        Array.isArray(c.members) &&
+        c.members.some((m) => String(m || "").trim().toLowerCase() === userKey)
+      ) {
         targetClan = c;
         break;
       }
@@ -14208,9 +14325,9 @@ app.post("/api/clans/donate", async (req, res) => {
     if (!targetClan) {
       return res.status(400).json({ success: false, error: "Join a clan first" });
     }
-    targetClan.bankCoins = (Number(targetClan.bankCoins) || 0) + amount;
-    // Donating coins boosts clan XP (1 XP per 2 coins donated)
-    const bonusXp = Math.max(5, Math.floor(amount / 2));
+    targetClan.bankCoins = Math.min(1e33, (Number(targetClan.bankCoins) || 0) + amount);
+    // Donating coins boosts clan XP (1 XP per 2 coins donated, capped per donation to prevent overflow)
+    const bonusXp = Math.min(50000, Math.max(1, Math.floor(amount / 2)));
     targetClan.xp = (Number(targetClan.xp) || 0) + bonusXp;
     targetClan.memberXp = targetClan.memberXp || {};
     targetClan.memberXp[userKey] = (Number(targetClan.memberXp[userKey]) || 0) + bonusXp;
@@ -14236,9 +14353,37 @@ app.post("/api/clans/manage", async (req, res) => {
       return res.status(401).json({ success: false, error: "Unauthorized" });
     }
     const actorKey = authUser.username.toLowerCase();
+    const { action, targetUsername, isOpen, description, color, clanId } = req.body || {};
+    if (action === "admin-delete") {
+      if (!isUserAdminOrOwner(authUser.username)) {
+        return res.status(403).json({ success: false, error: "Only site owners can delete clans" });
+      }
+      const targetId = String(clanId || "").trim();
+      const targetIdLower = targetId.toLowerCase();
+      if (!targetId) {
+        return res.status(400).json({ success: false, error: "clanId required" });
+      }
+      cookieClans.delete(targetId);
+      cookieClans.delete(targetIdLower);
+      deletedClanIds.add(targetIdLower);
+      persistCookieClans();
+      await flushKvKeyToSqliteAndSupabaseAsync("cookie_clans_v1", Object.fromEntries(cookieClans), {
+        awaitRemote: false,
+      }).catch(() => {});
+      broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+      return res.json({
+        success: true,
+        clan: getUserClanSummaryServer(actorKey),
+        clans: getPublicClansListServer(),
+      });
+    }
     let clan = null;
     for (const c of cookieClans.values()) {
-      if (c && Array.isArray(c.members) && c.members.includes(actorKey)) {
+      if (
+        c &&
+        Array.isArray(c.members) &&
+        c.members.some((m) => String(m || "").trim().toLowerCase() === actorKey)
+      ) {
         clan = c;
         break;
       }
@@ -14251,7 +14396,6 @@ app.post("/api/clans/manage", async (req, res) => {
     if (!isOfficer) {
       return res.status(403).json({ success: false, error: "Only clan leaders & officers can manage the clan" });
     }
-    const { action, targetUsername, isOpen, description, color } = req.body || {};
     if (action === "kick") {
       const tk = String(targetUsername || "").trim().toLowerCase();
       if (!tk || tk === clan.owner || (!isOwner && clan.officers?.includes(tk))) {

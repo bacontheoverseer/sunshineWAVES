@@ -5,7 +5,10 @@ dotenv.config({ quiet: true });
 
 const { Pool } = pg;
 
-const rawUrl = (process.env.AIVEN_DATABASE_URL || "").trim();
+const rawUrl =
+  String(process.env.USE_SUPABASE_CLOUDSYNC || "").trim().toLowerCase() === "false"
+    ? ""
+    : (process.env.AIVEN_DATABASE_URL || "").trim();
 export const isAivenConfigured = Boolean(rawUrl);
 
 const POOL_DEFAULTS = {

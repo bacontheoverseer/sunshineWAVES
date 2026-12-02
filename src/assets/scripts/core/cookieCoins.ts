@@ -321,12 +321,90 @@ export function getActiveUser(): string {
   return "guest";
 }
 
+export const COIN_SHORTHAND_SUFFIXES: ReadonlyArray<{ v: number; s: string }> = [
+  { v: 1e33, s: "dc" },
+  { v: 1e30, s: "no" },
+  { v: 1e27, s: "oc" },
+  { v: 1e24, s: "sp" },
+  { v: 1e21, s: "sx" },
+  { v: 1e18, s: "qi" },
+  { v: 1e15, s: "qa" },
+  { v: 1e12, s: "t" },
+];
+
+const COIN_INPUT_MULTIPLIERS: Record<string, number> = {
+  k: 1e3,
+  m: 1e6,
+  b: 1e9,
+  t: 1e12,
+  qa: 1e15,
+  qd: 1e15,
+  qi: 1e18,
+  qn: 1e18,
+  sx: 1e21,
+  sp: 1e24,
+  oc: 1e27,
+  no: 1e30,
+  dc: 1e33,
+};
+
+/**
+ * Formats Cookie Coins with comma separators below 1 trillion and compact suffixes (`1t`, `1.5t`, `1qa`, ...) starting at 1 trillion.
+ */
+export function formatCookieCoins(amount: number): string {
+  const n = Number(amount);
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  const whole = Math.floor(n);
+  if (whole < 1_000_000_000_000) {
+    return whole.toLocaleString();
+  }
+  if (whole >= 1e36) {
+    return whole.toExponential(2).replace("+", "");
+  }
+  for (const tier of COIN_SHORTHAND_SUFFIXES) {
+    if (whole >= tier.v) {
+      const scaled = whole / tier.v;
+      const formatted =
+        scaled >= 100
+          ? String(Math.floor(scaled))
+          : scaled.toFixed(2).replace(/\.?0+$/, "");
+      return `${formatted}${tier.s}`;
+    }
+  }
+  return whole.toLocaleString();
+}
+
+/**
+ * Parses a numeric or shorthand Cookie Coin amount (`500`, `50k`, `1.5m`, `1t`, `2qa`, etc.). Returns 0 when invalid.
+ */
+export function parseCoinAmountInput(raw: string | number): number {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw >= 1 ? Math.min(1e33, Math.floor(raw)) : 0;
+  }
+  const cleaned = String(raw ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[,_\s]+/g, "");
+  if (!cleaned) return 0;
+  const match = cleaned.match(/^(\d+(?:\.\d+)?)\s*(dc|no|oc|sp|sx|qi|qn|qa|qd|t|b|m|k)?$/);
+  let val = 0;
+  if (match) {
+    const base = Number(match[1]);
+    const mult = match[2] ? COIN_INPUT_MULTIPLIERS[match[2]] || 1 : 1;
+    val = base * mult;
+  } else {
+    val = Number(cleaned);
+  }
+  if (!Number.isFinite(val) || val < 1) return 0;
+  return Math.min(1e33, Math.floor(val));
+}
+
 export function getCookieCoins(): number {
   try {
     const raw = localStorage.getItem(COINS_STORAGE_KEY);
-    if (raw !== null) {
-      const n = parseInt(raw, 10);
-      if (!Number.isNaN(n)) return Math.max(0, n);
+    if (raw !== null && raw.trim() !== "") {
+      const n = Number(raw);
+      if (Number.isFinite(n)) return Math.max(0, Math.floor(n));
     }
     localStorage.setItem(COINS_STORAGE_KEY, "150");
     return 150;
@@ -336,7 +414,9 @@ export function getCookieCoins(): number {
 }
 
 export function setCookieCoins(nextBalance: number): number {
-  const clean = Math.max(0, Math.floor(nextBalance));
+  const clean = Number.isFinite(nextBalance)
+    ? Math.max(0, Math.min(1e33, Math.floor(nextBalance)))
+    : 0;
   try {
     localStorage.setItem(COINS_STORAGE_KEY, String(clean));
   } catch {}
@@ -348,7 +428,7 @@ export function addCookieCoins(amount: number, toastReason?: string): number {
   const current = getCookieCoins();
   const next = setCookieCoins(current + Math.max(0, Math.floor(amount)));
   if (toastReason && amount > 0) {
-    notifyToast(`+${Math.floor(amount)} cookie coins · ${toastReason}`, "success");
+    notifyToast(`+${formatCookieCoins(Math.floor(amount))} cookie coins · ${toastReason}`, "success");
   }
   return next;
 }

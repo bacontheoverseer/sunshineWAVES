@@ -16,9 +16,11 @@ import {
 } from "../core/liveClient.ts";
 import {
   awardChatMessageCoins,
+  formatCookieCoins,
   formatPlayTime,
   getCookieCoins,
   isCookieMasterActive,
+  parseCoinAmountInput,
   spendCookieCoins,
 } from "../core/cookieCoins.ts";
 import { awardGamePassXp } from "../core/gamePass.ts";
@@ -1119,7 +1121,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
                     </>
                   ) : (
                     <>
-                      <i class="fa-solid fa-coins"></i> {(Number(msg.gift.amount) || 0).toLocaleString()} cookie coins
+                      <i class="fa-solid fa-coins"></i> {formatCookieCoins(Number(msg.gift.amount) || 0)} cookie coins
                     </>
                   )}
                 </div>
@@ -3279,7 +3281,7 @@ export default function ChatModal() {
           (msg.gift
             ? msg.gift.type === "cookie_master"
               ? `gifted 1 month of cookie master to @${msg.gift.to}`
-              : `gifted ${(Number(msg.gift.amount) || 0).toLocaleString()} coins to @${msg.gift.to}`
+              : `gifted ${formatCookieCoins(Number(msg.gift.amount) || 0)} coins to @${msg.gift.to}`
             : msg.gifUrl
               ? "[gif]"
               : "");
@@ -4142,14 +4144,13 @@ export default function ChatModal() {
       let cost = 0;
       let parsedAmount = 0;
       if (giftTab === "coins") {
-        parsedAmount = Math.floor(Number(giftAmount) || 0);
+        parsedAmount = parseCoinAmountInput(giftAmount);
         const minAmt = isOwner ? 1 : 10;
-        const maxAmt = isOwner ? 1000000000 : 1000000;
-        if (parsedAmount < minAmt || parsedAmount > maxAmt) {
+        if (parsedAmount < minAmt) {
           notifyToast(
             isOwner
-              ? "enter a gift amount of at least 1 coin"
-              : "gift amount must be between 10 and 1,000,000 coins",
+              ? "enter a valid coin amount (e.g. 100, 50k, 1t)"
+              : "gift amount must be at least 10 coins (e.g. 10, 5k, 1m, 1t)",
             "error",
           );
           return;
@@ -4160,7 +4161,7 @@ export default function ChatModal() {
       }
 
       if (cost > 0 && !spendCookieCoins(cost)) {
-        notifyToast(`not enough cookie coins (need ${cost.toLocaleString()})`, "error");
+        notifyToast(`not enough cookie coins (need ${formatCookieCoins(cost)})`, "error");
         return;
       }
 
@@ -4202,7 +4203,7 @@ export default function ChatModal() {
         notifyToast(
           giftTab === "cookie_master"
             ? `gifted 1 month of cookie master to @${data.recipient || recipient}!`
-            : `gifted ${parsedAmount.toLocaleString()} cookie coins to @${data.recipient || recipient}!`,
+            : `gifted ${formatCookieCoins(parsedAmount)} cookie coins to @${data.recipient || recipient}!`,
           "success",
         );
         setGiftNote("");
@@ -5375,6 +5376,7 @@ export default function ChatModal() {
         icon: selfClan?.icon || "fa-shield-halved",
         isDm: false,
         isGroup: false,
+        isClan: true,
         isVoice: false,
         groupDef: null,
         desc: selfClan
@@ -5390,6 +5392,7 @@ export default function ChatModal() {
         icon: "fa-user-group",
         isDm: false,
         isGroup: true,
+        isClan: false,
         isVoice: false,
         groupDef: grp,
         desc: grp
@@ -5425,6 +5428,7 @@ export default function ChatModal() {
         icon: "fa-at",
         isDm: true,
         isGroup: false,
+        isClan: false,
         isVoice: false,
         groupDef: null as ChatGroupDef | null,
         desc: dmDesc,
@@ -5436,6 +5440,7 @@ export default function ChatModal() {
         ...voiceFound,
         isDm: false,
         isGroup: false,
+        isClan: false,
         isVoice: true,
         groupDef: null as ChatGroupDef | null,
         desc: `voice & text lounge · ${voiceFound.name}`,
@@ -5447,6 +5452,7 @@ export default function ChatModal() {
         ...foundTextChannel,
         isDm: false,
         isGroup: false,
+        isClan: false,
         isVoice: false,
         groupDef: null as ChatGroupDef | null,
         desc:
@@ -5463,6 +5469,7 @@ export default function ChatModal() {
       icon: "fa-hashtag",
       isDm: false,
       isGroup: false,
+      isClan: false,
       isVoice: false,
       groupDef: null as ChatGroupDef | null,
       desc: "",
@@ -5550,7 +5557,7 @@ export default function ChatModal() {
     [chatChannels, activeChannel]
   );
   const canTypeInActiveChannel = useMemo(() => {
-    if (activeChannelDef.isDm || activeChannelDef.isGroup || activeChannelDef.isVoice) return true;
+    if (activeChannelDef.isDm || activeChannelDef.isGroup || activeChannelDef.isClan || activeChannelDef.isVoice) return true;
     if (!activeChannelCfg) return true;
     if (activeChannelCfg.visibility === "staff" && !isStaffUser) return false;
     if (activeChannelCfg.writeAccess === "staff" && !isStaffUser) return false;
@@ -5561,6 +5568,7 @@ export default function ChatModal() {
     if (
       !activeChannel.startsWith("dm:") &&
       !activeChannel.startsWith("group:") &&
+      !activeChannel.startsWith("clan:") &&
       !activeChannel.startsWith("voice:")
     ) {
       const stillVisible = visibleChannels.some((c) => c.id === activeChannel);
@@ -6268,7 +6276,11 @@ export default function ChatModal() {
                 <button
                   type="button"
                   class={`chat-channel-item ${activeChannel === `clan:${selfClan.id}` ? "active" : ""}`}
-                  onClick={() => setActiveChannel(`clan:${selfClan.id}`)}
+                  onClick={() => {
+                    const clanCh = `clan:${selfClan.id}`;
+                    setActiveChannel(clanCh);
+                    setUnreadCounts((prev) => ({ ...prev, [clanCh]: 0 }));
+                  }}
                 >
                   <div class="chat-channel-item-left">
                     <i
@@ -6279,6 +6291,9 @@ export default function ChatModal() {
                       [{selfClan.tag}] {selfClan.name}
                     </span>
                   </div>
+                  {(unreadCounts[`clan:${selfClan.id}`] || 0) > 0 && (
+                    <span class="chat-unread-badge">{unreadCounts[`clan:${selfClan.id}`]}</span>
+                  )}
                   <span class="chat-group-count">#{selfClan.rank}</span>
                 </button>
               ) : (
@@ -7153,7 +7168,7 @@ export default function ChatModal() {
                 <p>
                   {activeChannelDef.isDm
                     ? `no messages with @${activeChannelDef.name} yet`
-                    : activeChannelDef.isGroup
+                    : activeChannelDef.isGroup || activeChannelDef.isClan
                     ? `no messages in ${activeChannelDef.name} yet`
                     : `no messages in #${activeChannelDef.name} yet`}
                 </p>
@@ -7193,9 +7208,17 @@ export default function ChatModal() {
                     ? msg.avatarColor
                     : stringToColor(msg.author);
                 const authorRole = authorMeta?.role || msg.role || "member";
+                const isClanOwnerHere = Boolean(
+                  cloudUser &&
+                    activeChannel.startsWith("clan:") &&
+                    selfClan &&
+                    `clan:${selfClan.id}` === activeChannel &&
+                    selfClan.owner.toLowerCase() === cloudUser.toLowerCase()
+                );
                 const canDeleteMsg = Boolean(
                   cloudUser &&
                     (isSelf ||
+                      isClanOwnerHere ||
                       (!activeChannel.startsWith("dm:") &&
                         !activeChannel.startsWith("group:") &&
                         (selfRole === "owner" || selfRole === "mod")))
@@ -7481,6 +7504,8 @@ export default function ChatModal() {
                         ? "add a caption or press enter to send photo..."
                         : activeChannelDef.isDm
                         ? `message @${activeChannelDef.name}...`
+                        : activeChannelDef.isGroup || activeChannelDef.isClan
+                        ? `message ${activeChannelDef.name}...`
                         : `message #${activeChannelDef.name}...`
                     }
                     value={inputText}
@@ -7693,7 +7718,7 @@ export default function ChatModal() {
                   </span>
                   <span class="chat-gift-balance-pill">
                     <i class={`fa-solid ${isOwnerUser ? "fa-infinity" : "fa-coins"}`}></i>
-                    {isOwnerUser ? "unlimited" : `${myCoinBalance.toLocaleString()} coins`}
+                    {isOwnerUser ? "unlimited" : `${formatCookieCoins(myCoinBalance)} coins`}
                   </span>
                 </div>
 
@@ -7734,23 +7759,21 @@ export default function ChatModal() {
                 {giftTab === "coins" ? (
                   <>
                     <div class="chat-gift-presets">
-                      {(isOwnerUser ? [100, 1000, 5000, 10000, 50000] : [50, 100, 250, 500, 1000]).map((amt) => (
+                      {(isOwnerUser ? ["1000", "50k", "1m", "1b", "1t"] : ["50", "250", "1k", "10k", "100k"]).map((preset) => (
                         <button
-                          key={amt}
+                          key={preset}
                           type="button"
-                          class={`chat-gift-preset-btn${Number(giftAmount) === amt ? " active" : ""}`}
-                          onClick={() => setGiftAmount(String(amt))}
+                          class={`chat-gift-preset-btn${parseCoinAmountInput(giftAmount) === parseCoinAmountInput(preset) ? " active" : ""}`}
+                          onClick={() => setGiftAmount(preset)}
                         >
-                          {amt.toLocaleString()}
+                          {preset}
                         </button>
                       ))}
                     </div>
                     <input
-                      type="number"
-                      min={isOwnerUser ? 1 : 10}
-                      max={isOwnerUser ? 1000000000 : 1000000}
+                      type="text"
                       class="chat-gift-input"
-                      placeholder="custom coin amount..."
+                      placeholder="custom amount (e.g. 500, 25m, 1t)..."
                       value={giftAmount}
                       onInput={(e) => setGiftAmount((e.target as HTMLInputElement).value)}
                     />
@@ -7786,7 +7809,7 @@ export default function ChatModal() {
                     ? "sending gift..."
                     : giftTab === "cookie_master"
                     ? `gift 1 mo cookie master${isOwnerUser ? "" : ` (${GIFT_COOKIE_MASTER_COST.toLocaleString()} coins)`}`
-                    : `send ${(Math.max(0, Math.floor(Number(giftAmount) || 0))).toLocaleString()} coins`}
+                    : `send ${formatCookieCoins(parseCoinAmountInput(giftAmount))} coins`}
                 </button>
               </form>
             )}
@@ -9386,6 +9409,7 @@ export default function ChatModal() {
         {showClansModal && (
           <CookieClansModal
             cloudUser={cloudUser}
+            isSiteOwner={isOwnerUser}
             onClose={() => setShowClansModal(false)}
             onOpenClanChat={(clan) => {
               setSelfClan(clan);

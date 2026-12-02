@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "preact/hooks";
-import { getCookieCoins, isCookieMasterActive } from "../core/cookieCoins.ts";
+import { formatCookieCoins, getCookieCoins, isCookieMasterActive } from "../core/cookieCoins.ts";
 import { isChromebookModeEnabled } from "../core/chromebookMode.ts";
 import {
   type ProfileCustomization,
@@ -243,11 +243,11 @@ export default function TopBar() {
           href="#"
           id="shop-btn"
           class="text-icon-btn"
-          title="Cookie Shop — Spend Cookie Coins on 1x Targeted Trolls"
+          title={`Cookie Shop — ${coins.toLocaleString()} Cookie Coins`}
           style={{ fontSize: "13px", padding: "10px 14px" }}
         >
           <i class="fa-solid fa-cookie-bite"></i>
-          <span>shop · {coins}</span>
+          <span>shop · {formatCookieCoins(coins)}</span>
         </a>
       </div>
       <div id="top-right-stuff">

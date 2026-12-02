@@ -3,6 +3,7 @@ import { showHomeView, store } from "../state/store.ts";
 import { moderateChatMessage } from "../core/contentFilter.ts";
 import { awardGamePassXp } from "../core/gamePass.ts";
 import {
+  formatCookieCoins,
   getCookieCoins,
   addCookieCoins,
   spendCookieCoins,
@@ -4351,10 +4352,10 @@ export default function GameStudioPage() {
               hide();
               (window as any).showShopMenu?.();
             }}
-            title="Open Cookie Shop"
+            title={`Open Cookie Shop (${coins.toLocaleString()} Cookie Coins)`}
           >
             <i class="fa-solid fa-cookie-bite"></i>
-            <span>{coins} coins</span>
+            <span>{formatCookieCoins(coins)} coins</span>
           </button>
         </div>
       </div>

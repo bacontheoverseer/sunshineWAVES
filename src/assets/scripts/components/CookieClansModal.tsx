@@ -1,5 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from "preact/hooks";
-import { getCookieCoins, spendCookieCoins } from "../core/cookieCoins.ts";
+import {
+  formatCookieCoins,
+  getCookieCoins,
+  parseCoinAmountInput,
+  spendCookieCoins,
+} from "../core/cookieCoins.ts";
 
 export interface ClanBadgeInfo {
   id: string;
@@ -105,12 +110,14 @@ export function ClanTagPill({
 
 export function CookieClansModal({
   cloudUser,
+  isSiteOwner = false,
   onClose,
   onOpenClanChat,
   onOpenUserProfile,
   onClanStateChanged,
 }: {
   cloudUser: string | null;
+  isSiteOwner?: boolean;
   onClose: () => void;
   onOpenClanChat: (clan: CookieClanSummary) => void;
   onOpenUserProfile: (username: string) => void;
@@ -145,8 +152,9 @@ export function CookieClansModal({
   const [editIcon, setEditIcon] = useState("fa-shield-halved");
 
   // Donate state
-  const [donateAmount, setDonateAmount] = useState(50);
+  const [donateInput, setDonateInput] = useState("100");
   const [myCoins, setMyCoins] = useState(() => getCookieCoins());
+  const parsedDonateAmount = parseCoinAmountInput(donateInput);
 
   const onClanStateChangedRef = useRef(onClanStateChanged);
   onClanStateChangedRef.current = onClanStateChanged;
@@ -318,9 +326,13 @@ export function CookieClansModal({
     if (busy || !myClan) return;
     setErrorMsg("");
     setSuccessMsg("");
-    const amt = Math.max(10, Math.min(50000, Math.floor(Number(donateAmount) || 0)));
-    if (getCookieCoins() < amt) {
-      setErrorMsg(`Not enough Cookie Coins (balance: ${getCookieCoins()}).`);
+    const amt = parseCoinAmountInput(donateInput);
+    if (amt < 1) {
+      setErrorMsg("Enter a valid coin amount (e.g. 250, 50k, 1t).");
+      return;
+    }
+    if (!isSiteOwner && getCookieCoins() < amt) {
+      setErrorMsg(`Not enough Cookie Coins (balance: ${formatCookieCoins(getCookieCoins())}).`);
       return;
     }
     setBusy(true);
@@ -332,13 +344,17 @@ export function CookieClansModal({
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
-        spendCookieCoins(amt);
-        setMyCoins(getCookieCoins());
+        if (!isSiteOwner) {
+          spendCookieCoins(amt);
+          setMyCoins(getCookieCoins());
+        }
         const nextList = Array.isArray(data.clans) ? data.clans : clans;
         setMyClan(data.clan || null);
         setClans(nextList);
         notifyParent(data.clan || null, nextList, true);
-        setSuccessMsg(`Donated ${amt} coins to clan bank (+${data.bonusXp || 0} Clan XP)!`);
+        setSuccessMsg(
+          `Added ${formatCookieCoins(amt)} coins to clan bank (+${(data.bonusXp || 0).toLocaleString()} Clan XP)!`
+        );
       } else {
         setErrorMsg(data?.error || "Donation failed");
       }
@@ -425,6 +441,34 @@ export function CookieClansModal({
         setErrorMsg(data?.error || "Could not kick member");
       }
     } catch {}
+    setBusy(false);
+  };
+
+  const handleAdminDeleteClan = async (clanId: string, clanName: string) => {
+    if (busy || !isSiteOwner) return;
+    setErrorMsg("");
+    setSuccessMsg("");
+    setBusy(true);
+    try {
+      const res = await fetch("/api/clans/manage", {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ action: "admin-delete", clanId }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        const nextList = Array.isArray(data.clans) ? data.clans : clans.filter((x) => x.id !== clanId);
+        const nextMine = data.clan ?? (myClan?.id === clanId ? null : myClan);
+        setMyClan(nextMine);
+        setClans(nextList);
+        notifyParent(nextMine, nextList, true);
+        setSuccessMsg(`Deleted clan "${clanName}".`);
+      } else {
+        setErrorMsg(data?.error || "Could not delete clan");
+      }
+    } catch {
+      setErrorMsg("Network error");
+    }
     setBusy(false);
   };
 
@@ -730,7 +774,7 @@ export function CookieClansModal({
                           <div style={{ textAlign: "right", fontSize: "11.5px" }}>
                             <div style={{ fontWeight: 700, color: "#fde047" }}>{c.xp.toLocaleString()} XP</div>
                             <div style={{ color: "var(--color-sublabel)", fontSize: "10.5px" }}>
-                              Bank: {c.bankCoins.toLocaleString()} coins
+                              Bank: {formatCookieCoins(c.bankCoins)} coins
                             </div>
                           </div>
                           {isMine ? (
@@ -763,6 +807,21 @@ export function CookieClansModal({
                             >
                               {c.members.length >= 15 ? "Full" : !c.isOpen ? "Closed" : "Member"}
                             </span>
+                          )}
+                          {isSiteOwner && (
+                            <button
+                              type="button"
+                              class="chat-header-btn"
+                              title={`Owner: delete [${c.tag}] ${c.name}`}
+                              disabled={busy}
+                              style={{ color: "#f87171", borderColor: "rgba(239,68,68,0.35)" }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleAdminDeleteClan(c.id, c.name);
+                              }}
+                            >
+                              <i class="fa-solid fa-trash"></i>
+                            </button>
                           )}
                         </div>
                       </div>
@@ -1040,31 +1099,55 @@ export function CookieClansModal({
                 <div>
                   <div style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-primary)" }}>
                     <i class="fa-solid fa-vault" style={{ color: "#facc15", marginRight: "6px" }}></i>
-                    Clan Bank: {myClan.bankCoins.toLocaleString()} coins
+                    Clan Bank: {formatCookieCoins(myClan.bankCoins)} coins
                   </div>
                   <div style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
-                    Donate Cookie Coins (your balance: {myCoins.toLocaleString()}) — every 2 coins adds +1 Clan XP.
+                    Add any custom amount (your balance:{" "}
+                    {isSiteOwner ? "unlimited (owner)" : formatCookieCoins(myCoins)}) — supports 50k, 10m, 1t, etc.
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
-                  {[25, 100, 250].map((preset) => (
+                  {["100", "1k", "10k", ...(isSiteOwner ? ["1m", "1t"] : [])].map((preset) => (
                     <button
                       key={preset}
                       type="button"
-                      class={`chat-header-btn ${donateAmount === preset ? "voice-active" : ""}`}
-                      onClick={() => setDonateAmount(preset)}
+                      class={`chat-header-btn ${parsedDonateAmount === parseCoinAmountInput(preset) ? "voice-active" : ""}`}
+                      onClick={() => setDonateInput(preset)}
                     >
                       {preset}
                     </button>
                   ))}
+                  {!isSiteOwner && myCoins > 0 && (
+                    <button
+                      type="button"
+                      class={`chat-header-btn ${parsedDonateAmount === myCoins ? "voice-active" : ""}`}
+                      onClick={() => setDonateInput(String(myCoins))}
+                    >
+                      Max
+                    </button>
+                  )}
+                  <input
+                    type="text"
+                    class="chat-mod-input"
+                    placeholder="Custom (e.g. 500, 50k, 1t)"
+                    value={donateInput}
+                    onInput={(e) => setDonateInput((e.target as HTMLInputElement).value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleDonate();
+                      }
+                    }}
+                    style={{ width: "155px", padding: "6px 10px", fontSize: "12px" }}
+                  />
                   <button
                     type="button"
                     class="chat-auth-login-btn"
-                    disabled={busy || myCoins < donateAmount}
+                    disabled={busy || parsedDonateAmount < 1 || (!isSiteOwner && myCoins < parsedDonateAmount)}
                     style={{ padding: "6px 12px", fontSize: "12px" }}
                     onClick={() => void handleDonate()}
                   >
-                    Donate {donateAmount} coins
+                    {parsedDonateAmount >= 1 ? `Add ${formatCookieCoins(parsedDonateAmount)} coins` : "Add coins"}
                   </button>
                 </div>
               </div>
@@ -1159,7 +1242,7 @@ export function CookieClansModal({
             <form onSubmit={handleCreateClan} style={{ display: "flex", flexDirection: "column", gap: "11px" }}>
               <div style={{ fontSize: "12px", color: "var(--color-sublabel)", lineHeight: 1.4 }}>
                 Founding a Cookie Clan costs <strong>100 Cookie Coins</strong> (your balance:{" "}
-                <strong>{myCoins.toLocaleString()}</strong>). Your <code>[TAG]</code> appears next to every member's name in chat and leaderboards.
+                <strong>{formatCookieCoins(myCoins)}</strong>). Your <code>[TAG]</code> appears next to every member's name in chat and leaderboards.
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: "10px" }}>
                 <div>

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "preact/hooks";
 import "../../css/admin.css";
 import { playAudioUrl, clearChaosEffects, normalizeSoundUrl } from "../core/liveClient";
+import { formatCookieCoins, parseCoinAmountInput } from "../core/cookieCoins";
 import { ADMIN_VISUAL_TROLLS, type TrollCategory } from "../core/visualTrolls";
 import { StaffManagerContent } from "./StaffManagerModal";
 import OxiumAdminTab from "./OxiumAdminTab";
@@ -586,9 +587,9 @@ export default function AdminPanel() {
   const handleGiveCoins = async (e?: Event) => {
     if (e) e.preventDefault();
     if (!adminKey || grantingCoins) return;
-    const parsedAmount = Math.floor(Number(coinAmount) || 0);
-    if (parsedAmount < 1 || parsedAmount > 10000000) {
-      toast("error", "enter an amount between 1 and 10,000,000");
+    const parsedAmount = parseCoinAmountInput(coinAmount);
+    if (parsedAmount < 1) {
+      toast("error", "enter a valid coin amount (e.g. 50000, 10m, 1t)");
       return;
     }
     setGrantingCoins(true);
@@ -616,7 +617,7 @@ export default function AdminPanel() {
         : `delivered to ${data.delivered} session(s)`;
       toast(
         "success",
-        `granted +${parsedAmount.toLocaleString()} coins to ${data.targetLabel} (${deliveryNote})`,
+        `granted +${formatCookieCoins(parsedAmount)} coins to ${data.targetLabel} (${deliveryNote})`,
       );
       setCoinUsernameOverride("");
     } catch {
@@ -1496,24 +1497,22 @@ export default function AdminPanel() {
                         coin amount
                       </label>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "8px" }}>
-                        {[100, 500, 1000, 5000, 25000, 100000].map((preset) => (
+                        {["500", "5k", "50k", "1m", "1t"].map((preset) => (
                           <button
                             key={preset}
                             type="button"
-                            class={Number(coinAmount) === preset ? "admin-btn-primary" : "admin-btn-secondary"}
+                            class={parseCoinAmountInput(coinAmount) === parseCoinAmountInput(preset) ? "admin-btn-primary" : "admin-btn-secondary"}
                             style={{ padding: "5px 11px", fontSize: "11.5px", borderRadius: "999px" }}
-                            onClick={() => setCoinAmount(String(preset))}
+                            onClick={() => setCoinAmount(preset)}
                           >
-                            +{preset.toLocaleString()}
+                            +{preset}
                           </button>
                         ))}
                       </div>
                       <input
-                        type="number"
-                        min={1}
-                        max={10000000}
+                        type="text"
                         class="admin-input"
-                        placeholder="custom coin amount..."
+                        placeholder="custom coin amount (e.g. 50000, 10m, 1t)..."
                         value={coinAmount}
                         onInput={(e) => setCoinAmount((e.target as HTMLInputElement).value)}
                       />
@@ -1543,7 +1542,7 @@ export default function AdminPanel() {
                         <i class={`fa-solid ${grantingCoins ? "fa-spinner fa-spin" : "fa-coins"}`} />{" "}
                         {grantingCoins
                           ? "granting..."
-                          : `give ${(Math.max(0, Math.floor(Number(coinAmount) || 0))).toLocaleString()} coins to ${
+                          : `give ${formatCookieCoins(parseCoinAmountInput(coinAmount))} coins to ${
                               coinUsernameOverride.trim()
                                 ? `@${coinUsernameOverride.trim().replace(/^@/, "")}`
                                 : selectedTargetLabel
@@ -1555,7 +1554,7 @@ export default function AdminPanel() {
                         disabled={grantingCoins}
                         style={{ padding: "9px 14px", borderRadius: "999px" }}
                         onClick={async () => {
-                          const amt = Math.max(1, Math.floor(Number(coinAmount) || 500));
+                          const amt = Math.max(1, parseCoinAmountInput(coinAmount) || 500);
                           setGrantingCoins(true);
                           try {
                             const res = await fetch("/api/admin/give-coins", {
@@ -1565,7 +1564,7 @@ export default function AdminPanel() {
                             });
                             const data = await res.json().catch(() => null);
                             if (res.ok && data?.success) {
-                              toast("success", `rained +${amt.toLocaleString()} coins on everyone online!`);
+                              toast("success", `rained +${formatCookieCoins(amt)} coins on everyone online!`);
                             } else {
                               toast("error", data?.error || "failed to rain coins");
                             }

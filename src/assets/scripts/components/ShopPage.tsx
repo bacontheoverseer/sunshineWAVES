@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "preact/hooks";
 import { showHomeView } from "../state/store.ts";
 import {
+  formatCookieCoins,
   getCookieCoins,
   spendCookieCoins,
   getActiveUser,
@@ -672,9 +673,10 @@ export default function ShopPage() {
           <div
             class="studio-tab-btn active"
             style={{ cursor: "default", fontWeight: 600 }}
+            title={`${coins.toLocaleString()} Cookie Coins`}
           >
             <i class="fa-solid fa-coins"></i>
-            <span>{coins.toLocaleString()} coins</span>
+            <span>{formatCookieCoins(coins)} coins</span>
           </div>
 
           <button

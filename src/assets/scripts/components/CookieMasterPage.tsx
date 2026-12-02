@@ -6,6 +6,7 @@ import {
   CookieMasterState,
   canClaimDailyMasterCoins,
   claimDailyMasterCoins,
+  formatCookieCoins,
   formatDurationCompact,
   getActiveUser,
   getCookieCoins,
@@ -703,9 +704,10 @@ export default function CookieMasterPage() {
           <div
             class="studio-tab-btn active"
             style={{ cursor: "default", fontWeight: 600 }}
+            title={`${coins.toLocaleString()} Cookie Coins`}
           >
             <i class="fa-solid fa-coins"></i>
-            <span>{coins.toLocaleString()} coins</span>
+            <span>{formatCookieCoins(coins)} coins</span>
           </div>
 
           <div
