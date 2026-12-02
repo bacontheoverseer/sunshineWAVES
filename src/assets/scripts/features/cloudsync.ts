@@ -874,10 +874,9 @@ export class CloudSync {
             window.location.reload();
           } else {
             try {
-              const restoredCoins = Math.max(
-                0,
-                parseInt(localStorage.getItem("cookie_coins_balance_v1") || "150", 10) || 0,
-              );
+              const rawCoins = localStorage.getItem("cookie_coins_balance_v1");
+              const parsedCoins = rawCoins !== null && rawCoins.trim() !== "" ? Number(rawCoins) : 150;
+              const restoredCoins = Number.isFinite(parsedCoins) ? Math.max(0, Math.floor(parsedCoins)) : 150;
               window.dispatchEvent(
                 new CustomEvent("cookie-coins-updated", { detail: { balance: restoredCoins } }),
               );

@@ -6894,6 +6894,20 @@ function deliverCoinGrant({
     delivered += broadcastToClients(payload, targetClientId);
   }
   if (userKey) {
+    // Always queue in pending_coin_grants_v1 so grants are never lost on stale/half-closed SSE sockets;
+    // live clients deduplicate by grantId in localStorage and acknowledge immediately upon receipt.
+    const map = getPendingCoinGrantsObj();
+    const existing = Array.isArray(map[userKey]) ? map[userKey] : [];
+    existing.push({
+      grantId,
+      amount: cleanAmount,
+      from: cleanFrom,
+      reason: payload.reason,
+      createdAt: Date.now(),
+    });
+    map[userKey] = existing.slice(-40);
+    savePendingCoinGrantsObj(map);
+
     for (const [cid, c] of liveClients.entries()) {
       if (cid === targetClientId) continue;
       const cu = String(c?.verifiedUsername || c?.username || "").trim().toLowerCase();
@@ -6901,20 +6915,7 @@ function deliverCoinGrant({
         delivered += broadcastToClients(payload, cid);
       }
     }
-    if (delivered === 0) {
-      const map = getPendingCoinGrantsObj();
-      const existing = Array.isArray(map[userKey]) ? map[userKey] : [];
-      existing.push({
-        grantId,
-        amount: cleanAmount,
-        from: cleanFrom,
-        reason: payload.reason,
-        createdAt: Date.now(),
-      });
-      map[userKey] = existing.slice(-40);
-      savePendingCoinGrantsObj(map);
-      return { grantId, amount: cleanAmount, delivered: 0, queued: true };
-    }
+    return { grantId, amount: cleanAmount, delivered, queued: delivered === 0 };
   }
   return { grantId, amount: cleanAmount, delivered, queued: false };
 }
@@ -7502,9 +7503,19 @@ app.post("/api/coins/claim-pending", async (req, res) => {
     const claimedSet = new Set(
       Array.isArray(req.body?.claimedIds) ? req.body.claimedIds.map((x) => String(x)) : []
     );
+    const ackOnly = Boolean(req.body?.ackOnly);
     const map = getPendingCoinGrantsObj();
     const list = Array.isArray(map[userKey]) ? map[userKey] : [];
     if (list.length === 0) {
+      return res.json({ success: true, grants: [] });
+    }
+    if (ackOnly) {
+      const remaining = list.filter((g) => g && g.grantId && !claimedSet.has(String(g.grantId)));
+      if (remaining.length !== list.length) {
+        if (remaining.length === 0) delete map[userKey];
+        else map[userKey] = remaining;
+        savePendingCoinGrantsObj(map);
+      }
       return res.json({ success: true, grants: [] });
     }
     delete map[userKey];

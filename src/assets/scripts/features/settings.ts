@@ -131,6 +131,7 @@ function _initSettings(): void {
     "auth_user",
     "auth_token",
     "sunshine-sync-meta",
+    "cookie_claimed_grant_ids_v1",
   ]);
 
   window.sunshineExportAllData = async function (): Promise<MasterExport> {
@@ -231,6 +232,12 @@ function _initSettings(): void {
           preservedSessionKeys[sessionKey] = existingValue;
         }
       }
+      const preRestoreCoinsRaw = localStorage.getItem("cookie_coins_balance_v1");
+      const preRestoreCoinsNum =
+        preRestoreCoinsRaw !== null && preRestoreCoinsRaw.trim() !== ""
+          ? Number(preRestoreCoinsRaw)
+          : NaN;
+      const preRestoreCoinsAt = Number(localStorage.getItem("cookie_coins_updated_at_v1") || 0) || 0;
 
       localStorage.clear();
       for (const [sessionKey, sessionValue] of Object.entries(
@@ -258,6 +265,25 @@ function _initSettings(): void {
           progressCallback(
             `importing settings (${Math.round((currentKey / totalKeys) * 100)}%)...`,
           );
+      }
+
+      // Never let a stale cloud snapshot clobber a newer local Cookie Coins balance (e.g. from a live gift)
+      if (Number.isFinite(preRestoreCoinsNum) && preRestoreCoinsNum >= 0) {
+        const importedCoinsRaw = localStorage.getItem("cookie_coins_balance_v1");
+        const importedCoinsNum =
+          importedCoinsRaw !== null && importedCoinsRaw.trim() !== ""
+            ? Number(importedCoinsRaw)
+            : NaN;
+        const importedCoinsAt = Number(localStorage.getItem("cookie_coins_updated_at_v1") || 0) || 0;
+        if (
+          !Number.isFinite(importedCoinsNum) ||
+          (preRestoreCoinsAt > importedCoinsAt && preRestoreCoinsNum !== importedCoinsNum)
+        ) {
+          try {
+            localStorage.setItem("cookie_coins_balance_v1", String(Math.floor(preRestoreCoinsNum)));
+            localStorage.setItem("cookie_coins_updated_at_v1", String(preRestoreCoinsAt || Date.now()));
+          } catch {}
+        }
       }
 
       if (importedData.cookies) {

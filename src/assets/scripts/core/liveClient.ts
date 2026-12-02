@@ -9,7 +9,11 @@ import { addShopPrankTokens } from "./gamePass";
 const CLAIMED_COIN_GRANTS_KEY = "cookie_claimed_grant_ids_v1";
 const claimedCoinGrantIds = new Set<string>();
 try {
-  const saved = JSON.parse(sessionStorage.getItem(CLAIMED_COIN_GRANTS_KEY) || "[]");
+  const saved = JSON.parse(
+    localStorage.getItem(CLAIMED_COIN_GRANTS_KEY) ||
+      sessionStorage.getItem(CLAIMED_COIN_GRANTS_KEY) ||
+      "[]"
+  );
   if (Array.isArray(saved)) {
     for (const id of saved) {
       if (typeof id === "string" && id) claimedCoinGrantIds.add(id);
@@ -21,13 +25,29 @@ function recordClaimedGrantId(grantId: string): boolean {
   if (!grantId) return true;
   if (claimedCoinGrantIds.has(grantId)) return false;
   claimedCoinGrantIds.add(grantId);
+  const serialized = JSON.stringify(Array.from(claimedCoinGrantIds).slice(-120));
   try {
-    sessionStorage.setItem(
-      CLAIMED_COIN_GRANTS_KEY,
-      JSON.stringify(Array.from(claimedCoinGrantIds).slice(-80)),
-    );
+    localStorage.setItem(CLAIMED_COIN_GRANTS_KEY, serialized);
+  } catch {}
+  try {
+    sessionStorage.setItem(CLAIMED_COIN_GRANTS_KEY, serialized);
   } catch {}
   return true;
+}
+
+function ackClaimedCoinGrants(grantIds: string[]): void {
+  if (!grantIds.length) return;
+  try {
+    const token = localStorage.getItem("auth_token") || "";
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    void fetch("/api/coins/claim-pending", {
+      method: "POST",
+      credentials: "include",
+      headers,
+      body: JSON.stringify({ claimedIds: grantIds, ackOnly: true }),
+    }).catch(() => {});
+  } catch {}
 }
 
 function claimPendingCoinGrants(): void {
@@ -1741,6 +1761,7 @@ function connectLiveEventSource(): void {
         const amount = Math.floor(Number(msg.amount || 0));
         if (amount > 0 && recordClaimedGrantId(grantId)) {
           addCookieCoins(amount, msg.reason || (msg.from ? `gift from @${msg.from}` : "server gift"));
+          if (grantId) ackClaimedCoinGrants([grantId]);
         }
       } else if (msg.type === "cookie-master:grant") {
         const prev = getCookieMasterState();

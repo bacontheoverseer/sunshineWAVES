@@ -419,6 +419,7 @@ export function setCookieCoins(nextBalance: number): number {
     : 0;
   try {
     localStorage.setItem(COINS_STORAGE_KEY, String(clean));
+    localStorage.setItem("cookie_coins_updated_at_v1", String(Date.now()));
   } catch {}
   window.dispatchEvent(new CustomEvent("cookie-coins-updated", { detail: { balance: clean } }));
   return clean;
