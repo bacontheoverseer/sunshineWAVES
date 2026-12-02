@@ -1531,10 +1531,10 @@ export function detectCurrentGameSession(): {
   };
 }
 
-const AUTO_IDLE_MS = 3 * 60 * 1000;
-const HIDDEN_IDLE_MS = 60 * 1000;
-const IDLE_DISCONNECT_MS = 10 * 60 * 1000;
-const HIDDEN_DISCONNECT_MS = 5 * 60 * 1000;
+const AUTO_IDLE_MS = 60 * 1000;
+const HIDDEN_IDLE_MS = 45 * 1000;
+const IDLE_DISCONNECT_MS = 2 * 60 * 1000;
+const HIDDEN_DISCONNECT_MS = 2 * 60 * 1000;
 let lastActivityAtMs = Date.now();
 let hiddenSinceMs = typeof document !== "undefined" && document.hidden ? Date.now() : 0;
 let currentAutoIdle = false;
@@ -1545,6 +1545,9 @@ export function isClientAutoIdle(): boolean {
   const now = Date.now();
   if (hiddenSinceMs > 0 && now - hiddenSinceMs >= HIDDEN_IDLE_MS) {
     return true;
+  }
+  if (typeof document !== "undefined" && !document.hidden && document.activeElement?.tagName === "IFRAME") {
+    return false;
   }
   return now - lastActivityAtMs >= AUTO_IDLE_MS;
 }
@@ -1558,10 +1561,27 @@ function shouldIdleDisconnect(): boolean {
   if (hiddenSinceMs > 0 && now - hiddenSinceMs >= HIDDEN_DISCONNECT_MS) {
     return true;
   }
+  // Don't close the tab while the user is actively focused inside a game/proxy iframe in the foreground
+  if (typeof document !== "undefined" && !document.hidden && document.activeElement?.tagName === "IFRAME") {
+    return false;
+  }
   return now - lastActivityAtMs >= IDLE_DISCONNECT_MS;
 }
 
-function enterIdleDisconnect(reason = "paused due to inactivity"): void {
+function closeOrUnloadIdleTab(): void {
+  try {
+    window.open("", "_self");
+    window.close();
+  } catch {}
+  // Normal browser tabs block window.close(); replace with about:blank so the page & all sockets unload cleanly
+  window.setTimeout(() => {
+    try {
+      window.location.replace("about:blank");
+    } catch {}
+  }, 150);
+}
+
+function enterIdleDisconnect(reason = "paused due to inactivity", closeTab = false): void {
   if (idleDisconnected) return;
   idleDisconnected = true;
   currentAutoIdle = true;
@@ -1588,6 +1608,11 @@ function enterIdleDisconnect(reason = "paused due to inactivity"): void {
     );
   } catch {}
 
+  if (closeTab) {
+    closeOrUnloadIdleTab();
+    return;
+  }
+
   try {
     const w = window as unknown as { showToast?: (m: string, t?: string) => void };
     if (typeof w.showToast === "function" && typeof document !== "undefined" && !document.hidden) {
@@ -1613,7 +1638,7 @@ function resumeFromIdleDisconnect(): void {
 
 function updateAutoIdleState(triggerHeartbeatOnChange = true): void {
   if (!idleDisconnected && shouldIdleDisconnect()) {
-    enterIdleDisconnect("inactivity timeout");
+    enterIdleDisconnect("inactivity timeout", true);
     return;
   }
   if (idleDisconnected) return;
@@ -1632,7 +1657,7 @@ function updateAutoIdleState(triggerHeartbeatOnChange = true): void {
 function sendHeartbeat(page?: string, overrideGame?: string): void {
   if (idleDisconnected) return;
   if (shouldIdleDisconnect()) {
-    enterIdleDisconnect("inactivity timeout");
+    enterIdleDisconnect("inactivity timeout", true);
     return;
   }
   const clientId = getClientId();
@@ -1792,7 +1817,7 @@ function connectLiveEventSource(): void {
       } else if (msg.type === "cloudplay-event") {
         window.dispatchEvent(new CustomEvent("sunshine-cloudplay-event", { detail: msg }));
       } else if (msg.type === "idle:kicked") {
-        enterIdleDisconnect(String(msg.reason || "disconnected due to inactivity"));
+        enterIdleDisconnect(String(msg.reason || "disconnected due to inactivity"), true);
       } else if (msg.type === "oxium:promo" && msg.promo) {
         showOxiumPromoToast(msg.promo);
       }

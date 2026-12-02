@@ -6616,8 +6616,8 @@ app.post("/api/live/heartbeat", async (req, res) => {
 
 // Auto-kick idle SSE clients so forgotten background tabs don't keep Fly.io machines from suspending
 const SERVER_IDLE_KICK_MS = Math.max(
-  60 * 1000,
-  Number(process.env.IDLE_KICK_MS) || 10 * 60 * 1000
+  30 * 1000,
+  Number(process.env.IDLE_KICK_MS) || 2 * 60 * 1000
 );
 
 function isClientInVoiceRoomServer(clientId, usernameLower) {
@@ -6670,7 +6670,7 @@ const idleKickReaperTimer = setInterval(() => {
   if (kickedAny) {
     broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
   }
-}, 60 * 1000);
+}, 30 * 1000);
 if (typeof idleKickReaperTimer.unref === "function") {
   idleKickReaperTimer.unref();
 }
