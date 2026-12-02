@@ -6399,11 +6399,6 @@ setInterval(() => {
           if (ts > 0 && now - ts > 24 * 60 * 60 * 1000) knownUsers.delete(uname);
         }
       }
-      for (const [uname, info] of activeUsers.entries()) {
-        if (!info || now - Number(info.lastSeen || 0) > ACTIVE_USER_TTL_MS) {
-          activeUsers.delete(uname);
-        }
-      }
     }
     if (heartbeatTick % 20 === 0 && sharedCloudSyncDb) {
       try {
@@ -17215,9 +17210,9 @@ async function runAutomaticAccountHygieneAsync() {
   }
 }
 
-server.listen(PORT, () => {
+server.listen(PORT, "0.0.0.0", () => {
   console.log(
-    `server listening on ${PORT}!! ~ caching: ${CACHING_ENABLED ? "yes" : "no"} ~ cloudsync: ${USE_SUPABASE_CLOUDSYNC ? "supabase" : "sqlite"} ~ openai-mod: ${isOpenAIModerationConfigured() ? "on" : "off"}`,
+    `server listening on 0.0.0.0:${PORT}!! ~ caching: ${CACHING_ENABLED ? "yes" : "no"} ~ cloudsync: ${USE_SUPABASE_CLOUDSYNC ? "supabase" : "sqlite"} ~ openai-mod: ${isOpenAIModerationConfigured() ? "on" : "off"}`,
   );
   void getCloudSyncUsersMapAsync().catch(() => {});
   void ensureChatMetaReadyAsync().catch(() => {});
