@@ -386,10 +386,33 @@ interface SimState {
   status: "playing" | "level_clear" | "won" | "lost";
 }
 
+interface StudioGameComment {
+  id: string;
+  username: string;
+  text: string;
+  createdAt: number;
+}
+
+function formatCommentTimeAgo(ts: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - (Number(ts) || 0)) / 1000));
+  if (diffSec < 45) return "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  try {
+    return new Date(ts).toLocaleDateString();
+  } catch {
+    return "";
+  }
+}
+
 export default function GameStudioPage() {
   const [visible, setVisible] = useState(false);
   const [active, setActive] = useState(false);
-  const [subTab, setSubTab] = useState<"community" | "mystudio" | "editor" | "htmlupload">(
+  const [subTab, setSubTab] = useState<"community" | "mystudio" | "play" | "editor" | "htmlupload">(
     "community"
   );
   const chromebookMode = useChromebookMode();
@@ -440,6 +463,11 @@ export default function GameStudioPage() {
   const [playingCustomHtmlGame, setPlayingCustomHtmlGame] = useState<StudioGameProject | null>(
     null
   );
+  const [playingProject, setPlayingProject] = useState<StudioGameProject | null>(null);
+  const [gameComments, setGameComments] = useState<StudioGameComment[]>([]);
+  const [loadingComments, setLoadingComments] = useState(false);
+  const [commentDraft, setCommentDraft] = useState("");
+  const [postingComment, setPostingComment] = useState(false);
   const likingGamesRef = useRef<Set<string>>(new Set());
   const [likedGameIds, setLikedGameIds] = useState<Set<string>>(() => {
     try {
@@ -583,7 +611,7 @@ export default function GameStudioPage() {
   useEffect(() => {
     const activeInStudio = Boolean(
       visible &&
-        subTab === "editor" &&
+        (subTab === "editor" || subTab === "play") &&
         (Boolean(playingCustomHtmlGame && playingCustomBlobUrl) || isPlaying)
     );
     setGameSourceActive("studio-play", activeInStudio);
@@ -1315,7 +1343,7 @@ export default function GameStudioPage() {
   // 60FPS SCROLLING 2D + FIRST-PERSON 3D RAYCASTER ENGINE & EDITOR LOOP
   // =========================================================================
   useEffect(() => {
-    if (!visible || subTab !== "editor" || playingCustomHtmlGame) return;
+    if (!visible || (subTab !== "editor" && subTab !== "play") || playingCustomHtmlGame) return;
     let rafId = 0;
 
     const overlap = (
@@ -4032,10 +4060,13 @@ export default function GameStudioPage() {
     if (g.isCustomHtml && g.customHtmlContent) {
       if (autoPlay) {
         setPlayingCustomHtmlGame(g);
-        setSubTab("editor");
+        setPlayingProject(g);
+        setIsPlaying(false);
+        setSubTab("play");
         return;
       } else {
         setPlayingCustomHtmlGame(null);
+        setPlayingProject(null);
         setHtmlTitle(g.title);
         setHtmlDesc(g.description);
         setCustomHtmlCode(g.customHtmlContent);
@@ -4045,6 +4076,7 @@ export default function GameStudioPage() {
     }
 
     setPlayingCustomHtmlGame(null);
+    setPlayingProject(autoPlay ? g : null);
     isForeignProjectRef.current = Boolean(
       g.author && g.author.toLowerCase() !== getActiveAuthor().toLowerCase()
     );
@@ -4100,7 +4132,7 @@ export default function GameStudioPage() {
     setBgColor(g.bgColor);
     setWallColor(g.wallColor);
     setCustomScript(g.customScript || "");
-    setSubTab("editor");
+    setSubTab(autoPlay ? "play" : "editor");
 
     setTimeout(() => {
       if (autoPlay) {
@@ -4125,6 +4157,120 @@ export default function GameStudioPage() {
     tab.iframe.src = blobUrl;
     document.body.classList.add("browser-view");
     store.notify();
+  };
+
+  const fetchGameComments = useCallback(async (gameId: string) => {
+    if (!gameId) {
+      setGameComments([]);
+      return;
+    }
+    setLoadingComments(true);
+    try {
+      const res = await fetch(`/api/studio/games/${encodeURIComponent(gameId)}/comments`, {
+        cache: "no-store",
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && Array.isArray(data.comments)) {
+        setGameComments(data.comments);
+      } else {
+        setGameComments([]);
+      }
+    } catch {
+      setGameComments([]);
+    } finally {
+      setLoadingComments(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (visible && subTab === "play" && playingProject?.id) {
+      void fetchGameComments(playingProject.id);
+    } else if (subTab !== "play") {
+      setCommentDraft("");
+    }
+  }, [visible, subTab, playingProject?.id, fetchGameComments]);
+
+  const handlePostGameComment = async (e: Event) => {
+    e.preventDefault();
+    if (!playingProject?.id || postingComment) return;
+    const text = commentDraft.trim();
+    if (!text) return;
+    let token = "";
+    try {
+      token = localStorage.getItem("cloudsync_token") || localStorage.getItem("auth_token") || "";
+    } catch {}
+    if (!token) {
+      notifyToast("sign in to cloudsync to post a comment", "error");
+      document.dispatchEvent(new CustomEvent("toggleAuthModal"));
+      return;
+    }
+    setPostingComment(true);
+    try {
+      const res = await fetch(
+        `/api/studio/games/${encodeURIComponent(playingProject.id)}/comments`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+            "x-cloudsync-token": token,
+          },
+          body: JSON.stringify({ text }),
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        notifyToast(data?.error || "could not post comment", "error");
+        return;
+      }
+      if (Array.isArray(data.comments)) {
+        setGameComments(data.comments);
+      } else if (data.comment) {
+        setGameComments((prev) => [data.comment, ...prev]);
+      }
+      setCommentDraft("");
+    } catch {
+      notifyToast("network error posting comment", "error");
+    } finally {
+      setPostingComment(false);
+    }
+  };
+
+  const handleDeleteGameComment = async (commentId: string) => {
+    if (!playingProject?.id || !commentId) return;
+    let token = "";
+    try {
+      token = localStorage.getItem("cloudsync_token") || localStorage.getItem("auth_token") || "";
+    } catch {}
+    if (!token) return;
+    try {
+      const res = await fetch(
+        `/api/studio/games/${encodeURIComponent(playingProject.id)}/comments/${encodeURIComponent(
+          commentId
+        )}`,
+        {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "x-cloudsync-token": token,
+          },
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setGameComments(
+          Array.isArray(data.comments)
+            ? data.comments
+            : (prev) => prev.filter((c) => c.id !== commentId)
+        );
+      } else {
+        notifyToast(data?.error || "could not delete comment", "error");
+      }
+    } catch {
+      notifyToast("network error deleting comment", "error");
+    }
   };
 
   const handleToggleLikeGame = async (g: StudioGameProject) => {
@@ -4285,6 +4431,7 @@ export default function GameStudioPage() {
             onClick={() => {
               setIsPlaying(false);
               setPlayingCustomHtmlGame(null);
+              setPlayingProject(null);
               setSubTab("community");
             }}
           >
@@ -4298,6 +4445,7 @@ export default function GameStudioPage() {
             onClick={() => {
               setIsPlaying(false);
               setPlayingCustomHtmlGame(null);
+              setPlayingProject(null);
               setSubTab("mystudio");
             }}
           >
@@ -4312,7 +4460,9 @@ export default function GameStudioPage() {
             type="button"
             class={`studio-tab-btn ${subTab === "editor" ? "active" : ""}`}
             onClick={() => {
+              setIsPlaying(false);
               setPlayingCustomHtmlGame(null);
+              setPlayingProject(null);
               setSubTab("editor");
             }}
           >
@@ -4326,6 +4476,7 @@ export default function GameStudioPage() {
             onClick={() => {
               setIsPlaying(false);
               setPlayingCustomHtmlGame(null);
+              setPlayingProject(null);
               setSubTab("htmlupload");
             }}
           >
@@ -5152,6 +5303,235 @@ export default function GameStudioPage() {
           </div>
         </div>
       )}
+
+      {/* DEDICATED PLAY SCREEN: JUST THE GAME, LIKES & COMMENTS */}
+      {subTab === "play" &&
+        playingProject &&
+        (() => {
+          const liveGame =
+            communityGames.find((x) => x.id === playingProject.id) || playingProject;
+          const myActorKey = `u:${getActiveAuthor().toLowerCase()}`;
+          const isLiked =
+            (Array.isArray(liveGame.likedBy) && liveGame.likedBy.includes(myActorKey)) ||
+            likedGameIds.has(liveGame.id);
+          const myUserLower = cloudSyncInfo.username.toLowerCase();
+          const isGameCreator =
+            cloudSyncInfo.isCloudSynced &&
+            String(liveGame.author || "").trim().toLowerCase() === myUserLower;
+
+          return (
+            <div class="studio-play-screen">
+              <div class="studio-stage-panel studio-play-stage">
+                <div class="studio-stage-toolbar">
+                  <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      class="studio-tool-btn"
+                      onClick={() => {
+                        if (isChromebookModeEnabled() && playingCustomIframeRef.current) {
+                          teardownIframeElement(playingCustomIframeRef.current, true);
+                        }
+                        setIsPlaying(false);
+                        setPlayingCustomHtmlGame(null);
+                        setPlayingProject(null);
+                        setSubTab("community");
+                      }}
+                    >
+                      <i class="fa-solid fa-arrow-left"></i>
+                      <span>back to games</span>
+                    </button>
+                    <div class="studio-play-title-group">
+                      <strong class="studio-play-title">{liveGame.title}</strong>
+                      <span class="studio-play-author">
+                        by @{liveGame.author}
+                        {liveGame.studioName ? ` · ${liveGame.studioName}` : ""}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    {!playingCustomHtmlGame && (
+                      <>
+                        <button
+                          type="button"
+                          class="studio-tool-btn"
+                          title="Restart level (R)"
+                          onClick={() => {
+                            initSimulation(livePlayLevelIdx, 0);
+                            setIsPlaying(true);
+                          }}
+                        >
+                          <i class="fa-solid fa-rotate-right"></i>
+                          <span>restart</span>
+                        </button>
+                        <button
+                          type="button"
+                          class={`studio-tool-btn ${sfxEnabled ? "active" : ""}`}
+                          title="Toggle sound effects"
+                          onClick={() => setSfxEnabled((v) => !v)}
+                        >
+                          <i class={`fa-solid ${sfxEnabled ? "fa-volume-high" : "fa-volume-xmark"}`}></i>
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      class="studio-tool-btn"
+                      title="Open in full browser tab"
+                      onClick={() => openGameInBrowserTab(liveGame)}
+                    >
+                      <i class="fa-solid fa-up-right-from-square"></i>
+                      <span>full tab</span>
+                    </button>
+                  </div>
+                </div>
+
+                {playingCustomHtmlGame && playingCustomBlobUrl ? (
+                  <iframe
+                    ref={playingCustomIframeRef}
+                    key={playingCustomBlobUrl}
+                    title={liveGame.title}
+                    src={playingCustomBlobUrl}
+                    sandbox="allow-scripts allow-pointer-lock allow-forms allow-popups"
+                    allow="fullscreen; autoplay; gamepad; pointer-lock; clipboard-read; clipboard-write"
+                    class="studio-play-iframe"
+                  />
+                ) : (
+                  <>
+                    <div class="studio-canvas-wrap studio-play-canvas-wrap">
+                      <canvas
+                        ref={canvasRef}
+                        width={CANVAS_W}
+                        height={CANVAS_H}
+                        class="studio-canvas"
+                        onContextMenu={(e) => e.preventDefault()}
+                        onMouseDown={handleCanvasMouseDown}
+                        onMouseMove={handleCanvasMouseMove}
+                        onMouseUp={handleCanvasMouseUp}
+                        onMouseLeave={() => {
+                          hoverCellRef.current = null;
+                          handleCanvasMouseUp();
+                        }}
+                      />
+                    </div>
+                    <div class="studio-play-controls-hint">
+                      {mode === "fps3d" || render3DInTest
+                        ? "W/S move · A/D strafe · Mouse/Arrows look · Click/SPACE fire · SHIFT dash · R restart"
+                        : `WASD / Arrows move · SPACE ${
+                            mode === "gravrunner" ? "flip gravity" : "jump"
+                          } · SHIFT dash · F / Click fire · R restart`}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* LIKES & GAME INFO BAR */}
+              <div class="studio-play-meta-bar">
+                <div class="studio-play-meta-info">
+                  <div class="studio-play-meta-heading">
+                    <span>{liveGame.title}</span>
+                    <span class="studio-play-stat-pill">
+                      <i class="fa-solid fa-play"></i> {(liveGame.plays || 0).toLocaleString()} plays
+                    </span>
+                  </div>
+                  {liveGame.description && (
+                    <p class="studio-play-meta-desc">{liveGame.description}</p>
+                  )}
+                </div>
+
+                <div class="studio-play-meta-actions">
+                  <button
+                    type="button"
+                    class={`studio-play-like-btn${isLiked ? " active" : ""}`}
+                    aria-pressed={isLiked}
+                    onClick={() => void handleToggleLikeGame(liveGame)}
+                  >
+                    <i class={`${isLiked ? "fa-solid" : "fa-regular"} fa-heart`}></i>
+                    <span>{isLiked ? "liked" : "like"}</span>
+                    <span class="studio-play-like-count">
+                      {(liveGame.likes || 0).toLocaleString()}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* COMMENTS SECTION */}
+              <div class="studio-play-comments-card">
+                <div class="studio-play-comments-header">
+                  <h3>
+                    <i class="fa-regular fa-comments"></i>
+                    <span>comments ({gameComments.length})</span>
+                  </h3>
+                </div>
+
+                <form class="studio-play-comment-form" onSubmit={(e) => void handlePostGameComment(e)}>
+                  <input
+                    type="text"
+                    class="studio-input"
+                    maxLength={320}
+                    placeholder={
+                      cloudSyncInfo.isCloudSynced
+                        ? "write a comment about this game..."
+                        : "sign in to cloudsync to post a comment..."
+                    }
+                    value={commentDraft}
+                    onInput={(e) => setCommentDraft((e.currentTarget as HTMLInputElement).value)}
+                  />
+                  <button
+                    type="submit"
+                    class="apps-custom-btn"
+                    disabled={postingComment || !commentDraft.trim()}
+                  >
+                    <i class={`fa-solid ${postingComment ? "fa-spinner fa-spin" : "fa-paper-plane"}`}></i>
+                    <span>{postingComment ? "posting..." : "post"}</span>
+                  </button>
+                </form>
+
+                {loadingComments ? (
+                  <div class="studio-play-comments-empty">loading comments...</div>
+                ) : gameComments.length === 0 ? (
+                  <div class="studio-play-comments-empty">
+                    no comments yet — be the first to drop a thought!
+                  </div>
+                ) : (
+                  <div class="studio-play-comments-list">
+                    {gameComments.map((c) => {
+                      const canDelete =
+                        cloudSyncInfo.isCloudSynced &&
+                        (isGameCreator || c.username.toLowerCase() === myUserLower);
+                      return (
+                        <div key={c.id} class="studio-play-comment-item">
+                          <div class="studio-play-comment-avatar">
+                            {(c.username[0] || "?").toUpperCase()}
+                          </div>
+                          <div class="studio-play-comment-body">
+                            <div class="studio-play-comment-meta">
+                              <span class="studio-play-comment-author">@{c.username}</span>
+                              <span class="studio-play-comment-time">
+                                {formatCommentTimeAgo(c.createdAt)}
+                              </span>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  class="studio-play-comment-delete"
+                                  title="Delete comment"
+                                  onClick={() => void handleDeleteGameComment(c.id)}
+                                >
+                                  <i class="fa-solid fa-trash"></i>
+                                </button>
+                              )}
+                            </div>
+                            <p class="studio-play-comment-text">{c.text}</p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
       {/* TAB 3: ADVANCED NO-CODE MULTI-WORLD 2D & 3D GAME ENGINE */}
       {subTab === "editor" && (

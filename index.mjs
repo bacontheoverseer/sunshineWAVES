@@ -1623,6 +1623,7 @@ const CHAT_META_KV_KEYS = [
   "cookie_clans_v1",
   "studio_ghost_runs_v1",
   "studio_progress_v1",
+  "studio_game_comments_v1",
   ECONOMY_CONFIG_KV_KEY,
   STUDIO_GAMES_KV_KEY,
   STUDIO_PROFILES_KV_KEY,
@@ -2043,6 +2044,22 @@ function mergeKvValueBeforeRemoteWrite(key, remoteVal, localVal) {
   }
   if (k === "chat_groups_v1" && typeof remoteVal === "object" && typeof localVal === "object") {
     return { ...remoteVal, ...localVal };
+  }
+  if (k === "studio_game_comments_v1" && typeof remoteVal === "object" && typeof localVal === "object") {
+    const merged = {};
+    const keys = new Set([...Object.keys(remoteVal || {}), ...Object.keys(localVal || {})]);
+    for (const gId of keys) {
+      const byId = new Map();
+      for (const item of [...(Array.isArray(remoteVal?.[gId]) ? remoteVal[gId] : []), ...(Array.isArray(localVal?.[gId]) ? localVal[gId] : [])]) {
+        if (!item || !item.id || deletedStudioCommentIds.has(item.id)) continue;
+        byId.set(item.id, item);
+      }
+      const list = Array.from(byId.values())
+        .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))
+        .slice(0, 100);
+      if (list.length > 0) merged[gId] = list;
+    }
+    return merged;
   }
   if (k === "cookie_clans_v1" && typeof remoteVal === "object" && typeof localVal === "object") {
     const merged = {};
@@ -2750,6 +2767,7 @@ function ensureChatMetaLoaded() {
     cookie_clans_v1: kvGetJson("cookie_clans_v1", {}),
     studio_ghost_runs_v1: kvGetJson("studio_ghost_runs_v1", {}),
     studio_progress_v1: kvGetJson("studio_progress_v1", {}),
+    studio_game_comments_v1: kvGetJson("studio_game_comments_v1", {}),
     [STUDIO_GAMES_KV_KEY]: kvGetJson(STUDIO_GAMES_KV_KEY, []),
     [STUDIO_PROFILES_KV_KEY]: kvGetJson(STUDIO_PROFILES_KV_KEY, []),
   });
@@ -12992,6 +13010,97 @@ app.post("/api/studio/games/:id/stat", async (req, res) => {
   return res.json({ success: true, game: found, liked, rewardCoins });
 });
 
+app.get("/api/studio/games/:id/comments", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  const gameId = String(req.params.id || "").trim();
+  if (!gameId) {
+    return res.status(400).json({ success: false, error: "gameId required" });
+  }
+  const list = (studioGameComments.get(gameId) || [])
+    .slice()
+    .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))
+    .slice(0, 100);
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.json({ success: true, gameId, comments: list });
+});
+
+app.post("/api/studio/games/:id/comments", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser?.username) {
+      return res.status(401).json({ success: false, error: "Sign in to CloudSync to post a comment" });
+    }
+    const gameId = String(req.params.id || "").trim();
+    if (!gameId) {
+      return res.status(400).json({ success: false, error: "gameId required" });
+    }
+    const rawText = String(req.body?.text || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 320);
+    if (!rawText) {
+      return res.status(400).json({ success: false, error: "Comment cannot be empty" });
+    }
+    const mod = await moderateTextWithOpenAI(rawText);
+    if (mod.blocked || mod.flagged) {
+      return res.status(400).json({
+        success: false,
+        error: mod.reason || "Comment blocked by moderation",
+      });
+    }
+    const now = Date.now();
+    const comment = {
+      id: `scmt_${now}_${Math.random().toString(36).slice(2, 8)}`,
+      username: authUser.username,
+      text: rawText,
+      createdAt: now,
+    };
+    const existing = studioGameComments.get(gameId) || [];
+    const next = [comment, ...existing].slice(0, 100);
+    studioGameComments.set(gameId, next);
+    persistStudioGameComments();
+    if (typeof awardUserClanXpServer === "function") {
+      awardUserClanXpServer(authUser.username.toLowerCase(), 5);
+    }
+    res.json({ success: true, gameId, comment, comments: next });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to post comment" });
+  }
+});
+
+app.delete("/api/studio/games/:id/comments/:commentId", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const actor = await getModActor(req);
+    if (!actor.usernameLower && !actor.isMod) {
+      return res.status(401).json({ success: false, error: "Unauthorized" });
+    }
+    const gameId = String(req.params.id || "").trim();
+    const commentId = String(req.params.commentId || "").trim();
+    const existing = studioGameComments.get(gameId) || [];
+    const target = existing.find((c) => c && c.id === commentId);
+    if (!target) {
+      return res.status(404).json({ success: false, error: "Comment not found" });
+    }
+    const gameObj = publishedStudioGames.find((g) => g.id === gameId);
+    const isCommentAuthor =
+      actor.usernameLower && String(target.username || "").trim().toLowerCase() === actor.usernameLower;
+    const isGameAuthor =
+      actor.usernameLower && String(gameObj?.author || "").trim().toLowerCase() === actor.usernameLower;
+    if (!actor.isMod && !isCommentAuthor && !isGameAuthor) {
+      return res.status(403).json({ success: false, error: "You cannot delete this comment" });
+    }
+    deletedStudioCommentIds.add(commentId);
+    const next = existing.filter((c) => c && c.id !== commentId);
+    studioGameComments.set(gameId, next);
+    persistStudioGameComments();
+    res.json({ success: true, gameId, deletedId: commentId, comments: next });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to delete comment" });
+  }
+});
+
 // Serve custom uploaded index.html studio game with CloudSync Player Tracking SDK bridge
 app.get("/api/studio/games/:id/play.html", async (req, res) => {
   await getMergedStudioGamesAsync().catch(() => publishedStudioGames);
@@ -13630,6 +13739,8 @@ app.post("/api/achievements/unlock", async (req, res) => {
 const gameReviews = new Map(); // gameKey -> Map<usernameLower, { username, positive: boolean, comment: string, createdAt: number, updatedAt: number }>
 const cookieClans = new Map(); // clanId -> ClanObject
 const studioGhostRuns = new Map(); // `${gameId}:${levelIndex}` -> { gameId, levelIndex, username, durationFrames, score, path: number[][], updatedAt }
+const studioGameComments = new Map(); // gameId -> Array<{ id, username, text, createdAt }>
+const deletedStudioCommentIds = new Set(); // Set<commentId>
 let gameLeaderboardsPersistTimer = null;
 let studioProgressPersistTimer = null;
 
@@ -13712,6 +13823,25 @@ function persistStudioGhostRuns() {
       }
     }
     kvSetJson("studio_ghost_runs_v1", out);
+  } catch {}
+}
+
+function persistStudioGameComments() {
+  try {
+    const out = {};
+    let gCount = 0;
+    for (const [gId, list] of studioGameComments.entries()) {
+      if (!gId || !Array.isArray(list) || list.length === 0) continue;
+      const clean = list
+        .filter((c) => c && c.id && !deletedStudioCommentIds.has(c.id))
+        .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))
+        .slice(0, 100);
+      if (clean.length > 0) {
+        out[gId] = clean;
+        if (++gCount >= 300) break;
+      }
+    }
+    kvSetJson("studio_game_comments_v1", out);
   } catch {}
 }
 
@@ -13818,6 +13948,27 @@ function hydrateCommunityFeaturesFromKvMap(kvMap) {
           gm.set(uk, p);
         }
       }
+    }
+  }
+
+  const commentsObj = kvMap.studio_game_comments_v1;
+  if (commentsObj && typeof commentsObj === "object") {
+    for (const [gId, list] of Object.entries(commentsObj)) {
+      if (!gId || !Array.isArray(list)) continue;
+      const byId = new Map();
+      for (const c of [...(studioGameComments.get(gId) || []), ...list]) {
+        if (!c || !c.id || deletedStudioCommentIds.has(c.id)) continue;
+        byId.set(c.id, {
+          id: String(c.id),
+          username: String(c.username || "player").trim(),
+          text: String(c.text || "").slice(0, 320),
+          createdAt: Number(c.createdAt) || Date.now(),
+        });
+      }
+      const mergedList = Array.from(byId.values())
+        .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))
+        .slice(0, 100);
+      studioGameComments.set(gId, mergedList);
     }
   }
 }
