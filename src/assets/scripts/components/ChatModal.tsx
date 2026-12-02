@@ -12,6 +12,7 @@ import {
   getClientId,
   detectCurrentGameSession,
   isClientAutoIdle,
+  isClientIdleDisconnected,
   isLiveStreamConnected,
 } from "../core/liveClient.ts";
 import {
@@ -3412,13 +3413,17 @@ export default function ChatModal() {
     const onVisWake = () => {
       if (!document.hidden) fetchChatAndPresenceState();
     };
-    const onSyncWake = () => fetchChatAndPresenceState();
+    const onSyncWake = () => {
+      if (isClientIdleDisconnected()) return;
+      fetchChatAndPresenceState();
+    };
     document.addEventListener("visibilitychange", onVisWake);
     window.addEventListener("sunshine-sse-open", onSyncWake);
     fetchChatStateRef.current = fetchChatAndPresenceState;
     window.addEventListener("online", onSyncWake);
     let lastPollAt = Date.now();
     const pollInterval = window.setInterval(() => {
+      if (isClientIdleDisconnected()) return;
       const sseOpen = isLiveStreamConnected();
       const cbMode = isChromebookModeEnabled();
       if (cbMode && sseOpen && isGameActivePerfMode()) return;

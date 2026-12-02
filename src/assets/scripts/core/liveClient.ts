@@ -1533,9 +1533,12 @@ export function detectCurrentGameSession(): {
 
 const AUTO_IDLE_MS = 3 * 60 * 1000;
 const HIDDEN_IDLE_MS = 60 * 1000;
+const IDLE_DISCONNECT_MS = 10 * 60 * 1000;
+const HIDDEN_DISCONNECT_MS = 5 * 60 * 1000;
 let lastActivityAtMs = Date.now();
 let hiddenSinceMs = typeof document !== "undefined" && document.hidden ? Date.now() : 0;
 let currentAutoIdle = false;
+let idleDisconnected = false;
 let idleListenersBound = false;
 
 export function isClientAutoIdle(): boolean {
@@ -1546,7 +1549,74 @@ export function isClientAutoIdle(): boolean {
   return now - lastActivityAtMs >= AUTO_IDLE_MS;
 }
 
+export function isClientIdleDisconnected(): boolean {
+  return idleDisconnected;
+}
+
+function shouldIdleDisconnect(): boolean {
+  const now = Date.now();
+  if (hiddenSinceMs > 0 && now - hiddenSinceMs >= HIDDEN_DISCONNECT_MS) {
+    return true;
+  }
+  return now - lastActivityAtMs >= IDLE_DISCONNECT_MS;
+}
+
+function enterIdleDisconnect(reason = "paused due to inactivity"): void {
+  if (idleDisconnected) return;
+  idleDisconnected = true;
+  currentAutoIdle = true;
+  try {
+    eventSource?.close();
+  } catch {}
+  eventSource = null;
+
+  try {
+    const clientId = getClientId();
+    const payload = JSON.stringify({
+      clientId,
+      instanceId: PAGE_INSTANCE_ID,
+      username: getActiveUsername(),
+    });
+    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+      navigator.sendBeacon("/api/live/offline", new Blob([payload], { type: "application/json" }));
+    }
+  } catch {}
+
+  try {
+    window.dispatchEvent(
+      new CustomEvent("sunshine-idle-disconnect", { detail: { disconnected: true, reason } })
+    );
+  } catch {}
+
+  try {
+    const w = window as unknown as { showToast?: (m: string, t?: string) => void };
+    if (typeof w.showToast === "function" && typeof document !== "undefined" && !document.hidden) {
+      w.showToast("paused live connection due to inactivity — move or click to reconnect", "info");
+    }
+  } catch {}
+}
+
+function resumeFromIdleDisconnect(): void {
+  if (!idleDisconnected) return;
+  idleDisconnected = false;
+  currentAutoIdle = false;
+  lastActivityAtMs = Date.now();
+  hiddenSinceMs = typeof document !== "undefined" && document.hidden ? Date.now() : 0;
+  try {
+    window.dispatchEvent(
+      new CustomEvent("sunshine-idle-disconnect", { detail: { disconnected: false } })
+    );
+  } catch {}
+  connectLiveEventSource();
+  sendHeartbeat();
+}
+
 function updateAutoIdleState(triggerHeartbeatOnChange = true): void {
+  if (!idleDisconnected && shouldIdleDisconnect()) {
+    enterIdleDisconnect("inactivity timeout");
+    return;
+  }
+  if (idleDisconnected) return;
   const next = isClientAutoIdle();
   if (next !== currentAutoIdle) {
     currentAutoIdle = next;
@@ -1560,6 +1630,11 @@ function updateAutoIdleState(triggerHeartbeatOnChange = true): void {
 }
 
 function sendHeartbeat(page?: string, overrideGame?: string): void {
+  if (idleDisconnected) return;
+  if (shouldIdleDisconnect()) {
+    enterIdleDisconnect("inactivity timeout");
+    return;
+  }
   const clientId = getClientId();
   const username = getActiveUsername();
   const activePage = page || window.location.pathname;
@@ -1598,6 +1673,7 @@ function sendHeartbeat(page?: string, overrideGame?: string): void {
 
 function connectLiveEventSource(): void {
   if (typeof window === "undefined") return;
+  if (idleDisconnected) return;
   try {
     eventSource?.close();
   } catch {}
@@ -1715,6 +1791,8 @@ function connectLiveEventSource(): void {
         window.dispatchEvent(new CustomEvent("sunshine-presence-event", { detail: msg }));
       } else if (msg.type === "cloudplay-event") {
         window.dispatchEvent(new CustomEvent("sunshine-cloudplay-event", { detail: msg }));
+      } else if (msg.type === "idle:kicked") {
+        enterIdleDisconnect(String(msg.reason || "disconnected due to inactivity"));
       } else if (msg.type === "oxium:promo" && msg.promo) {
         showOxiumPromoToast(msg.promo);
       }
@@ -1735,6 +1813,10 @@ export function initLiveClient(): void {
     idleListenersBound = true;
     const markActive = () => {
       const now = Date.now();
+      if (idleDisconnected) {
+        resumeFromIdleDisconnect();
+        return;
+      }
       if (now - lastActivityAtMs < 500 && !currentAutoIdle) return;
       lastActivityAtMs = now;
       hiddenSinceMs = document.hidden ? hiddenSinceMs || now : 0;
@@ -1749,6 +1831,10 @@ export function initLiveClient(): void {
       } else {
         hiddenSinceMs = 0;
         lastActivityAtMs = Date.now();
+        if (idleDisconnected) {
+          resumeFromIdleDisconnect();
+          return;
+        }
       }
       updateAutoIdleState(true);
     });
@@ -1760,21 +1846,27 @@ export function initLiveClient(): void {
   // Setup periodic heartbeat every 12 seconds so online status & game playtime stay live
   if (heartbeatInterval) window.clearInterval(heartbeatInterval);
   heartbeatInterval = window.setInterval(() => {
-    sendHeartbeat();
+    if (!idleDisconnected) {
+      sendHeartbeat();
+    }
   }, 12000);
 
   if (!globalLiveBindingsInitialized) {
     globalLiveBindingsInitialized = true;
 
     document.addEventListener("visibilitychange", () => {
+      if (idleDisconnected) return;
       if (!document.hidden && (!eventSource || eventSource.readyState === EventSource.CLOSED)) {
         connectLiveEventSource();
       }
-      sendHeartbeat();
+      if (!document.hidden) {
+        sendHeartbeat();
+      }
     });
 
     // Listen for storage changes in case user signs in/out in another tab
     window.addEventListener("storage", (e) => {
+      if (idleDisconnected) return;
       if (e.key === "auth_user" || e.key === "auth_token") {
         connectLiveEventSource();
         sendHeartbeat();
@@ -1782,11 +1874,13 @@ export function initLiveClient(): void {
     });
 
     window.addEventListener("cloudsync-auth-changed", () => {
+      if (idleDisconnected) return;
       connectLiveEventSource();
       sendHeartbeat();
     });
 
     window.addEventListener("online", () => {
+      if (idleDisconnected) return;
       connectLiveEventSource();
       sendHeartbeat();
     });

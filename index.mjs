@@ -6469,6 +6469,7 @@ app.get("/api/live/stream", async (req, res) => {
     gameStartedAt: 0,
     connectedAt: Date.now(),
     lastSeen: Date.now(),
+    lastActiveAt: Date.now(),
   };
 
   liveClients.set(clientId, clientRecord);
@@ -6559,6 +6560,9 @@ app.post("/api/live/heartbeat", async (req, res) => {
       client.isIdle = idle;
       changed = true;
     }
+    if (!idle) {
+      client.lastActiveAt = now;
+    }
     if (now - (client.lastSeen || 0) > LIVE_SSE_PRESENCE_TTL_MS - 15000) {
       changed = true;
     }
@@ -6609,6 +6613,67 @@ app.post("/api/live/heartbeat", async (req, res) => {
   }
   res.json({ success: true });
 });
+
+// Auto-kick idle SSE clients so forgotten background tabs don't keep Fly.io machines from suspending
+const SERVER_IDLE_KICK_MS = Math.max(
+  60 * 1000,
+  Number(process.env.IDLE_KICK_MS) || 10 * 60 * 1000
+);
+
+function isClientInVoiceRoomServer(clientId, usernameLower) {
+  if (typeof voiceRooms === "undefined") return false;
+  for (const peers of voiceRooms.values()) {
+    for (const [peerKey, peer] of peers.entries()) {
+      if (
+        peerKey === clientId ||
+        (usernameLower && String(peer?.username || "").trim().toLowerCase() === usernameLower)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+const idleKickReaperTimer = setInterval(() => {
+  const now = Date.now();
+  let kickedAny = false;
+  for (const [cid, client] of Array.from(liveClients.entries())) {
+    if (!client) continue;
+    const lastActive = Number(client.lastActiveAt || client.connectedAt || 0);
+    const idleForMs = now - lastActive;
+    const staleSeenMs = now - Number(client.lastSeen || client.connectedAt || 0);
+    if (idleForMs < SERVER_IDLE_KICK_MS && staleSeenMs < SERVER_IDLE_KICK_MS) continue;
+    if (isClientInVoiceRoomServer(cid, client.verifiedUsername || String(client.username || "").toLowerCase())) {
+      continue;
+    }
+    try {
+      client.res.write(
+        `data: ${JSON.stringify({
+          type: "idle:kicked",
+          reason: "Disconnected due to inactivity",
+        })}\n\n`
+      );
+      client.res.end();
+    } catch {}
+    liveClients.delete(cid);
+    httpHeartbeats.delete(cid);
+    kickedAny = true;
+  }
+  for (const [cid, hb] of Array.from(httpHeartbeats.entries())) {
+    if (!hb) continue;
+    if (now - Number(hb.lastSeen || 0) >= SERVER_IDLE_KICK_MS || (hb.isIdle && now - Number(hb.lastSeen || 0) >= 60000)) {
+      httpHeartbeats.delete(cid);
+      kickedAny = true;
+    }
+  }
+  if (kickedAny) {
+    broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+  }
+}, 60 * 1000);
+if (typeof idleKickReaperTimer.unref === "function") {
+  idleKickReaperTimer.unref();
+}
 
 app.post("/api/live/offline", (req, res) => {
   try {
