@@ -14247,6 +14247,7 @@ function getUserClanSummaryServer(usernameLower) {
     level: c.level,
     rank: c.rank,
     bankCoins: Number(c.bankCoins) || 0,
+    bankRequests: Array.isArray(c.bankRequests) ? c.bankRequests.slice(0, 25) : [],
     createdAt: c.createdAt,
   };
 }
@@ -14716,6 +14717,81 @@ app.post("/api/clans/donate", async (req, res) => {
   }
 });
 
+app.post("/api/clans/bank-request", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser?.username) {
+      return res.status(401).json({ success: false, error: "Sign in to CloudSync to request clan bank coins" });
+    }
+    const userKey = authUser.username.toLowerCase();
+    const amount = parseCoinAmountServer(req.body?.amount);
+    if (!Number.isFinite(amount) || amount < 1) {
+      return res.status(400).json({ success: false, error: "Enter a valid coin amount (e.g. 500, 50k, 1t)" });
+    }
+    let targetClan = null;
+    for (const c of cookieClans.values()) {
+      if (
+        c &&
+        Array.isArray(c.members) &&
+        c.members.some((m) => String(m || "").trim().toLowerCase() === userKey)
+      ) {
+        targetClan = c;
+        break;
+      }
+    }
+    if (!targetClan) {
+      return res.status(400).json({ success: false, error: "Join a clan first" });
+    }
+    const availableBank = Math.max(0, Number(targetClan.bankCoins) || 0);
+    if (amount > availableBank) {
+      return res.status(400).json({
+        success: false,
+        error: `Clan bank only has ${availableBank.toLocaleString()} coins available`,
+      });
+    }
+    const cleanReason = String(req.body?.reason || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80);
+    if (cleanReason) {
+      const mod = await moderateTextWithOpenAI(cleanReason);
+      if (mod.blocked || mod.flagged) {
+        return res.status(400).json({ success: false, error: mod.reason || "Reason blocked by moderation" });
+      }
+    }
+    if (!Array.isArray(targetClan.bankRequests)) targetClan.bankRequests = [];
+    const userOpenCount = targetClan.bankRequests.filter(
+      (r) => String(r?.username || "").trim().toLowerCase() === userKey
+    ).length;
+    if (userOpenCount >= 3) {
+      return res.status(400).json({
+        success: false,
+        error: "You already have 3 pending bank requests — wait for the clan owner to review them",
+      });
+    }
+    const requestItem = {
+      id: `cbr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      username: authUser.username,
+      amount,
+      reason: cleanReason,
+      createdAt: Date.now(),
+    };
+    targetClan.bankRequests = [requestItem, ...targetClan.bankRequests].slice(0, 25);
+    targetClan.updatedAt = Date.now();
+    persistCookieClans();
+    broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+    res.json({
+      success: true,
+      request: requestItem,
+      clan: getUserClanSummaryServer(userKey),
+      clans: getPublicClansListServer(),
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to request clan bank coins" });
+  }
+});
+
 app.post("/api/clans/manage", async (req, res) => {
   await ensureChatMetaReadyAsync();
   try {
@@ -14724,7 +14800,7 @@ app.post("/api/clans/manage", async (req, res) => {
       return res.status(401).json({ success: false, error: "Unauthorized" });
     }
     const actorKey = authUser.username.toLowerCase();
-    const { action, targetUsername, isOpen, description, color, clanId } = req.body || {};
+    const { action, targetUsername, isOpen, description, color, clanId, requestId } = req.body || {};
     if (action === "admin-delete") {
       if (!isUserAdminOrOwner(authUser.username)) {
         return res.status(403).json({ success: false, error: "Only site owners can delete clans" });
@@ -14762,8 +14838,69 @@ app.post("/api/clans/manage", async (req, res) => {
     if (!clan) {
       return res.status(404).json({ success: false, error: "You are not in a clan" });
     }
-    const isOwner = clan.owner === actorKey;
+    const isOwner = String(clan.owner || "").trim().toLowerCase() === actorKey;
     const isOfficer = isOwner || (Array.isArray(clan.officers) && clan.officers.includes(actorKey));
+
+    if (action === "deny-bank-request") {
+      const rid = String(requestId || "").trim();
+      if (!Array.isArray(clan.bankRequests)) clan.bankRequests = [];
+      const reqItem = clan.bankRequests.find((r) => r && r.id === rid);
+      if (!reqItem) {
+        return res.status(404).json({ success: false, error: "Bank request not found" });
+      }
+      const isRequester = String(reqItem.username || "").trim().toLowerCase() === actorKey;
+      if (!isOwner && !isRequester) {
+        return res.status(403).json({ success: false, error: "Only the clan owner or requester can remove this request" });
+      }
+      clan.bankRequests = clan.bankRequests.filter((r) => r && r.id !== rid);
+      clan.updatedAt = Date.now();
+      persistCookieClans();
+      broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+      return res.json({
+        success: true,
+        clan: getUserClanSummaryServer(actorKey),
+        clans: getPublicClansListServer(),
+      });
+    }
+
+    if (action === "approve-bank-request") {
+      if (!isOwner) {
+        return res.status(403).json({ success: false, error: "Only the clan owner can approve bank payouts" });
+      }
+      const rid = String(requestId || "").trim();
+      if (!Array.isArray(clan.bankRequests)) clan.bankRequests = [];
+      const reqItem = clan.bankRequests.find((r) => r && r.id === rid);
+      if (!reqItem) {
+        return res.status(404).json({ success: false, error: "Bank request not found" });
+      }
+      const payout = parseCoinAmountServer(reqItem.amount);
+      const bankAvail = Math.max(0, Number(clan.bankCoins) || 0);
+      if (payout < 1 || payout > bankAvail) {
+        return res.status(400).json({
+          success: false,
+          error: "Not enough coins left in the clan bank for this request",
+        });
+      }
+      clan.bankCoins = Math.max(0, bankAvail - payout);
+      clan.bankRequests = clan.bankRequests.filter((r) => r && r.id !== rid);
+      clan.updatedAt = Date.now();
+      persistCookieClans();
+      deliverCoinGrant({
+        username: reqItem.username,
+        amount: payout,
+        from: authUser.username,
+        reason: `[${clan.tag}] clan bank payout${reqItem.reason ? `: ${reqItem.reason}` : ""}`,
+      });
+      broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+      return res.json({
+        success: true,
+        deliveredAmount: payout,
+        recipient: reqItem.username,
+        clan: getUserClanSummaryServer(actorKey),
+        clans: getPublicClansListServer(),
+      });
+    }
+
     if (!isOfficer) {
       return res.status(403).json({ success: false, error: "Only clan leaders & officers can manage the clan" });
     }

@@ -16,6 +16,14 @@ export interface ClanBadgeInfo {
   level?: number;
 }
 
+export interface ClanBankRequest {
+  id: string;
+  username: string;
+  amount: number;
+  reason?: string;
+  createdAt: number;
+}
+
 export interface CookieClanSummary {
   id: string;
   name: string;
@@ -34,6 +42,7 @@ export interface CookieClanSummary {
   level: number;
   rank: number;
   bankCoins: number;
+  bankRequests?: ClanBankRequest[];
   createdAt: number;
 }
 
@@ -151,10 +160,13 @@ export function CookieClansModal({
   const [editColor, setEditColor] = useState("#f59e0b");
   const [editIcon, setEditIcon] = useState("fa-shield-halved");
 
-  // Donate state
+  // Donate & Bank Request state
   const [donateInput, setDonateInput] = useState("100");
   const [myCoins, setMyCoins] = useState(() => getCookieCoins());
   const parsedDonateAmount = parseCoinAmountInput(donateInput);
+  const [bankReqInput, setBankReqInput] = useState("");
+  const [bankReqReason, setBankReqReason] = useState("");
+  const parsedBankReqAmount = parseCoinAmountInput(bankReqInput);
 
   const onClanStateChangedRef = useRef(onClanStateChanged);
   onClanStateChangedRef.current = onClanStateChanged;
@@ -163,7 +175,7 @@ export function CookieClansModal({
   const notifyParent = useCallback(
     (mine: CookieClanSummary | null, list: CookieClanSummary[], didMutate = false) => {
       const sig = mine
-        ? `${mine.id}:${mine.xp}:${mine.bankCoins}:${mine.members.length}:${mine.rank}:${mine.isOpen}:${mine.color}:${mine.icon}:${mine.description}`
+        ? `${mine.id}:${mine.xp}:${mine.bankCoins}:${mine.members.length}:${mine.rank}:${mine.isOpen}:${mine.color}:${mine.icon}:${mine.description}:${mine.bankRequests?.length || 0}`
         : "none";
       if (!didMutate && sig === lastNotifiedSigRef.current) return;
       lastNotifiedSigRef.current = sig;
@@ -441,6 +453,83 @@ export function CookieClansModal({
         setErrorMsg(data?.error || "Could not kick member");
       }
     } catch {}
+    setBusy(false);
+  };
+
+  const handleRequestFromBank = async () => {
+    if (busy || !myClan) return;
+    setErrorMsg("");
+    setSuccessMsg("");
+    const amt = parseCoinAmountInput(bankReqInput);
+    if (amt < 1) {
+      setErrorMsg("Enter a valid request amount (e.g. 500, 50k, 1t).");
+      return;
+    }
+    if (amt > myClan.bankCoins) {
+      setErrorMsg(`Clan bank only has ${formatCookieCoins(myClan.bankCoins)} coins available.`);
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/clans/bank-request", {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ amount: amt, reason: bankReqReason.trim() }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        const nextList = Array.isArray(data.clans) ? data.clans : clans;
+        setMyClan(data.clan || null);
+        setClans(nextList);
+        notifyParent(data.clan || null, nextList, true);
+        setBankReqInput("");
+        setBankReqReason("");
+        setSuccessMsg(`Requested ${formatCookieCoins(amt)} coins from @${myClan.owner}!`);
+      } else {
+        setErrorMsg(data?.error || "Could not submit bank request");
+      }
+    } catch {
+      setErrorMsg("Network error");
+    }
+    setBusy(false);
+  };
+
+  const handleResolveBankRequest = async (
+    requestId: string,
+    approve: boolean,
+    reqUser: string,
+    reqAmt: number
+  ) => {
+    if (busy || !myClan) return;
+    setErrorMsg("");
+    setSuccessMsg("");
+    setBusy(true);
+    try {
+      const res = await fetch("/api/clans/manage", {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          action: approve ? "approve-bank-request" : "deny-bank-request",
+          requestId,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        const nextList = Array.isArray(data.clans) ? data.clans : clans;
+        setMyClan(data.clan || null);
+        setClans(nextList);
+        notifyParent(data.clan || null, nextList, true);
+        setSuccessMsg(
+          approve
+            ? `Sent ${formatCookieCoins(reqAmt)} coins from the clan bank to @${reqUser}!`
+            : `Removed bank request from @${reqUser}.`
+        );
+      } else {
+        setErrorMsg(data?.error || "Failed to update bank request");
+      }
+    } catch {
+      setErrorMsg("Network error");
+    }
     setBusy(false);
   };
 
@@ -1149,6 +1238,179 @@ export function CookieClansModal({
                   >
                     {parsedDonateAmount >= 1 ? `Add ${formatCookieCoins(parsedDonateAmount)} coins` : "Add coins"}
                   </button>
+                </div>
+
+                {/* Request Coins From Clan Owner */}
+                <div
+                  style={{
+                    width: "100%",
+                    paddingTop: "10px",
+                    marginTop: "4px",
+                    borderTop: "1px solid var(--bg-surface-10)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "8px",
+                  }}
+                >
+                  <div style={{ fontSize: "12px", fontWeight: 700, color: "var(--text-primary)" }}>
+                    <i class="fa-solid fa-hand-holding-dollar" style={{ color: "#38bdf8", marginRight: "6px" }}></i>
+                    Request from Clan Bank
+                    <span style={{ fontWeight: 400, color: "var(--color-sublabel)", marginLeft: "6px", fontSize: "11px" }}>
+                      (approved by @{myClan.owner})
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+                    <input
+                      type="text"
+                      class="chat-mod-input"
+                      placeholder="Amount (e.g. 500, 50k, 1t)"
+                      value={bankReqInput}
+                      onInput={(e) => setBankReqInput((e.target as HTMLInputElement).value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleRequestFromBank();
+                        }
+                      }}
+                      style={{ width: "165px", padding: "6px 10px", fontSize: "12px" }}
+                    />
+                    <input
+                      type="text"
+                      class="chat-mod-input"
+                      placeholder="Reason (optional)"
+                      maxLength={80}
+                      value={bankReqReason}
+                      onInput={(e) => setBankReqReason((e.target as HTMLInputElement).value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleRequestFromBank();
+                        }
+                      }}
+                      style={{ flex: 1, minWidth: "140px", padding: "6px 10px", fontSize: "12px" }}
+                    />
+                    <button
+                      type="button"
+                      class="chat-header-btn voice-active"
+                      disabled={busy || parsedBankReqAmount < 1 || parsedBankReqAmount > myClan.bankCoins}
+                      onClick={() => void handleRequestFromBank()}
+                    >
+                      <i class="fa-solid fa-paper-plane"></i>
+                      <span>
+                        {parsedBankReqAmount >= 1
+                          ? `Request ${formatCookieCoins(parsedBankReqAmount)}`
+                          : "Request"}
+                      </span>
+                    </button>
+                  </div>
+
+                  {Array.isArray(myClan.bankRequests) && myClan.bankRequests.length > 0 && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginTop: "2px" }}>
+                      <div style={{ fontSize: "11px", fontWeight: 700, color: "var(--color-sublabel)" }}>
+                        Pending Requests ({myClan.bankRequests.length})
+                      </div>
+                      {myClan.bankRequests.map((reqItem) => {
+                        const isMineReq =
+                          Boolean(cloudUser && reqItem.username.toLowerCase() === cloudUser.toLowerCase());
+                        return (
+                          <div
+                            key={reqItem.id}
+                            style={{
+                              padding: "8px 10px",
+                              borderRadius: "10px",
+                              backgroundColor: "var(--bg-surface-4)",
+                              border: "1px solid var(--bg-surface-10)",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: "8px",
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ fontSize: "12px", fontWeight: 700, color: "var(--text-primary)" }}>
+                                @{reqItem.username} requested{" "}
+                                <span style={{ color: "#facc15" }}>
+                                  {formatCookieCoins(reqItem.amount)} coins
+                                </span>
+                              </div>
+                              {reqItem.reason && (
+                                <div style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
+                                  &ldquo;{reqItem.reason}&rdquo;
+                                </div>
+                              )}
+                            </div>
+                            <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                              {isMyClanOwner && (
+                                <>
+                                  <button
+                                    type="button"
+                                    class="chat-auth-login-btn"
+                                    disabled={busy || reqItem.amount > myClan.bankCoins}
+                                    style={{
+                                      padding: "4px 10px",
+                                      fontSize: "11px",
+                                      backgroundColor: "#22c55e",
+                                      color: "#052e16",
+                                    }}
+                                    onClick={() =>
+                                      void handleResolveBankRequest(
+                                        reqItem.id,
+                                        true,
+                                        reqItem.username,
+                                        reqItem.amount
+                                      )
+                                    }
+                                  >
+                                    <i class="fa-solid fa-check"></i> Approve
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="chat-header-btn"
+                                    disabled={busy}
+                                    style={{
+                                      padding: "4px 9px",
+                                      fontSize: "11px",
+                                      color: "#f87171",
+                                      borderColor: "rgba(239,68,68,0.35)",
+                                    }}
+                                    onClick={() =>
+                                      void handleResolveBankRequest(
+                                        reqItem.id,
+                                        false,
+                                        reqItem.username,
+                                        reqItem.amount
+                                      )
+                                    }
+                                  >
+                                    <i class="fa-solid fa-xmark"></i> Deny
+                                  </button>
+                                </>
+                              )}
+                              {!isMyClanOwner && isMineReq && (
+                                <button
+                                  type="button"
+                                  class="chat-header-btn"
+                                  disabled={busy}
+                                  style={{ padding: "4px 9px", fontSize: "11px", color: "#f87171" }}
+                                  onClick={() =>
+                                    void handleResolveBankRequest(
+                                      reqItem.id,
+                                      false,
+                                      reqItem.username,
+                                      reqItem.amount
+                                    )
+                                  }
+                                >
+                                  Cancel
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
 
