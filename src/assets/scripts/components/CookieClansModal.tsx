@@ -24,6 +24,73 @@ export interface ClanBankRequest {
   createdAt: number;
 }
 
+export interface ClanBattleSummary {
+  id: string;
+  status: "pending" | "active" | "completed" | "declined" | "cancelled";
+  challengeType: "xp_sprint" | "bank_rush" | "chat_activity";
+  durationMinutes: number;
+  wager: number;
+  challengerClanId: string;
+  challengerTag: string;
+  challengerName: string;
+  challengerColor?: string;
+  challengerScore: number;
+  defenderClanId: string;
+  defenderTag: string;
+  defenderName: string;
+  defenderColor?: string;
+  defenderScore: number;
+  createdBy?: string;
+  createdAt: number;
+  startedAt?: number;
+  endsAt?: number;
+  completedAt?: number;
+  winnerClanId?: string;
+  winnerTag?: string;
+  winnerName?: string;
+}
+
+const BATTLE_CHALLENGE_OPTIONS: ReadonlyArray<{
+  id: "xp_sprint" | "bank_rush" | "chat_activity";
+  label: string;
+  icon: string;
+  unit: string;
+  desc: string;
+}> = [
+  {
+    id: "xp_sprint",
+    label: "XP Race",
+    icon: "fa-bolt",
+    unit: "XP",
+    desc: "Most Clan XP earned from games, achievements, reviews & donations",
+  },
+  {
+    id: "bank_rush",
+    label: "Bank Rush",
+    icon: "fa-vault",
+    unit: "coins",
+    desc: "Most Cookie Coins donated to the Clan Bank during the battle",
+  },
+  {
+    id: "chat_activity",
+    label: "Activity Clash",
+    icon: "fa-comments",
+    unit: "msgs",
+    desc: "Most chat messages sent by clan members during the battle",
+  },
+];
+
+function formatBattleRemaining(endsAt?: number): string {
+  if (!endsAt) return "";
+  const diffMs = Math.max(0, endsAt - Date.now());
+  if (diffMs <= 0) return "settling...";
+  const totalMin = Math.ceil(diffMs / 60000);
+  if (totalMin < 60) return `${totalMin}m left`;
+  const hrs = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins > 0 ? `${hrs}h ${mins}m left` : `${hrs}h left`;
+}
+
 export interface CookieClanSummary {
   id: string;
   name: string;
@@ -42,6 +109,8 @@ export interface CookieClanSummary {
   level: number;
   rank: number;
   bankCoins: number;
+  battleWins?: number;
+  battleLosses?: number;
   bankRequests?: ClanBankRequest[];
   createdAt: number;
 }
@@ -136,9 +205,10 @@ export function CookieClansModal({
     didMutate?: boolean,
   ) => void;
 }) {
-  const [tab, setTab] = useState<"leaderboard" | "myclan" | "create">("leaderboard");
+  const [tab, setTab] = useState<"leaderboard" | "battles" | "myclan" | "create">("leaderboard");
   const [clans, setClans] = useState<CookieClanSummary[]>([]);
   const [myClan, setMyClan] = useState<CookieClanSummary | null>(null);
+  const [battles, setBattles] = useState<ClanBattleSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
@@ -168,6 +238,13 @@ export function CookieClansModal({
   const [bankReqReason, setBankReqReason] = useState("");
   const parsedBankReqAmount = parseCoinAmountInput(bankReqInput);
 
+  // Clan Battle composer state
+  const [battleTargetClanId, setBattleTargetClanId] = useState("");
+  const [battleType, setBattleType] = useState<"xp_sprint" | "bank_rush" | "chat_activity">("xp_sprint");
+  const [battleDurationMin, setBattleDurationMin] = useState<number>(60);
+  const [battleWagerInput, setBattleWagerInput] = useState("0");
+  const parsedBattleWager = parseCoinAmountInput(battleWagerInput);
+
   const onClanStateChangedRef = useRef(onClanStateChanged);
   onClanStateChangedRef.current = onClanStateChanged;
   const lastNotifiedSigRef = useRef<string>("");
@@ -187,17 +264,29 @@ export function CookieClansModal({
   const refreshClans = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/clans", {
-        cache: "no-store",
-        headers: getAuthHeaders(),
-      });
+      const [res, bRes] = await Promise.all([
+        fetch("/api/clans", {
+          cache: "no-store",
+          headers: getAuthHeaders(),
+        }),
+        fetch("/api/clans/battles", {
+          cache: "no-store",
+          headers: getAuthHeaders(),
+        }).catch(() => null),
+      ]);
       const data = await res.json().catch(() => null);
       if (data?.success) {
         const list: CookieClanSummary[] = Array.isArray(data.clans) ? data.clans : [];
-        const mine: CookieClanSummary | null = data.myClan || null;
+        const mine: CookieClanSummary[] = data.myClan ? [data.myClan] : [];
         setClans(list);
-        setMyClan(mine);
-        notifyParent(mine, list, false);
+        setMyClan(mine[0] || null);
+        notifyParent(mine[0] || null, list, false);
+      }
+      if (bRes) {
+        const bData = await bRes.json().catch(() => null);
+        if (bData?.success && Array.isArray(bData.battles)) {
+          setBattles(bData.battles);
+        }
       }
     } catch {}
     setLoading(false);
@@ -533,6 +622,81 @@ export function CookieClansModal({
     setBusy(false);
   };
 
+  const handleCreateBattle = async (e: Event) => {
+    e.preventDefault();
+    if (busy || !myClan) return;
+    setErrorMsg("");
+    setSuccessMsg("");
+    const targetId = battleTargetClanId || clans.find((c) => c.id !== myClan.id)?.id || "";
+    if (!targetId) {
+      setErrorMsg("Pick another clan to challenge.");
+      return;
+    }
+    if (parsedBattleWager > myClan.bankCoins) {
+      setErrorMsg(`Your clan bank only has ${formatCookieCoins(myClan.bankCoins)} coins for a wager.`);
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/clans/battles/create", {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          targetClanId: targetId,
+          challengeType: battleType,
+          durationMinutes: battleDurationMin,
+          wager: parsedBattleWager,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        if (Array.isArray(data.battles)) setBattles(data.battles);
+        setBattleWagerInput("0");
+        setSuccessMsg("Battle challenge sent! Waiting for the other clan leader to accept.");
+      } else {
+        setErrorMsg(data?.error || "Could not send challenge");
+      }
+    } catch {
+      setErrorMsg("Network error");
+    }
+    setBusy(false);
+  };
+
+  const handleRespondBattle = async (battleId: string, action: "accept" | "decline" | "cancel") => {
+    if (busy) return;
+    setErrorMsg("");
+    setSuccessMsg("");
+    setBusy(true);
+    try {
+      const res = await fetch("/api/clans/battles/respond", {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ battleId, action }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        if (Array.isArray(data.battles)) setBattles(data.battles);
+        if (data.clan) setMyClan(data.clan);
+        if (Array.isArray(data.clans)) {
+          setClans(data.clans);
+          notifyParent(data.clan || myClan, data.clans, true);
+        }
+        setSuccessMsg(
+          action === "accept"
+            ? "Clan battle started! Every member's progress now counts live."
+            : action === "decline"
+              ? "Declined battle challenge."
+              : "Cancelled battle challenge."
+        );
+      } else {
+        setErrorMsg(data?.error || "Could not update battle");
+      }
+    } catch {
+      setErrorMsg("Network error");
+    }
+    setBusy(false);
+  };
+
   const handleAdminDeleteClan = async (clanId: string, clanName: string) => {
     if (busy || !isSiteOwner) return;
     setErrorMsg("");
@@ -564,6 +728,22 @@ export function CookieClansModal({
   const isMyClanOwner = Boolean(
     myClan && cloudUser && myClan.owner.toLowerCase() === cloudUser.toLowerCase(),
   );
+  const isMyClanOfficer = Boolean(
+    isMyClanOwner ||
+      (myClan &&
+        cloudUser &&
+        Array.isArray(myClan.officers) &&
+        myClan.officers.some((o) => o.toLowerCase() === cloudUser.toLowerCase()))
+  );
+  const opponentClans = myClan ? clans.filter((c) => c.id !== myClan.id) : [];
+  const myBattleAlertCount = myClan
+    ? battles.filter(
+        (b) =>
+          (b.status === "pending" && b.defenderClanId === myClan.id) ||
+          (b.status === "active" &&
+            (b.challengerClanId === myClan.id || b.defenderClanId === myClan.id))
+      ).length
+    : battles.filter((b) => b.status === "active").length;
 
   const filteredClans = searchQuery.trim()
     ? clans.filter((c) => {
@@ -631,6 +811,23 @@ export function CookieClansModal({
             >
               <i class="fa-solid fa-trophy"></i>
               <span>Leaderboard</span>
+            </button>
+            <button
+              type="button"
+              class={`chat-header-btn ${tab === "battles" ? "voice-active" : ""}`}
+              onClick={() => {
+                setErrorMsg("");
+                setSuccessMsg("");
+                setTab("battles");
+              }}
+            >
+              <i class="fa-solid fa-bolt" style={{ color: "#f97316" }}></i>
+              <span>Battles</span>
+              {myBattleAlertCount > 0 && (
+                <span class="chat-unread-badge" style={{ marginLeft: "2px" }}>
+                  {myBattleAlertCount}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -706,6 +903,293 @@ export function CookieClansModal({
             gap: "10px",
           }}
         >
+          {tab === "battles" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+              {/* Challenge Composer */}
+              {myClan && isMyClanOfficer && opponentClans.length > 0 ? (
+                <form
+                  onSubmit={(e) => void handleCreateBattle(e)}
+                  style={{
+                    padding: "13px 16px",
+                    borderRadius: "14px",
+                    backgroundColor: "var(--bg-surface-3)",
+                    border: "1px solid var(--bg-surface-10)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "10px",
+                  }}
+                >
+                  <div style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-primary)" }}>
+                    <i class="fa-solid fa-bolt" style={{ color: "#f97316", marginRight: "6px" }}></i>
+                    Challenge Another Clan
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+                    <div>
+                      <label style={{ fontSize: "11px", color: "var(--color-sublabel)", display: "block", marginBottom: "4px" }}>
+                        Opponent Clan
+                      </label>
+                      <select
+                        class="chat-mod-input"
+                        value={battleTargetClanId || opponentClans[0]?.id || ""}
+                        onChange={(e) => setBattleTargetClanId((e.target as HTMLSelectElement).value)}
+                        style={{ width: "100%", padding: "6px 9px", fontSize: "12px" }}
+                      >
+                        {opponentClans.map((opp) => (
+                          <option key={opp.id} value={opp.id}>
+                            [{opp.tag}] {opp.name} (Lv {opp.level})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ fontSize: "11px", color: "var(--color-sublabel)", display: "block", marginBottom: "4px" }}>
+                        Optional Bank Wager (your bank: {formatCookieCoins(myClan.bankCoins)})
+                      </label>
+                      <input
+                        type="text"
+                        class="chat-mod-input"
+                        placeholder="0 (friendly) or e.g. 5k, 1m, 1t"
+                        value={battleWagerInput}
+                        onInput={(e) => setBattleWagerInput((e.target as HTMLInputElement).value)}
+                        style={{ width: "100%", padding: "6px 9px", fontSize: "12px" }}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                    {BATTLE_CHALLENGE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        class={`chat-header-btn ${battleType === opt.id ? "voice-active" : ""}`}
+                        title={opt.desc}
+                        onClick={() => setBattleType(opt.id)}
+                      >
+                        <i class={`fa-solid ${opt.icon}`}></i>
+                        <span>{opt.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
+                    {BATTLE_CHALLENGE_OPTIONS.find((o) => o.id === battleType)?.desc} — Winner earns +250 Clan XP
+                    {parsedBattleWager > 0 ? ` + ${formatCookieCoins(parsedBattleWager * 2)} coin pot` : ""}.
+                  </div>
+
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                    <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                      <span style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>Duration:</span>
+                      {[
+                        { m: 15, l: "15m" },
+                        { m: 60, l: "1h" },
+                        { m: 360, l: "6h" },
+                        { m: 1440, l: "24h" },
+                      ].map((d) => (
+                        <button
+                          key={d.m}
+                          type="button"
+                          class={`chat-header-btn ${battleDurationMin === d.m ? "voice-active" : ""}`}
+                          onClick={() => setBattleDurationMin(d.m)}
+                        >
+                          {d.l}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="submit"
+                      class="chat-auth-login-btn"
+                      disabled={busy || parsedBattleWager > myClan.bankCoins}
+                      style={{ padding: "6px 14px", fontSize: "12px" }}
+                    >
+                      <i class="fa-solid fa-fire"></i> Send Challenge
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div
+                  style={{
+                    padding: "11px 14px",
+                    borderRadius: "12px",
+                    backgroundColor: "var(--bg-surface-3)",
+                    border: "1px solid var(--bg-surface-10)",
+                    fontSize: "12px",
+                    color: "var(--color-sublabel)",
+                  }}
+                >
+                  {!myClan
+                    ? "Join or create a Cookie Clan to challenge other squads in timed XP Races, Bank Rushes, and Activity Clashes."
+                    : opponentClans.length === 0
+                      ? "Waiting for another clan to challenge."
+                      : `Only @${myClan.owner} or clan officers can send battle challenges. Live clan battles are tracked below!`}
+                </div>
+              )}
+
+              {/* Battles List */}
+              {battles.length === 0 ? (
+                <div style={{ padding: "24px", textAlign: "center", color: "var(--color-sublabel)", fontSize: "12.5px" }}>
+                  No clan battles yet — challenge another squad above to start a timed clash!
+                </div>
+              ) : (
+                battles.map((b) => {
+                  const meta =
+                    BATTLE_CHALLENGE_OPTIONS.find((o) => o.id === b.challengeType) ||
+                    BATTLE_CHALLENGE_OPTIONS[0];
+                  const totalScore = (b.challengerScore || 0) + (b.defenderScore || 0);
+                  const pctA = totalScore > 0 ? Math.max(6, Math.min(94, Math.round(((b.challengerScore || 0) / totalScore) * 100))) : 50;
+                  const canRespondDefender = Boolean(myClan && b.defenderClanId === myClan.id && isMyClanOfficer);
+                  const canCancelChallenger = Boolean(myClan && b.challengerClanId === myClan.id && isMyClanOfficer);
+                  const fmtScore = (val: number) =>
+                    b.challengeType === "bank_rush" ? formatCookieCoins(val) : val.toLocaleString();
+
+                  return (
+                    <div
+                      key={b.id}
+                      style={{
+                        padding: "13px 15px",
+                        borderRadius: "14px",
+                        backgroundColor: "var(--bg-surface-3)",
+                        border: `1px solid ${
+                          b.status === "active"
+                            ? "rgba(249, 115, 22, 0.5)"
+                            : b.status === "pending"
+                              ? "rgba(56, 189, 248, 0.4)"
+                              : "var(--bg-surface-10)"
+                        }`,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "9px",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
+                          <span
+                            style={{
+                              fontSize: "10.5px",
+                              fontWeight: 800,
+                              textTransform: "uppercase",
+                              padding: "2px 7px",
+                              borderRadius: "999px",
+                              backgroundColor:
+                                b.status === "active"
+                                  ? "rgba(249,115,22,0.2)"
+                                  : b.status === "pending"
+                                    ? "rgba(56,189,248,0.18)"
+                                    : "rgba(148,163,184,0.16)",
+                              color:
+                                b.status === "active"
+                                  ? "#fb923c"
+                                  : b.status === "pending"
+                                    ? "#38bdf8"
+                                    : "var(--color-sublabel)",
+                            }}
+                          >
+                            {b.status === "active"
+                              ? `LIVE · ${formatBattleRemaining(b.endsAt)}`
+                              : b.status === "pending"
+                                ? "PENDING"
+                                : b.winnerClanId === "tie"
+                                  ? "DRAW"
+                                  : `WINNER: [${b.winnerTag}]`}
+                          </span>
+                          <span style={{ fontSize: "12px", fontWeight: 700, color: "var(--text-primary)" }}>
+                            <i class={`fa-solid ${meta.icon}`} style={{ marginRight: "5px", color: "#facc15" }}></i>
+                            {meta.label} ({b.durationMinutes >= 60 ? `${b.durationMinutes / 60}h` : `${b.durationMinutes}m`})
+                          </span>
+                        </div>
+                        {b.wager > 0 && (
+                          <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#fde047" }}>
+                            <i class="fa-solid fa-coins" style={{ marginRight: "4px" }}></i>
+                            Pot: {formatCookieCoins(b.wager * 2)} coins
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", fontSize: "12.5px" }}>
+                        <div style={{ fontWeight: 700, color: b.challengerColor || "#f59e0b" }}>
+                          [{b.challengerTag}] {b.challengerName}{" "}
+                          <span style={{ color: "var(--text-primary)" }}>
+                            · {fmtScore(b.challengerScore)} {meta.unit}
+                          </span>
+                        </div>
+                        <span style={{ fontSize: "11px", color: "var(--color-sublabel)", fontWeight: 700 }}>VS</span>
+                        <div style={{ fontWeight: 700, color: b.defenderColor || "#3b82f6", textAlign: "right" }}>
+                          <span style={{ color: "var(--text-primary)" }}>
+                            {fmtScore(b.defenderScore)} {meta.unit} ·{" "}
+                          </span>
+                          [{b.defenderTag}] {b.defenderName}
+                        </div>
+                      </div>
+
+                      {b.status !== "pending" && (
+                        <div
+                          style={{
+                            width: "100%",
+                            height: "8px",
+                            borderRadius: "999px",
+                            overflow: "hidden",
+                            display: "flex",
+                            backgroundColor: "var(--bg-surface-5)",
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${pctA}%`,
+                              backgroundColor: b.challengerColor || "#f59e0b",
+                              transition: "width 0.3s ease",
+                            }}
+                          />
+                          <div
+                            style={{
+                              flex: 1,
+                              backgroundColor: b.defenderColor || "#3b82f6",
+                            }}
+                          />
+                        </div>
+                      )}
+
+                      {b.status === "pending" && (canRespondDefender || canCancelChallenger) && (
+                        <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end", flexWrap: "wrap" }}>
+                          {canRespondDefender && (
+                            <>
+                              <button
+                                type="button"
+                                class="chat-auth-login-btn"
+                                disabled={busy || (b.wager > 0 && (myClan?.bankCoins || 0) < b.wager)}
+                                style={{ padding: "5px 12px", fontSize: "11.5px", backgroundColor: "#22c55e", color: "#052e16" }}
+                                onClick={() => void handleRespondBattle(b.id, "accept")}
+                              >
+                                <i class="fa-solid fa-check"></i> Accept{b.wager > 0 ? ` (${formatCookieCoins(b.wager)} wager)` : ""}
+                              </button>
+                              <button
+                                type="button"
+                                class="chat-header-btn"
+                                disabled={busy}
+                                style={{ color: "#f87171", borderColor: "rgba(239,68,68,0.35)" }}
+                                onClick={() => void handleRespondBattle(b.id, "decline")}
+                              >
+                                <i class="fa-solid fa-xmark"></i> Decline
+                              </button>
+                            </>
+                          )}
+                          {canCancelChallenger && (
+                            <button
+                              type="button"
+                              class="chat-header-btn"
+                              disabled={busy}
+                              style={{ color: "#f87171" }}
+                              onClick={() => void handleRespondBattle(b.id, "cancel")}
+                            >
+                              Cancel Challenge
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
           {tab === "leaderboard" && (
             <>
               <div

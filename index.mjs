@@ -1669,6 +1669,7 @@ const CHAT_META_KV_KEYS = [
   "game_leaderboards_v1",
   "game_reviews_v1",
   "cookie_clans_v1",
+  "clan_battles_v1",
   "studio_ghost_runs_v1",
   "studio_progress_v1",
   "studio_game_comments_v1",
@@ -2106,6 +2107,22 @@ function mergeKvValueBeforeRemoteWrite(key, remoteVal, localVal) {
         .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))
         .slice(0, 100);
       if (list.length > 0) merged[gId] = list;
+    }
+    return merged;
+  }
+  if (k === "clan_battles_v1" && typeof remoteVal === "object" && typeof localVal === "object") {
+    const merged = {};
+    const keys = new Set([...Object.keys(remoteVal || {}), ...Object.keys(localVal || {})]);
+    for (const bid of keys) {
+      const r = remoteVal?.[bid];
+      const l = localVal?.[bid];
+      const chosen =
+        l && r
+          ? (Number(l.updatedAt) || 0) >= (Number(r.updatedAt) || 0)
+            ? l
+            : r
+          : l || r;
+      if (chosen && chosen.id) merged[bid] = chosen;
     }
     return merged;
   }
@@ -2813,6 +2830,7 @@ function ensureChatMetaLoaded() {
     game_leaderboards_v1: kvGetJson("game_leaderboards_v1", {}),
     game_reviews_v1: kvGetJson("game_reviews_v1", {}),
     cookie_clans_v1: kvGetJson("cookie_clans_v1", {}),
+    clan_battles_v1: kvGetJson("clan_battles_v1", {}),
     studio_ghost_runs_v1: kvGetJson("studio_ghost_runs_v1", {}),
     studio_progress_v1: kvGetJson("studio_progress_v1", {}),
     studio_game_comments_v1: kvGetJson("studio_game_comments_v1", {}),
@@ -11319,6 +11337,9 @@ app.post("/api/chat/send", async (req, res) => {
     }
 
     chatHistory.push(sanitizedMsg);
+    if (authUser?.username && typeof recordUserClanBattleMetricServer === "function") {
+      recordUserClanBattleMetricServer(authUser.username, "chat_activity", 1);
+    }
     persistChatHistory();
     indexMessageHashtags(sanitizedMsg, { persist: true });
     touchUserLastActive(sanitizedMsg.author);
@@ -13958,6 +13979,7 @@ app.post("/api/achievements/unlock", async (req, res) => {
 // ============================================================================
 const gameReviews = new Map(); // gameKey -> Map<usernameLower, { username, positive: boolean, comment: string, createdAt: number, updatedAt: number }>
 const cookieClans = new Map(); // clanId -> ClanObject
+const clanBattles = new Map(); // battleId -> BattleObject
 const studioGhostRuns = new Map(); // `${gameId}:${levelIndex}` -> { gameId, levelIndex, username, durationFrames, score, path: number[][], updatedAt }
 const studioGameComments = new Map(); // gameId -> Array<{ id, username, text, createdAt }>
 const deletedStudioCommentIds = new Set(); // Set<commentId>
@@ -14030,6 +14052,141 @@ function persistCookieClans() {
     }
     kvSetJson("cookie_clans_v1", out);
   } catch {}
+}
+
+function persistClanBattles() {
+  try {
+    const list = Array.from(clanBattles.values())
+      .filter((b) => b && b.id)
+      .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))
+      .slice(0, 60);
+    const out = {};
+    for (const b of list) out[b.id] = b;
+    kvSetJson("clan_battles_v1", out);
+  } catch {}
+}
+
+function settleExpiredClanBattlesServer() {
+  const now = Date.now();
+  let changed = false;
+  let clansChanged = false;
+  for (const battle of clanBattles.values()) {
+    if (!battle || battle.status !== "active") continue;
+    if (!battle.endsAt || now < Number(battle.endsAt)) continue;
+    battle.status = "completed";
+    battle.completedAt = now;
+    battle.updatedAt = now;
+    const scoreA = Number(battle.challengerScore) || 0;
+    const scoreB = Number(battle.defenderScore) || 0;
+    const wager = Math.max(0, Number(battle.wager) || 0);
+    const clanA = cookieClans.get(battle.challengerClanId);
+    const clanB = cookieClans.get(battle.defenderClanId);
+
+    if (scoreA > scoreB) {
+      battle.winnerClanId = battle.challengerClanId;
+      battle.winnerTag = battle.challengerTag;
+      battle.winnerName = battle.challengerName;
+      if (clanA) {
+        clanA.bankCoins = Math.min(1e33, (Number(clanA.bankCoins) || 0) + wager * 2);
+        clanA.xp = (Number(clanA.xp) || 0) + 250;
+        clanA.battleWins = (Number(clanA.battleWins) || 0) + 1;
+        clanA.updatedAt = now;
+        clansChanged = true;
+      }
+      if (clanB) {
+        clanB.battleLosses = (Number(clanB.battleLosses) || 0) + 1;
+        clanB.updatedAt = now;
+        clansChanged = true;
+      }
+    } else if (scoreB > scoreA) {
+      battle.winnerClanId = battle.defenderClanId;
+      battle.winnerTag = battle.defenderTag;
+      battle.winnerName = battle.defenderName;
+      if (clanB) {
+        clanB.bankCoins = Math.min(1e33, (Number(clanB.bankCoins) || 0) + wager * 2);
+        clanB.xp = (Number(clanB.xp) || 0) + 250;
+        clanB.battleWins = (Number(clanB.battleWins) || 0) + 1;
+        clanB.updatedAt = now;
+        clansChanged = true;
+      }
+      if (clanA) {
+        clanA.battleLosses = (Number(clanA.battleLosses) || 0) + 1;
+        clanA.updatedAt = now;
+        clansChanged = true;
+      }
+    } else {
+      battle.winnerClanId = "tie";
+      battle.winnerTag = "TIE";
+      battle.winnerName = "Draw";
+      if (clanA) {
+        clanA.bankCoins = Math.min(1e33, (Number(clanA.bankCoins) || 0) + wager);
+        clanA.xp = (Number(clanA.xp) || 0) + 50;
+        clanA.updatedAt = now;
+        clansChanged = true;
+      }
+      if (clanB) {
+        clanB.bankCoins = Math.min(1e33, (Number(clanB.bankCoins) || 0) + wager);
+        clanB.xp = (Number(clanB.xp) || 0) + 50;
+        clanB.updatedAt = now;
+        clansChanged = true;
+      }
+    }
+    changed = true;
+  }
+  if (clansChanged) persistCookieClans();
+  if (changed) persistClanBattles();
+  return changed;
+}
+
+function recordClanBattleProgressServer(clanId, metric, delta) {
+  const cleanDelta = Math.max(0, Math.floor(Number(delta) || 0));
+  if (!clanId || !metric || cleanDelta <= 0) return;
+  settleExpiredClanBattlesServer();
+  const now = Date.now();
+  let changed = false;
+  for (const battle of clanBattles.values()) {
+    if (!battle || battle.status !== "active" || battle.challengeType !== metric) continue;
+    if (battle.endsAt && now >= Number(battle.endsAt)) continue;
+    if (battle.challengerClanId === clanId) {
+      battle.challengerScore = Math.min(1e33, (Number(battle.challengerScore) || 0) + cleanDelta);
+      battle.updatedAt = now;
+      changed = true;
+    } else if (battle.defenderClanId === clanId) {
+      battle.defenderScore = Math.min(1e33, (Number(battle.defenderScore) || 0) + cleanDelta);
+      battle.updatedAt = now;
+      changed = true;
+    }
+  }
+  if (changed) persistClanBattles();
+}
+
+function recordUserClanBattleMetricServer(username, metric, delta) {
+  const uk = String(username || "").trim().toLowerCase();
+  if (!uk) return;
+  for (const [, clan] of cookieClans.entries()) {
+    if (
+      clan &&
+      Array.isArray(clan.members) &&
+      clan.members.some((m) => String(m || "").trim().toLowerCase() === uk)
+    ) {
+      recordClanBattleProgressServer(clan.id, metric, delta);
+      break;
+    }
+  }
+}
+
+function getClanBattlesListServer() {
+  settleExpiredClanBattlesServer();
+  const order = { active: 0, pending: 1, completed: 2, declined: 3, cancelled: 4 };
+  return Array.from(clanBattles.values())
+    .filter((b) => b && b.id && b.status !== "declined" && b.status !== "cancelled")
+    .sort((a, b) => {
+      const oa = order[a.status] ?? 9;
+      const ob = order[b.status] ?? 9;
+      if (oa !== ob) return oa - ob;
+      return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+    })
+    .slice(0, 35);
 }
 
 function persistStudioGhostRuns() {
@@ -14140,6 +14297,17 @@ function hydrateCommunityFeaturesFromKvMap(kvMap) {
     }
   }
 
+  const battlesObj = kvMap.clan_battles_v1;
+  if (battlesObj && typeof battlesObj === "object") {
+    for (const [bid, battle] of Object.entries(battlesObj)) {
+      if (!battle || typeof battle !== "object" || !battle.id) continue;
+      const existing = clanBattles.get(bid);
+      if (!existing || (Number(battle.updatedAt) || 0) >= (Number(existing.updatedAt) || 0)) {
+        clanBattles.set(bid, battle);
+      }
+    }
+  }
+
   const ghostsObj = kvMap.studio_ghost_runs_v1;
   if (ghostsObj && typeof ghostsObj === "object") {
     for (const [rk, run] of Object.entries(ghostsObj)) {
@@ -14247,6 +14415,8 @@ function getUserClanSummaryServer(usernameLower) {
     level: c.level,
     rank: c.rank,
     bankCoins: Number(c.bankCoins) || 0,
+    battleWins: Number(c.battleWins) || 0,
+    battleLosses: Number(c.battleLosses) || 0,
     bankRequests: Array.isArray(c.bankRequests) ? c.bankRequests.slice(0, 25) : [],
     createdAt: c.createdAt,
   };
@@ -14273,6 +14443,8 @@ function getPublicClansListServer() {
       level: c.level,
       rank: c.rank,
       bankCoins: Number(c.bankCoins) || 0,
+      battleWins: Number(c.battleWins) || 0,
+      battleLosses: Number(c.battleLosses) || 0,
       createdAt: c.createdAt,
     }));
 }
@@ -14282,12 +14454,17 @@ function awardUserClanXpServer(usernameLower, addXp) {
   const delta = Math.max(0, Math.floor(Number(addXp) || 0));
   if (!uk || delta <= 0) return;
   for (const [, clan] of cookieClans.entries()) {
-    if (clan && Array.isArray(clan.members) && clan.members.includes(uk)) {
+    if (
+      clan &&
+      Array.isArray(clan.members) &&
+      clan.members.some((m) => String(m || "").trim().toLowerCase() === uk)
+    ) {
       clan.xp = (Number(clan.xp) || 0) + delta;
       clan.memberXp = clan.memberXp && typeof clan.memberXp === "object" ? clan.memberXp : {};
       clan.memberXp[uk] = (Number(clan.memberXp[uk]) || 0) + delta;
       clan.updatedAt = Date.now();
       persistCookieClans();
+      recordClanBattleProgressServer(clan.id, "xp_sprint", delta);
       break;
     }
   }
@@ -14705,6 +14882,8 @@ app.post("/api/clans/donate", async (req, res) => {
     targetClan.memberXp[userKey] = (Number(targetClan.memberXp[userKey]) || 0) + bonusXp;
     targetClan.updatedAt = Date.now();
     persistCookieClans();
+    recordClanBattleProgressServer(targetClan.id, "bank_rush", amount);
+    recordClanBattleProgressServer(targetClan.id, "xp_sprint", bonusXp);
     broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
     res.json({
       success: true,
@@ -14939,6 +15118,219 @@ app.post("/api/clans/manage", async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err?.message || "Failed to update clan" });
+  }
+});
+
+// --- Clan Battles (Timed Head-to-Head Clan Challenges) ---
+const VALID_CLAN_BATTLE_TYPES = new Set(["xp_sprint", "bank_rush", "chat_activity"]);
+const VALID_CLAN_BATTLE_DURATIONS = new Set([15, 60, 360, 1440]);
+
+app.get("/api/clans/battles", async (_req, res) => {
+  await ensureChatMetaReadyAsync();
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.json({
+    success: true,
+    battles: getClanBattlesListServer(),
+  });
+});
+
+app.post("/api/clans/battles/create", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser?.username) {
+      return res.status(401).json({ success: false, error: "Sign in to CloudSync to challenge another clan" });
+    }
+    const actorKey = authUser.username.toLowerCase();
+    let myClanObj = null;
+    for (const c of cookieClans.values()) {
+      if (c && Array.isArray(c.members) && c.members.some((m) => String(m || "").trim().toLowerCase() === actorKey)) {
+        myClanObj = c;
+        break;
+      }
+    }
+    if (!myClanObj) {
+      return res.status(400).json({ success: false, error: "Join a clan first" });
+    }
+    const isLeader =
+      String(myClanObj.owner || "").trim().toLowerCase() === actorKey ||
+      (Array.isArray(myClanObj.officers) && myClanObj.officers.includes(actorKey));
+    if (!isLeader) {
+      return res.status(403).json({ success: false, error: "Only clan leaders & officers can send battle challenges" });
+    }
+
+    const targetId = String(req.body?.targetClanId || "").trim();
+    const targetClanObj = cookieClans.get(targetId) || cookieClans.get(targetId.toLowerCase()) || null;
+    if (!targetClanObj || !Array.isArray(targetClanObj.members) || targetClanObj.members.length === 0) {
+      return res.status(404).json({ success: false, error: "Target clan not found" });
+    }
+    if (targetClanObj.id === myClanObj.id) {
+      return res.status(400).json({ success: false, error: "You cannot battle your own clan" });
+    }
+
+    const challengeType = String(req.body?.challengeType || "xp_sprint").trim().toLowerCase();
+    if (!VALID_CLAN_BATTLE_TYPES.has(challengeType)) {
+      return res.status(400).json({ success: false, error: "Invalid challenge type" });
+    }
+    const durationMinutes = Number(req.body?.durationMinutes) || 60;
+    if (!VALID_CLAN_BATTLE_DURATIONS.has(durationMinutes)) {
+      return res.status(400).json({ success: false, error: "Duration must be 15m, 1h, 6h, or 24h" });
+    }
+    const wager = req.body?.wager ? parseCoinAmountServer(req.body.wager) : 0;
+    if (wager > (Number(myClanObj.bankCoins) || 0)) {
+      return res.status(400).json({
+        success: false,
+        error: "Your clan bank does not have enough coins for that wager",
+      });
+    }
+
+    settleExpiredClanBattlesServer();
+    for (const existing of clanBattles.values()) {
+      if (!existing || (existing.status !== "active" && existing.status !== "pending")) continue;
+      const samePair =
+        (existing.challengerClanId === myClanObj.id && existing.defenderClanId === targetClanObj.id) ||
+        (existing.challengerClanId === targetClanObj.id && existing.defenderClanId === myClanObj.id);
+      if (samePair) {
+        return res.status(409).json({
+          success: false,
+          error: "There is already an active or pending battle between these two clans",
+        });
+      }
+    }
+
+    const now = Date.now();
+    const battle = {
+      id: `cbat_${now}_${Math.random().toString(36).slice(2, 7)}`,
+      status: "pending",
+      challengeType,
+      durationMinutes,
+      wager,
+      challengerClanId: myClanObj.id,
+      challengerTag: myClanObj.tag,
+      challengerName: myClanObj.name,
+      challengerColor: myClanObj.color || "#f59e0b",
+      challengerScore: 0,
+      defenderClanId: targetClanObj.id,
+      defenderTag: targetClanObj.tag,
+      defenderName: targetClanObj.name,
+      defenderColor: targetClanObj.color || "#3b82f6",
+      defenderScore: 0,
+      createdBy: authUser.username,
+      createdAt: now,
+      startedAt: 0,
+      endsAt: 0,
+      updatedAt: now,
+    };
+    clanBattles.set(battle.id, battle);
+    persistClanBattles();
+    res.json({
+      success: true,
+      battle,
+      battles: getClanBattlesListServer(),
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to send clan challenge" });
+  }
+});
+
+app.post("/api/clans/battles/respond", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser?.username) {
+      return res.status(401).json({ success: false, error: "Unauthorized" });
+    }
+    const actorKey = authUser.username.toLowerCase();
+    const battleId = String(req.body?.battleId || "").trim();
+    const action = String(req.body?.action || "").trim().toLowerCase();
+    const battle = clanBattles.get(battleId);
+    if (!battle) {
+      return res.status(404).json({ success: false, error: "Battle challenge not found" });
+    }
+    if (battle.status !== "pending") {
+      return res.status(400).json({ success: false, error: "This challenge is no longer pending" });
+    }
+    const challengerClan = cookieClans.get(battle.challengerClanId);
+    const defenderClan = cookieClans.get(battle.defenderClanId);
+    const isChallengerLeader = Boolean(
+      challengerClan &&
+        (String(challengerClan.owner || "").trim().toLowerCase() === actorKey ||
+          (Array.isArray(challengerClan.officers) && challengerClan.officers.includes(actorKey)))
+    );
+    const isDefenderLeader = Boolean(
+      defenderClan &&
+        (String(defenderClan.owner || "").trim().toLowerCase() === actorKey ||
+          (Array.isArray(defenderClan.officers) && defenderClan.officers.includes(actorKey)))
+    );
+
+    const now = Date.now();
+    if (action === "cancel") {
+      if (!isChallengerLeader) {
+        return res.status(403).json({ success: false, error: "Only the challenging clan leader can cancel" });
+      }
+      battle.status = "cancelled";
+      battle.updatedAt = now;
+      persistClanBattles();
+      return res.json({ success: true, battles: getClanBattlesListServer() });
+    }
+
+    if (action === "decline") {
+      if (!isDefenderLeader) {
+        return res.status(403).json({ success: false, error: "Only the challenged clan leader can decline" });
+      }
+      battle.status = "declined";
+      battle.updatedAt = now;
+      persistClanBattles();
+      return res.json({ success: true, battles: getClanBattlesListServer() });
+    }
+
+    if (action === "accept") {
+      if (!isDefenderLeader) {
+        return res.status(403).json({ success: false, error: "Only the challenged clan leader can accept" });
+      }
+      if (!challengerClan || !defenderClan) {
+        return res.status(404).json({ success: false, error: "One of the clans no longer exists" });
+      }
+      const wager = Math.max(0, Number(battle.wager) || 0);
+      if (wager > 0) {
+        if ((Number(challengerClan.bankCoins) || 0) < wager) {
+          return res.status(400).json({
+            success: false,
+            error: `[${challengerClan.tag}] no longer has enough coins in their clan bank for this wager`,
+          });
+        }
+        if ((Number(defenderClan.bankCoins) || 0) < wager) {
+          return res.status(400).json({
+            success: false,
+            error: "Your clan bank does not have enough coins to match this wager",
+          });
+        }
+        challengerClan.bankCoins = Math.max(0, (Number(challengerClan.bankCoins) || 0) - wager);
+        defenderClan.bankCoins = Math.max(0, (Number(defenderClan.bankCoins) || 0) - wager);
+        challengerClan.updatedAt = now;
+        defenderClan.updatedAt = now;
+        persistCookieClans();
+      }
+      battle.status = "active";
+      battle.startedAt = now;
+      battle.endsAt = now + (Number(battle.durationMinutes) || 60) * 60 * 1000;
+      battle.challengerScore = 0;
+      battle.defenderScore = 0;
+      battle.updatedAt = now;
+      persistClanBattles();
+      broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+      return res.json({
+        success: true,
+        battle,
+        clan: getUserClanSummaryServer(actorKey),
+        clans: getPublicClansListServer(),
+        battles: getClanBattlesListServer(),
+      });
+    }
+
+    return res.status(400).json({ success: false, error: "Invalid action" });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to respond to battle" });
   }
 });
 
