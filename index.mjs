@@ -216,6 +216,17 @@ server.on("connection", (conn) => {
 });
 
 server.on("upgrade", (req, socket, head) => {
+  try {
+    const host = req.headers?.host || "-";
+    const ua = req.headers?.["user-agent"] || "-";
+    const ip =
+      req.headers?.["fly-client-ip"] ||
+      req.headers?.["cf-connecting-ip"] ||
+      req.headers?.["x-forwarded-for"] ||
+      socket?.remoteAddress ||
+      "-";
+    console.log(`[WAKE-DEBUG] UPGRADE ${req.url || "/"} | host=${host} | ua=${ua} | ip=${ip}`);
+  } catch {}
   socket.__isUpgradedSocket = true;
   socket.__lastSocketActivityAt = Date.now();
   socket.on("data", () => {
@@ -247,6 +258,22 @@ server.on("upgrade", (req, socket, head) => {
   }
 });
 const pageCache = new LRUCache({ max: parseInt(process.env.PAGE_CACHE_MAX || "50", 10), ttl: 1000 * 60 * 5 });
+
+// Lightweight wake-up diagnostic logger (runs before all routes & proxy middleware)
+app.use((req, _res, next) => {
+  try {
+    const host = req.headers?.host || "-";
+    const ua = req.headers?.["user-agent"] || "-";
+    const ip =
+      req.headers?.["fly-client-ip"] ||
+      req.headers?.["cf-connecting-ip"] ||
+      req.headers?.["x-forwarded-for"] ||
+      req.ip ||
+      "-";
+    console.log(`[WAKE-DEBUG] ${req.method} ${req.originalUrl || req.url} | host=${host} | ua=${ua} | ip=${ip}`);
+  } catch {}
+  next();
+});
 
 app.use((req, res, next) => {
   const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
