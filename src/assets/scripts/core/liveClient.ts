@@ -1601,6 +1601,23 @@ function closeOrUnloadIdleTab(): void {
   }, 150);
 }
 
+function handleAccountBannedKick(reason = "Your account has been banned."): void {
+  idleDisconnected = true;
+  currentAutoIdle = true;
+  try {
+    eventSource?.close();
+  } catch {}
+  eventSource = null;
+  try {
+    localStorage.removeItem("auth_token");
+    localStorage.removeItem("auth_user");
+  } catch {}
+  try {
+    window.dispatchEvent(new CustomEvent("sunshine-account-banned", { detail: { reason } }));
+  } catch {}
+  closeOrUnloadIdleTab();
+}
+
 function enterIdleDisconnect(reason = "paused due to inactivity", closeTab = false): void {
   if (idleDisconnected) return;
   idleDisconnected = true;
@@ -1711,9 +1728,18 @@ function sendHeartbeat(page?: string, overrideGame?: string): void {
       gameStartedAt,
       idle: currentAutoIdle,
     }),
-  }).catch(() => {
-    // ignore failed heartbeats
-  });
+  })
+    .then(async (res) => {
+      if (res.status === 403) {
+        const data = await res.json().catch(() => null);
+        if (data?.banned) {
+          handleAccountBannedKick(String(data.error || "Your account has been banned."));
+        }
+      }
+    })
+    .catch(() => {
+      // ignore failed heartbeats
+    });
 }
 
 function connectLiveEventSource(): void {
@@ -1837,6 +1863,8 @@ function connectLiveEventSource(): void {
         window.dispatchEvent(new CustomEvent("sunshine-presence-event", { detail: msg }));
       } else if (msg.type === "cloudplay-event") {
         window.dispatchEvent(new CustomEvent("sunshine-cloudplay-event", { detail: msg }));
+      } else if (msg.type === "account:banned") {
+        handleAccountBannedKick(String(msg.reason || "Your account has been banned."));
       } else if (msg.type === "idle:kicked") {
         enterIdleDisconnect(String(msg.reason || "disconnected due to inactivity"), true);
       } else if (msg.type === "oxium:promo" && msg.promo) {

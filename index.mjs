@@ -209,6 +209,15 @@ server.on("upgrade", (req, socket, head) => {
   socket.on("error", () => {
     try { socket.destroy(); } catch {}
   });
+  try {
+    const bannedCheck =
+      typeof getBannedUserFromReqSync === "function" ? getBannedUserFromReqSync(req) : null;
+    if (bannedCheck?.banned) {
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+  } catch {}
   if (req.url && req.url.startsWith("/w/")) {
     try {
       wisp.routeRequest(req, socket, head);
@@ -235,6 +244,45 @@ app.use((req, res, next) => {
     res.setHeader("Cross-Origin-Embedder-Policy", "credentialless");
   }
   res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  next();
+});
+
+// Immediately block banned accounts from eating site/proxy/game bandwidth
+app.use((req, res, next) => {
+  try {
+    if (req.path === "/api/auth/logout" || req.path === "/api/live/offline") {
+      return next();
+    }
+    const bannedCheck =
+      typeof getBannedUserFromReqSync === "function" ? getBannedUserFromReqSync(req) : null;
+    if (bannedCheck?.banned) {
+      if (typeof clearCloudSyncAuthCookie === "function") {
+        clearCloudSyncAuthCookie(res);
+      }
+      if (req.path === "/api/live/stream") {
+        res.setHeader("Content-Type", "text/event-stream");
+        res.setHeader("Cache-Control", "no-cache");
+        res.write(
+          `data: ${JSON.stringify({
+            type: "account:banned",
+            reason: bannedCheck.reason || "Your account has been banned.",
+          })}\n\n`
+        );
+        return res.end();
+      }
+      if (req.path.startsWith("/api/")) {
+        return res.status(403).json({
+          success: false,
+          banned: true,
+          error: bannedCheck.reason || "Your account has been banned.",
+        });
+      }
+      res.status(403).setHeader("Content-Type", "text/html; charset=utf-8");
+      return res.end(
+        "<!doctype html><html><body style='background:#0b0f19;color:#f8fafc;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div><h2>Access Denied</h2><p>This account has been banned from Operation Cookie.</p></div></body></html>"
+      );
+    }
+  } catch {}
   next();
 });
 
@@ -5067,6 +5115,105 @@ function clearCloudSyncAuthCookie(res) {
     "Set-Cookie",
     "token=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax"
   );
+}
+
+function extractRawTokenFromReqSync(req) {
+  if (!req) return [];
+  const tokens = [];
+  try {
+    const authHeader = req.headers?.authorization;
+    if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+      const t = authHeader.slice(7).trim();
+      if (t) tokens.push(t);
+    }
+    const xToken = req.headers?.["x-cloudsync-token"];
+    if (typeof xToken === "string" && xToken.trim()) tokens.push(xToken.trim());
+    if (req.cookies?.token) tokens.push(String(req.cookies.token).trim());
+    else if (typeof req.headers?.cookie === "string") {
+      const m = req.headers.cookie.match(/(?:^|;\s*)token=([^;]+)/);
+      if (m && m[1]) tokens.push(decodeURIComponent(m[1].trim()));
+    }
+    if (typeof req.query?.token === "string" && req.query.token.trim()) {
+      tokens.push(req.query.token.trim());
+    } else if (typeof req.url === "string" && req.url.includes("token=")) {
+      const qs = req.url.split("?")[1] || "";
+      const params = new URLSearchParams(qs);
+      const qt = params.get("token");
+      if (qt) tokens.push(qt.trim());
+    }
+  } catch {}
+  return tokens;
+}
+
+function getBannedUserFromReqSync(req) {
+  try {
+    ensureChatMetaLoaded();
+    const rawTokens = extractRawTokenFromReqSync(req);
+    for (const raw of rawTokens) {
+      const claims = verifyCloudSyncJwt(raw);
+      if (!claims || !claims.username) continue;
+      const uk = String(claims.username).trim().toLowerCase();
+      if (!uk || OWNER_USERNAMES.has(uk)) continue;
+      if (bannedAccounts.has(uk)) {
+        const info = bannedAccounts.get(uk);
+        return {
+          banned: true,
+          username: uk,
+          reason: info?.reason || "Your account has been banned.",
+        };
+      }
+      if (shadowbannedUsers.has(uk)) {
+        return {
+          banned: true,
+          username: uk,
+          reason: "Your account has been banned.",
+        };
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function kickBannedUserSessions(usernameOrLower, reason = "Your account has been banned.") {
+  const uk = String(usernameOrLower || "").trim().toLowerCase();
+  if (!uk || OWNER_USERNAMES.has(uk)) return 0;
+  let kicked = 0;
+  for (const [cid, client] of Array.from(liveClients.entries())) {
+    const cu = String(client?.verifiedUsername || client?.username || "").trim().toLowerCase();
+    if (cu !== uk) continue;
+    try {
+      client.res.write(
+        `data: ${JSON.stringify({
+          type: "account:banned",
+          reason: String(reason || "Your account has been banned."),
+        })}\n\n`
+      );
+      client.res.end();
+    } catch {}
+    liveClients.delete(cid);
+    httpHeartbeats.delete(cid);
+    kicked++;
+  }
+  for (const [cid, hb] of Array.from(httpHeartbeats.entries())) {
+    const hu = String(hb?.verifiedUsername || hb?.username || "").trim().toLowerCase();
+    if (hu === uk) {
+      httpHeartbeats.delete(cid);
+    }
+  }
+  if (typeof voiceRooms !== "undefined") {
+    for (const [roomId, peers] of voiceRooms.entries()) {
+      for (const [peerId, peer] of Array.from(peers.entries())) {
+        if (String(peer?.username || "").trim().toLowerCase() === uk) {
+          peers.delete(peerId);
+        }
+      }
+      if (peers.size === 0) voiceRooms.delete(roomId);
+    }
+  }
+  if (kicked > 0) {
+    broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+  }
+  return kicked;
 }
 
 async function getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt = false } = {}) {
@@ -11754,6 +11901,7 @@ app.post(["/api/chat/mod/ban-device", "/api/admin/ban-user"], async (req, res) =
       reason,
       highConfidenceSpam: req.body?.highConfidenceSpam !== false,
     });
+    kickBannedUserSessions(targetKey, reason);
     recordStaffAction({
       action: "ban_device",
       actor,
@@ -11817,6 +11965,7 @@ app.post("/api/chat/mod/ban-account", async (req, res) => {
     };
     bannedAccounts.set(targetKey, entry);
     persistBannedAccounts();
+    kickBannedUserSessions(targetKey, reason);
     recordStaffAction({
       action: "ban_account",
       actor,
