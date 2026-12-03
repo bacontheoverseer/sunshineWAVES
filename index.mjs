@@ -199,13 +199,31 @@ const buildFingerprint = (() => {
 const app = express();
 app.set("trust proxy", 1);
 const server = createServer(app);
+const IDLE_CONNECTION_TIMEOUT_MS = Math.max(
+  30 * 1000,
+  Number(process.env.IDLE_KICK_MS) || 2 * 60 * 1000
+);
+server.keepAliveTimeout = 60 * 1000;
+server.headersTimeout = 65 * 1000;
 const connections = new Set();
 server.on("connection", (conn) => {
+  conn.__lastSocketActivityAt = Date.now();
+  conn.on("data", () => {
+    conn.__lastSocketActivityAt = Date.now();
+  });
   connections.add(conn);
   conn.on("close", () => connections.delete(conn));
 });
 
 server.on("upgrade", (req, socket, head) => {
+  socket.__isUpgradedSocket = true;
+  socket.__lastSocketActivityAt = Date.now();
+  socket.on("data", () => {
+    socket.__lastSocketActivityAt = Date.now();
+  });
+  socket.setTimeout(IDLE_CONNECTION_TIMEOUT_MS, () => {
+    try { socket.destroy(); } catch {}
+  });
   socket.on("error", () => {
     try { socket.destroy(); } catch {}
   });
@@ -6825,6 +6843,25 @@ const idleKickReaperTimer = setInterval(() => {
     if (now - Number(hb.lastSeen || 0) >= SERVER_IDLE_KICK_MS || (hb.isIdle && now - Number(hb.lastSeen || 0) >= 60000)) {
       httpHeartbeats.delete(cid);
       kickedAny = true;
+    }
+  }
+  // Also close any idle TCP / Wisp WebSocket / HTTP keep-alive connections (including guests & unauthenticated tabs)
+  const activeSseSockets = new Set();
+  for (const client of liveClients.values()) {
+    if (client?.res?.socket) activeSseSockets.add(client.res.socket);
+  }
+  for (const conn of Array.from(connections)) {
+    if (!conn || conn.destroyed) {
+      connections.delete(conn);
+      continue;
+    }
+    if (activeSseSockets.has(conn)) continue;
+    const lastAct = Number(conn.__lastSocketActivityAt || 0);
+    if (lastAct > 0 && now - lastAct >= IDLE_CONNECTION_TIMEOUT_MS) {
+      try {
+        conn.destroy();
+      } catch {}
+      connections.delete(conn);
     }
   }
   if (kickedAny) {

@@ -1588,13 +1588,23 @@ function shouldIdleDisconnect(): boolean {
   return now - lastActivityAtMs >= IDLE_DISCONNECT_MS;
 }
 
-function closeOrUnloadIdleTab(): void {
+function closeOrUnloadIdleTab(bypassLeaveConfirm = false): void {
+  if (bypassLeaveConfirm) {
+    try {
+      (window as unknown as Record<string, unknown>).bypassPreventClosing = true;
+    } catch {}
+  }
   try {
     window.open("", "_self");
     window.close();
   } catch {}
   // Normal browser tabs block window.close(); replace with about:blank so the page & all sockets unload cleanly
   window.setTimeout(() => {
+    if (bypassLeaveConfirm) {
+      try {
+        (window as unknown as Record<string, unknown>).bypassPreventClosing = true;
+      } catch {}
+    }
     try {
       window.location.replace("about:blank");
     } catch {}
@@ -1615,7 +1625,7 @@ function handleAccountBannedKick(reason = "Your account has been banned."): void
   try {
     window.dispatchEvent(new CustomEvent("sunshine-account-banned", { detail: { reason } }));
   } catch {}
-  closeOrUnloadIdleTab();
+  closeOrUnloadIdleTab(false);
 }
 
 function enterIdleDisconnect(reason = "paused due to inactivity", closeTab = false): void {
@@ -1646,7 +1656,8 @@ function enterIdleDisconnect(reason = "paused due to inactivity", closeTab = fal
   } catch {}
 
   if (closeTab) {
-    closeOrUnloadIdleTab();
+    // Only bypass the leave confirmation when closing due to inactivity
+    closeOrUnloadIdleTab(true);
     return;
   }
 
