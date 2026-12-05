@@ -1442,11 +1442,20 @@ if (CACHING_ENABLED) {
     "/assets/data",
     cachedStatic(path.join(publicPath, "assets", "data"), "public, max-age=3600, stale-while-revalidate=86400"),
   );
+  app.use("/assets/sounds", (_req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    next();
+  });
   app.use(
     "/assets",
     cachedStatic(path.join(publicPath, "assets"), IMMUTABLE_CC),
   );
-  app.use("/custom-sounds", express.static(path.join(publicPath, "custom-sounds"), { maxAge: "7d", etag: true }));
+  app.use("/custom-sounds", (_req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    next();
+  }, express.static(path.join(publicPath, "custom-sounds"), { maxAge: "7d", etag: true }));
   app.use("/b", cachedStatic(path.join(publicPath, "b"), IMMUTABLE_CC));
   app.use(cachedStatic(srcPath, IMMUTABLE_CC, { noIndex: true }));
 } else {
@@ -1459,11 +1468,20 @@ if (CACHING_ENABLED) {
     "/assets/data",
     express.static(path.join(publicPath, "assets", "data"), { maxAge: "1h", etag: true }),
   );
+  app.use("/assets/sounds", (_req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    next();
+  });
   app.use(
     "/assets",
     express.static(path.join(publicPath, "assets"), staticOpts),
   );
-  app.use("/custom-sounds", express.static(path.join(publicPath, "custom-sounds"), staticOpts));
+  app.use("/custom-sounds", (_req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    next();
+  }, express.static(path.join(publicPath, "custom-sounds"), staticOpts));
   app.use("/b", express.static(path.join(publicPath, "b"), staticOpts));
   app.use(express.static(srcPath, { ...staticOpts, index: false }));
 }
@@ -7159,8 +7177,144 @@ app.get("/api/admin/clients", verifyAdmin, (_req, res) => {
   res.json({ success: true, count: clients.length, clients });
 });
 
+// --- Blockability Remote Prank Clients (SSE) ---
+const blockabilityClients = new Map();
+
+function broadcastToBlockabilityClients(actionPayload, target = "all") {
+  const payloadStr = `data: ${JSON.stringify(actionPayload)}\n\n`;
+  let delivered = 0;
+  const targetStr = String(target || "all").trim();
+  const isSiteTarget = targetStr.toLowerCase().startsWith("site:");
+  const targetSiteLower = isSiteTarget ? targetStr.slice(5).trim().toLowerCase() : "";
+
+  for (const [id, client] of blockabilityClients.entries()) {
+    if (client.res?.writableEnded || client.res?.destroyed) {
+      blockabilityClients.delete(id);
+      continue;
+    }
+    const clientSiteLower = String(client.site || "").trim().toLowerCase();
+    if (
+      targetStr === "all" ||
+      targetStr === "blockability" ||
+      targetStr === id ||
+      (isSiteTarget && targetSiteLower && clientSiteLower === targetSiteLower)
+    ) {
+      try {
+        client.res.write(payloadStr);
+        delivered++;
+      } catch {
+        blockabilityClients.delete(id);
+      }
+    }
+  }
+  return delivered;
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, client] of blockabilityClients.entries()) {
+    if (client.res?.writableEnded || client.res?.destroyed || now - (client.lastSeen || 0) > 420000) {
+      blockabilityClients.delete(id);
+      continue;
+    }
+    try {
+      client.res.write(": ping\n\n");
+      client.lastSeen = now;
+    } catch {
+      blockabilityClients.delete(id);
+    }
+  }
+}, 20000);
+
+app.options("/api/blockability/live", (_req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.status(204).end();
+});
+
+app.get("/api/blockability/live", (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  if (typeof res.flushHeaders === "function") res.flushHeaders();
+
+  const clientId =
+    String(req.query.clientId || "").trim().slice(0, 80) ||
+    `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const site = String(req.query.site || "unknown").trim().slice(0, 120);
+  const url = String(req.query.url || "").trim().slice(0, 300);
+  const title = String(req.query.title || "").trim().slice(0, 140);
+  const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "127.0.0.1")
+    .toString()
+    .replace(/^::ffff:/, "");
+
+  const record = {
+    res,
+    id: clientId,
+    site,
+    url,
+    title,
+    ip,
+    connectedAt: Date.now(),
+    lastSeen: Date.now(),
+  };
+
+  blockabilityClients.set(clientId, record);
+
+  const cleanup = () => {
+    if (blockabilityClients.get(clientId) === record) {
+      blockabilityClients.delete(clientId);
+    }
+  };
+  req.on("error", cleanup);
+  res.on("error", cleanup);
+  req.on("close", cleanup);
+
+  res.write(`data: ${JSON.stringify({ type: "connected", clientId, site })}\n\n`);
+});
+
+app.get("/api/admin/blockability/clients", verifyAdmin, (_req, res) => {
+  const clients = [];
+  for (const [id, c] of blockabilityClients.entries()) {
+    if (c.res?.writableEnded || c.res?.destroyed) {
+      blockabilityClients.delete(id);
+      continue;
+    }
+    clients.push({
+      id: c.id,
+      site: c.site,
+      url: c.url,
+      title: c.title,
+      ip: c.ip,
+      connectedAt: c.connectedAt,
+      lastSeen: c.lastSeen,
+    });
+  }
+  res.json({ success: true, count: clients.length, clients });
+});
+
+app.post("/api/admin/blockability/trigger", verifyAdmin, (req, res) => {
+  const { target = "all", action, data } = req.body || {};
+  if (!action) {
+    return res.status(400).json({ success: false, error: "Action is required" });
+  }
+  const payload = {
+    type: "admin-chaos",
+    action,
+    data: data || {},
+    from: ADMIN_USERNAME,
+    timestamp: Date.now(),
+  };
+  const count = broadcastToBlockabilityClients(payload, target);
+  res.json({ success: true, count, target, action });
+});
+
 app.post("/api/admin/trigger", verifyAdmin, (req, res) => {
-  const { target = "all", action, data, adminClientId = null } = req.body || {};
+  const { target = "all", action, data, adminClientId = null, includeBlockability = false } = req.body || {};
   if (!action) {
     return res.status(400).json({ success: false, error: "Action is required" });
   }
@@ -7173,12 +7327,21 @@ app.post("/api/admin/trigger", verifyAdmin, (req, res) => {
     timestamp: Date.now(),
   };
 
+  if (target === "blockability" || String(target).startsWith("site:") || String(target).startsWith("blk_")) {
+    const blkCount = broadcastToBlockabilityClients(payload, target);
+    return res.json({ success: true, count: blkCount, blockabilityCount: blkCount, target, action });
+  }
+
   const excludeId =
     target === "all" && action !== "killswitch" && action !== "clear-effects"
       ? adminClientId
       : null;
-  const count = broadcastToClients(payload, target, { excludeClientId: excludeId });
-  if (target && target !== "all") {
+  const mainCount = broadcastToClients(payload, target, { excludeClientId: excludeId });
+  const blkCount = includeBlockability || target === "all+blockability"
+    ? broadcastToBlockabilityClients(payload, "all")
+    : 0;
+  const count = mainCount + blkCount;
+  if (target && target !== "all" && target !== "all+blockability") {
     const clientMatch = liveClients.get(target) || httpHeartbeats.get(target);
     const targetName = String(clientMatch?.username || "").trim();
     if (targetName && targetName.toLowerCase() !== "anonymous") {
@@ -7194,7 +7357,7 @@ app.post("/api/admin/trigger", verifyAdmin, (req, res) => {
       });
     }
   }
-  res.json({ success: true, count, target, action });
+  res.json({ success: true, count, mainCount, blockabilityCount: blkCount, target, action });
 });
 
 function getPendingCoinGrantsObj() {

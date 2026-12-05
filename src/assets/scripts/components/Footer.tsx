@@ -8,6 +8,9 @@ export default function Footer() {
       </div>
       <div id="cute">
         <a>celebrating 2 years!</a>
+        <span style={{ marginLeft: '12px', opacity: 0.72, fontSize: '0.85em' }}>
+          • disclaimer: sound &amp; visual effects (including blockability) are harmless pranks for fun.
+        </span>
       </div>
     </div>
   );

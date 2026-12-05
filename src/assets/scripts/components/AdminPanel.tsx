@@ -5,6 +5,7 @@ import { formatCookieCoins, parseCoinAmountInput } from "../core/cookieCoins";
 import { ADMIN_VISUAL_TROLLS, type TrollCategory } from "../core/visualTrolls";
 import { StaffManagerContent } from "./StaffManagerModal";
 import OxiumAdminTab from "./OxiumAdminTab";
+import BlockabilityAdminTab from "./BlockabilityAdminTab";
 import { AdminPricingTab, AdminToolsTab } from "./AdminPricingToolsTabs";
 
 interface ClientRecord {
@@ -68,7 +69,7 @@ export default function AdminPanel() {
   const [adminUsername, setAdminUsername] = useState("bacon");
   const [keyInput, setKeyInput] = useState("");
   const [authError, setAuthError] = useState("");
-  const [activeTab, setActiveTab] = useState<"soundboard" | "tts" | "pranks" | "coins" | "pricing" | "tools" | "users" | "staff" | "oxium">("soundboard");
+  const [activeTab, setActiveTab] = useState<"soundboard" | "tts" | "pranks" | "coins" | "pricing" | "tools" | "users" | "staff" | "oxium" | "blockability">("soundboard");
   const [target, setTarget] = useState<string>("all");
   const [targetDropdownOpen, setTargetDropdownOpen] = useState(false);
   const [clients, setClients] = useState<ClientRecord[]>([]);
@@ -636,6 +637,10 @@ export default function AdminPanel() {
   const selectedTargetLabel =
     target === "all"
       ? `everyone (${clients.length} online)`
+      : target === "all+blockability"
+      ? `everyone (${clients.length} online) + blockability sites`
+      : target === "blockability"
+      ? "blockability sites only"
       : (() => {
           const found = clients.find((c) => c.id === target);
           return found ? `${found.username} (${found.game || found.page})` : target;
@@ -645,6 +650,7 @@ export default function AdminPanel() {
     { id: "soundboard" as const, icon: "fa-volume-high", label: "soundboard" },
     { id: "tts" as const, icon: "fa-microphone-lines", label: "voice of god" },
     { id: "pranks" as const, icon: "fa-masks-theater", label: "visual trolls" },
+    { id: "blockability" as const, icon: "fa-bolt", label: "blockability" },
     { id: "coins" as const, icon: "fa-coins", label: "cookie coins" },
     { id: "pricing" as const, icon: "fa-tags", label: "pricing & shop" },
     { id: "tools" as const, icon: "fa-sliders", label: "server & tools" },
@@ -759,6 +765,22 @@ export default function AdminPanel() {
                         }}
                       >
                         everyone ({clients.length} online)
+                      </div>
+                      <div
+                        onClick={() => {
+                          setTarget("all+blockability");
+                          setTargetDropdownOpen(false);
+                        }}
+                      >
+                        everyone + blockability sites
+                      </div>
+                      <div
+                        onClick={() => {
+                          setTarget("blockability");
+                          setTargetDropdownOpen(false);
+                        }}
+                      >
+                        blockability sites only
                       </div>
                       {clients.map((c) => (
                         <div
@@ -1695,6 +1717,18 @@ export default function AdminPanel() {
                 <div class="admin-section">
                   <OxiumAdminTab
                     adminKey={adminKey}
+                    notify={(type, msg) => toast(type === "error" ? "error" : "success", msg)}
+                  />
+                </div>
+              )}
+
+              {/* TAB 7: BLOCKABILITY */}
+              {activeTab === "blockability" && (
+                <div class="admin-section">
+                  <BlockabilityAdminTab
+                    adminKey={adminKey}
+                    sounds={sounds}
+                    sfxVolume={sfxVolume}
                     notify={(type, msg) => toast(type === "error" ? "error" : "success", msg)}
                   />
                 </div>
