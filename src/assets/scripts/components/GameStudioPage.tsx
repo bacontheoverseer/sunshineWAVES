@@ -1222,7 +1222,7 @@ export default function GameStudioPage() {
         setServerSyncLoaded(true);
         setCommunityGames((prev) => {
           const byId = new Map<string, StudioGameProject>();
-          const seenTitles = new Set<string>();
+          const seenAuthorTitles = new Set<string>();
           for (const g of remoteList) {
             if (g?.id) {
               byId.set(g.id, g);
@@ -1230,7 +1230,8 @@ export default function GameStudioPage() {
                 .trim()
                 .toLowerCase()
                 .replace(/\s+/g, " ");
-              if (tNorm) seenTitles.add(tNorm);
+              const aNorm = String(g.author || "").trim().toLowerCase();
+              if (tNorm) seenAuthorTitles.add(`${aNorm}|${tNorm}`);
             }
           }
           const myAuthor = getCloudSyncState().username.toLowerCase();
@@ -1240,9 +1241,10 @@ export default function GameStudioPage() {
               .trim()
               .toLowerCase()
               .replace(/\s+/g, " ");
-            if (tNorm && seenTitles.has(tNorm)) continue;
-            if (String(g.author || "").trim().toLowerCase() !== myAuthor) continue;
-            if (tNorm) seenTitles.add(tNorm);
+            const aNorm = String(g.author || "").trim().toLowerCase();
+            if (tNorm && seenAuthorTitles.has(`${aNorm}|${tNorm}`)) continue;
+            if (aNorm !== myAuthor) continue;
+            if (tNorm) seenAuthorTitles.add(`${aNorm}|${tNorm}`);
             byId.set(g.id, g);
           }
           const next = Array.from(byId.values()).slice(0, 80);

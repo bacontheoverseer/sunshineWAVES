@@ -64,15 +64,46 @@ const GameCard = memo(function GameCard({
 }) {
   const isLuminCover = game.coverUrl.startsWith(LUMIN_IMG_PREFIX);
   const luminToken = isLuminCover ? game.coverUrl.slice(LUMIN_IMG_PREFIX.length) : "";
+  const cardRef = useRef<HTMLElement>(null);
+  const [inView, setInView] = useState<boolean>(!isLuminCover);
   const [resolvedCover, setResolvedCover] = useState<string>(() =>
     isLuminCover ? (getCachedLuminImageUrl(luminToken) ?? "") : game.coverUrl,
   );
   const [loaded, setLoaded] = useState(false);
   const [errored, setErrored] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+
+  useEffect(() => {
+    if (!isLuminCover) {
+      setInView(true);
+      return;
+    }
+    if (getCachedLuminImageUrl(luminToken)) {
+      setInView(true);
+      return;
+    }
+    const el = cardRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setInView(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "300px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isLuminCover, luminToken]);
 
   useEffect(() => {
     setLoaded(false);
     setErrored(false);
+    setRetryCount(0);
     if (!isLuminCover) {
       setResolvedCover(game.coverUrl);
       return;
@@ -80,6 +111,10 @@ const GameCard = memo(function GameCard({
     const cached = getCachedLuminImageUrl(luminToken);
     if (cached) {
       setResolvedCover(cached);
+      return;
+    }
+    if (!inView) {
+      setResolvedCover("");
       return;
     }
     setResolvedCover("");
@@ -97,10 +132,20 @@ const GameCard = memo(function GameCard({
     return () => {
       cancelled = true;
     };
-  }, [game.coverUrl, isLuminCover, luminToken]);
+  }, [game.coverUrl, isLuminCover, luminToken, inView]);
+
+  const imgSrc = useMemo(() => {
+    if (!resolvedCover) return "";
+    if (retryCount === 0 || isLuminCover || resolvedCover.startsWith("blob:") || resolvedCover.startsWith("data:")) {
+      return resolvedCover;
+    }
+    const sep = resolvedCover.includes("?") ? "&" : "?";
+    return `${resolvedCover}${sep}_r=${retryCount}`;
+  }, [resolvedCover, retryCount, isLuminCover]);
 
   return (
     <article
+      ref={cardRef}
       class="game-card"
       style={
         isFavorite
@@ -112,13 +157,20 @@ const GameCard = memo(function GameCard({
       <div
         class={`game-cover${!loaded && !errored ? " skeleton" : ""}${errored ? " no-cover" : ""}${loaded && !errored ? " loaded" : ""}`}
       >
-        {resolvedCover && !errored && (
+        {imgSrc && !errored && (
           <img
             loading="lazy"
             decoding="async"
-            src={resolvedCover}
+            src={imgSrc}
             onLoad={() => setLoaded(true)}
-            onError={() => { setLoaded(true); setErrored(true); }}
+            onError={() => {
+              if (!isLuminCover && retryCount < 1 && resolvedCover) {
+                window.setTimeout(() => setRetryCount((c) => c + 1), 1200);
+              } else {
+                setLoaded(true);
+                setErrored(true);
+              }
+            }}
           />
         )}
       </div>

@@ -477,12 +477,23 @@ const MOCHI_FALLBACK_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const mochiCoverCache = CACHING_ENABLED
   ? new LRUCache({
-      maxSize: Math.min(8, Math.max(2, parseInt(process.env.FILE_CACHE_MAX_MB || "8", 10))) * 1024 * 1024,
-      ttl: 1000 * 60 * 60,
+      maxSize: Math.min(16, Math.max(4, parseInt(process.env.COVER_CACHE_MAX_MB || "12", 10))) * 1024 * 1024,
+      ttl: 1000 * 60 * 60 * 6,
       ttlAutopurge: true,
-      sizeCalculation: (entry) => (entry?.body?.length || 0) + 128,
+      sizeCalculation: (entry) => (entry?.body?.length || 0) + 192,
     })
   : null;
+const mochiCoverFailCache = new LRUCache({
+  max: 500,
+  ttl: 1000 * 60,
+  ttlAutopurge: true,
+});
+const mochiCoverInFlight = new Map();
+const dnsValidationCache = new LRUCache({
+  max: 500,
+  ttl: 1000 * 60 * 10,
+  ttlAutopurge: true,
+});
 let mochiDownUntil = 0;
 
 function decodeMochiToken(token) {
@@ -609,12 +620,17 @@ async function validatePublicHttpUrl(rawUrl) {
   if (net.isIP(host)) {
     return isBlockedIp(host) ? null : parsed;
   }
+  const cachedAllowed = dnsValidationCache.get(host);
+  if (typeof cachedAllowed === "boolean") {
+    return cachedAllowed ? parsed : null;
+  }
   try {
     const records = await dns.promises.lookup(host, { all: true });
-    if (!records || records.length === 0) return null;
-    if (records.some((r) => isBlockedIp(r.address))) return null;
-    return parsed;
+    const allowed = Boolean(records && records.length > 0 && !records.some((r) => isBlockedIp(r.address)));
+    dnsValidationCache.set(host, allowed);
+    return allowed ? parsed : null;
   } catch {
+    dnsValidationCache.set(host, false, { ttl: 1000 * 30 });
     return null;
   }
 }
@@ -662,49 +678,67 @@ async function handleMochiFallback(req, res) {
     return res.status(400).json({ error: "invalid mochi target url" });
   }
 
-  if (isCover && req.method === "GET" && mochiCoverCache) {
-    const cached = mochiCoverCache.get(targetStr);
+  if (isCover && req.method === "GET") {
+    const cached = mochiCoverCache?.get(targetStr);
     if (cached) {
       res.setHeader("Access-Control-Allow-Origin", "*");
-      res.setHeader("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800");
+      res.setHeader("Cache-Control", "public, max-age=604800, immutable");
       res.setHeader("Content-Type", cached.contentType || "application/octet-stream");
+      if (cached.etag) res.setHeader("ETag", cached.etag);
       res.setHeader("X-Cache", "HIT");
+      if (cached.etag && req.headers["if-none-match"] === cached.etag) {
+        return res.status(304).end();
+      }
       return res.status(cached.status).send(cached.body);
+    }
+    const failedStatus = mochiCoverFailCache.get(targetStr);
+    if (failedStatus) {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Cache-Control", "public, max-age=60");
+      return res.status(failedStatus).json({ error: "cover unavailable" });
     }
   }
 
-  try {
+  const fetchMochiUpstream = async () => {
     let currentUrl = await validatePublicHttpUrl(targetStr);
     if (!currentUrl) {
-      return res.status(403).json({ error: "blocked target url" });
+      return { status: 403, jsonError: "blocked target url" };
     }
     const initialBlocked =
       BLOCKED_STREAMING_HOST_RE.test(currentUrl.hostname) ||
       BLOCKED_VIDEO_EXT_RE.test(currentUrl.pathname);
     recordProxyTargetHost(currentUrl.hostname, initialBlocked);
     if (initialBlocked) {
-      return res.status(403).json({ error: "streaming video CDN blocked to conserve bandwidth" });
+      return { status: 403, jsonError: "streaming video CDN blocked to conserve bandwidth" };
     }
+
+    const timeoutMs = isCover ? 7500 : 15000;
+    const doFetch = (urlObj, includeReferer) => {
+      const headers = {
+        "User-Agent": MOCHI_FALLBACK_UA,
+        Accept: isCover
+          ? "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
+          : "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+      };
+      if (includeReferer) {
+        headers.Referer = `${urlObj.origin}/`;
+      }
+      return fetch(urlObj.toString(), {
+        method: req.method === "HEAD" ? "HEAD" : "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+        headers,
+      });
+    };
 
     let upstreamRes = null;
     for (let hop = 0; hop < 5; hop++) {
-      const origin = currentUrl.origin;
-      upstreamRes = await fetch(currentUrl.toString(), {
-        method: req.method === "HEAD" ? "HEAD" : "GET",
-        redirect: "manual",
-        signal: AbortSignal.timeout(15000),
-        headers: {
-          "User-Agent": MOCHI_FALLBACK_UA,
-          Accept: isCover
-            ? "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
-            : "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-          "Accept-Language": "en-US,en;q=0.9",
-          "Sec-Fetch-Dest": isCover ? "image" : "empty",
-          "Sec-Fetch-Mode": isCover ? "no-cors" : "cors",
-          "Sec-Fetch-Site": "same-origin",
-          Referer: `${origin}/`,
-        },
-      });
+      upstreamRes = await doFetch(currentUrl, true);
+      if (isCover && upstreamRes.status === 403) {
+        try { await upstreamRes.body?.cancel(); } catch {}
+        upstreamRes = await doFetch(currentUrl, false);
+      }
       if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
         const loc = upstreamRes.headers.get("location");
         try { await upstreamRes.body?.cancel(); } catch {}
@@ -712,7 +746,7 @@ async function handleMochiFallback(req, res) {
         const nextUrl = new URL(loc, currentUrl);
         currentUrl = await validatePublicHttpUrl(nextUrl.toString());
         if (!currentUrl) {
-          return res.status(403).json({ error: "blocked redirect target" });
+          return { status: 403, jsonError: "blocked redirect target" };
         }
         upstreamRes = null;
         continue;
@@ -721,43 +755,86 @@ async function handleMochiFallback(req, res) {
     }
 
     if (!upstreamRes) {
-      return res.status(502).json({ error: "too many redirects" });
+      return { status: 502, jsonError: "too many redirects" };
     }
 
     let contentType = upstreamRes.headers.get("content-type") || "application/octet-stream";
     const upstreamLen = Number(upstreamRes.headers.get("content-length") || 0);
     if (/^video\//i.test(contentType) && (upstreamLen > MAX_PROXY_VIDEO_BYTES || upstreamLen === 0)) {
       try { await upstreamRes.body?.cancel(); } catch {}
-      return res.status(413).json({ error: "large video streaming blocked to conserve bandwidth" });
+      return { status: 413, jsonError: "large video streaming blocked to conserve bandwidth" };
     }
     if (!isCover && /^text\/plain\b/i.test(contentType) && /\.html?$/i.test(currentUrl.pathname)) {
       contentType = "text/html; charset=utf-8";
     }
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Content-Type", contentType);
-    res.setHeader(
-      "Cache-Control",
-      isCover
-        ? "public, max-age=86400, stale-while-revalidate=604800"
-        : "public, max-age=600, stale-while-revalidate=86400",
-    );
 
     if (req.method === "HEAD") {
       try { await upstreamRes.body?.cancel(); } catch {}
-      return res.status(upstreamRes.status).end();
+      return { status: upstreamRes.status, contentType, body: null };
     }
 
     const maxBytes = isCover ? 5 * 1024 * 1024 : 20 * 1024 * 1024;
     const body = await readLimitedResponseBuffer(upstreamRes, maxBytes);
     if (!body) {
-      return res.status(502).json({ error: "upstream response too large" });
+      return { status: 502, jsonError: "upstream response too large" };
     }
 
-    if (isCover && upstreamRes.ok && body.length <= 512 * 1024 && mochiCoverCache) {
-      mochiCoverCache.set(targetStr, { status: upstreamRes.status, contentType, body });
+    const etag =
+      isCover && upstreamRes.ok
+        ? `"cov-${crypto.createHash("sha1").update(body).digest("hex").slice(0, 16)}"`
+        : "";
+    if (isCover) {
+      if (upstreamRes.ok && body.length <= 1024 * 1024 && mochiCoverCache) {
+        mochiCoverCache.set(targetStr, { status: upstreamRes.status, contentType, body, etag });
+      } else if (!upstreamRes.ok && upstreamRes.status >= 400) {
+        mochiCoverFailCache.set(targetStr, upstreamRes.status);
+      }
     }
-    return res.status(upstreamRes.status).send(body);
+    return { status: upstreamRes.status, contentType, body, etag };
+  };
+
+  try {
+    let result;
+    if (isCover && req.method === "GET") {
+      let pending = mochiCoverInFlight.get(targetStr);
+      if (!pending) {
+        pending = fetchMochiUpstream().finally(() => {
+          mochiCoverInFlight.delete(targetStr);
+        });
+        mochiCoverInFlight.set(targetStr, pending);
+      }
+      result = await pending;
+    } else {
+      result = await fetchMochiUpstream();
+    }
+
+    if (result.jsonError) {
+      return res.status(result.status).json({ error: result.jsonError });
+    }
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Content-Type", result.contentType || "application/octet-stream");
+    res.setHeader(
+      "Cache-Control",
+      isCover
+        ? result.status >= 200 && result.status < 300
+          ? "public, max-age=604800, immutable"
+          : "public, max-age=60"
+        : "public, max-age=600, stale-while-revalidate=86400",
+    );
+    if (result.etag) {
+      res.setHeader("ETag", result.etag);
+      if (req.headers["if-none-match"] === result.etag) {
+        return res.status(304).end();
+      }
+    }
+    if (req.method === "HEAD" || result.body === null) {
+      return res.status(result.status).end();
+    }
+    return res.status(result.status).send(result.body);
   } catch (err) {
+    if (isCover) {
+      mochiCoverFailCache.set(targetStr, 502, { ttl: 1000 * 30 });
+    }
     console.error(`mochi fallback failed for ${targetStr}: ${err?.message || err}`);
     if (!res.headersSent) {
       return res.status(502).json({ error: "upstream fetch failed" });
@@ -790,7 +867,7 @@ app.use((req, res, next) => {
   });
 
   proxyReq.on("error", (e) => {
-    mochiDownUntil = Date.now() + 10000;
+    mochiDownUntil = Date.now() + 120000;
     if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") {
       return void handleMochiFallback(req, res);
     }
@@ -1910,6 +1987,7 @@ const CHAT_META_KV_KEYS = [
 
 function getStudioGameContentKey(g) {
   const titleNorm = String(g?.title || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const authorNorm = String(g?.author || "").trim().toLowerCase();
   const html = typeof g?.customHtmlContent === "string" ? g.customHtmlContent.trim() : "";
   if (html.length >= 64) {
     const hash = crypto.createHash("sha256").update(html).digest("hex").slice(0, 16);
@@ -1919,7 +1997,7 @@ function getStudioGameContentKey(g) {
   if (url) {
     return `url:${titleNorm}|${url}`;
   }
-  return `title:${titleNorm}`;
+  return `builder:${authorNorm}|${titleNorm}`;
 }
 
 function mergeStudioGamesLists(...lists) {
@@ -13504,22 +13582,25 @@ app.post(["/api/studio/games", "/api/games/community", "/api/creator/games"], as
     let entryId = String(game.id || "").trim() || `game_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     let existing = publishedStudioGames.find((g) => g.id === entryId);
 
-    // Check for duplicate content or duplicate title before publishing
-    const incomingKey = getStudioGameContentKey({ ...game, title: cleanTitle });
+    // Check for duplicate content before publishing (only block cross-author duplicates for exact HTML/URL uploads)
+    const incomingKey = getStudioGameContentKey({ ...game, title: cleanTitle, author: requesterName });
+    const isExactFileOrUrlKey = incomingKey.startsWith("html:") || incomingKey.startsWith("url:");
     const dupMatch = publishedStudioGames.find(
       (g) => g.id !== entryId && getStudioGameContentKey(g) === incomingKey
     );
     if (dupMatch) {
       const dupAuthorKey = String(dupMatch.author || "").trim().toLowerCase();
-      if (dupAuthorKey && dupAuthorKey !== requesterKey && !isStaffPublisher) {
+      if (isExactFileOrUrlKey && dupAuthorKey && dupAuthorKey !== requesterKey && !isStaffPublisher) {
         return res.status(409).json({
           success: false,
-          error: `This game was already published by @${dupMatch.author}`,
+          error: `This exact game file was already published by @${dupMatch.author}. Edit the HTML or publish a different game.`,
         });
       }
-      // Same author re-publishing the same game -> update existing entry instead of duplicating
-      existing = dupMatch;
-      entryId = dupMatch.id;
+      if (!dupAuthorKey || dupAuthorKey === requesterKey || isStaffPublisher) {
+        // Same author re-publishing the same game -> update existing entry instead of duplicating
+        existing = dupMatch;
+        entryId = dupMatch.id;
+      }
     }
 
     if (existing) {

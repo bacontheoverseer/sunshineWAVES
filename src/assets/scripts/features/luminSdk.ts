@@ -39,6 +39,29 @@ const LUMIN_PROXY_URL = `/!!/${encodeMochiUrl(LUMIN_CDN_URL)}/`;
 let luminReadyPromise: Promise<LuminGlobal> | null = null;
 const imageBlobCache = new Map<string, string>();
 const imageInFlight = new Map<string, Promise<string>>();
+const MAX_CONCURRENT_LUMIN_IMAGES = 6;
+let activeLuminImageLoads = 0;
+const luminImageQueue: Array<() => void> = [];
+
+function runWithLuminImageSlot<T>(fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      activeLuminImageLoads++;
+      fn()
+        .then(resolve, reject)
+        .finally(() => {
+          activeLuminImageLoads = Math.max(0, activeLuminImageLoads - 1);
+          const next = luminImageQueue.shift();
+          if (next) next();
+        });
+    };
+    if (activeLuminImageLoads < MAX_CONCURRENT_LUMIN_IMAGES) {
+      start();
+    } else {
+      luminImageQueue.push(start);
+    }
+  });
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -176,11 +199,11 @@ export function resolveLuminImageUrl(imageToken: string): Promise<string> {
   const existing = imageInFlight.get(imageToken);
   if (existing) return existing;
 
-  const task = (async () => {
+  const task = runWithLuminImageSlot(async () => {
     const lumin = await ensureLuminReady(10000);
     const blobUrl = await withTimeout(
       lumin.getImageUrl(imageToken),
-      8000,
+      12000,
       "LuminSDK getImageUrl",
     );
     if (!blobUrl || typeof blobUrl !== "string") {
@@ -188,7 +211,7 @@ export function resolveLuminImageUrl(imageToken: string): Promise<string> {
     }
     imageBlobCache.set(imageToken, blobUrl);
     return blobUrl;
-  })().finally(() => {
+  }).finally(() => {
     imageInFlight.delete(imageToken);
   });
 
