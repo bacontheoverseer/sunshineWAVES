@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Blockability Test Page</title>
+  <script
+    src="https://blockability-omega.vercel.app/v1/loader.js"
+    data-name="Local Test Site"
+    data-site="test-site.local"
+    defer
+  ></script>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #191724;
+      color: #e0def4;
+      display: grid;
+      place-items: center;
+      min-height: 100vh;
+      margin: 0;
+      text-align: center;
+      padding: 24px;
+    }
+    .card {
+      max-width: 460px;
+      background: #211f2e;
+      border: 1px solid #393552;
+      border-radius: 12px;
+      padding: 28px;
+    }
+    h1 { margin: 0 0 10px; color: #f6c177; font-size: 1.4rem; }
+    p { margin: 0 0 16px; color: #908caa; line-height: 1.5; }
+    button {
+      background: #f6c177;
+      color: #191724;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Blockability Test Page</h1>
+    <p>
+      This page loads <code>https://blockability-omega.vercel.app/v1/loader.js</code> as
+      <strong>Local Test Site</strong>. Click the button below once to unlock browser audio,
+      then trigger sound effects or visual trolls from the SunshineWaves Admin Panel.
+    </p>
+    <button type="button" onclick="this.textContent = 'Audio unlocked! Ready for trolls'">
+      Click to unlock audio
+    </button>
+  </div>
+</body>
+</html>

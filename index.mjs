@@ -7246,6 +7246,7 @@ app.get("/api/blockability/live", (req, res) => {
     String(req.query.clientId || "").trim().slice(0, 80) ||
     `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   const site = String(req.query.site || "unknown").trim().slice(0, 120);
+  const name = String(req.query.name || site || "unknown").trim().slice(0, 120);
   const url = String(req.query.url || "").trim().slice(0, 300);
   const title = String(req.query.title || "").trim().slice(0, 140);
   const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "127.0.0.1")
@@ -7255,6 +7256,7 @@ app.get("/api/blockability/live", (req, res) => {
   const record = {
     res,
     id: clientId,
+    name,
     site,
     url,
     title,
@@ -7286,6 +7288,7 @@ app.get("/api/admin/blockability/clients", verifyAdmin, (_req, res) => {
     }
     clients.push({
       id: c.id,
+      name: c.name || c.site,
       site: c.site,
       url: c.url,
       title: c.title,

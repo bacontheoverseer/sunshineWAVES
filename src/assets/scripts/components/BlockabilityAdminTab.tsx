@@ -4,6 +4,7 @@ import type { SoundItem } from "./AdminPanel";
 
 interface BlockabilityClient {
   id: string;
+  name?: string;
   site: string;
   url: string;
   title: string;
@@ -148,14 +149,18 @@ export default function BlockabilityAdminTab({ adminKey, sounds, sfxVolume, noti
           }}
         >
           <option value="all">all blockability sites ({clients.length} connected)</option>
-          {uniqueSites.map((site) => (
-            <option key={`site:${site}`} value={`site:${site}`}>
-              site: {site} ({clients.filter((c) => c.site === site).length})
-            </option>
-          ))}
+          {uniqueSites.map((site) => {
+            const siteClients = clients.filter((c) => c.site === site);
+            const labelName = siteClients.find((c) => c.name && c.name !== site)?.name;
+            return (
+              <option key={`site:${site}`} value={`site:${site}`}>
+                site: {labelName ? `${labelName} (${site})` : site} ({siteClients.length})
+              </option>
+            );
+          })}
           {clients.map((c) => (
             <option key={c.id} value={c.id}>
-              visitor: {c.site} — {c.title || c.url || c.ip}
+              visitor: {c.name || c.site} ({c.site}) — {c.title || c.url || c.ip}
             </option>
           ))}
         </select>
