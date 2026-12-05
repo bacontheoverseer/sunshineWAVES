@@ -3423,7 +3423,7 @@ export default function ChatModal() {
     window.addEventListener("online", onSyncWake);
     let lastPollAt = Date.now();
     const pollInterval = window.setInterval(() => {
-      if (isClientIdleDisconnected()) return;
+      if (isClientIdleDisconnected() || (typeof document !== "undefined" && document.hidden)) return;
       const sseOpen = isLiveStreamConnected();
       const cbMode = isChromebookModeEnabled();
       if (cbMode && sseOpen && isGameActivePerfMode()) return;

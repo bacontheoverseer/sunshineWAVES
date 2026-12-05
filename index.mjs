@@ -203,6 +203,108 @@ const IDLE_CONNECTION_TIMEOUT_MS = Math.max(
   30 * 1000,
   Number(process.env.IDLE_KICK_MS) || 2 * 60 * 1000
 );
+const ASSET_CDN_BASE_URL = String(process.env.ASSET_CDN_BASE_URL || "")
+  .trim()
+  .replace(/\/+$/, "");
+
+// Heavy video/streaming CDN blocklist to prevent Fly.io egress spikes
+const BLOCKED_STREAMING_HOST_RE =
+  /(^|\.)(googlevideo\.com|tiktokcdn\.com|tiktokcdn-us\.com|ttvnw\.net|nflxvideo\.net|vimeocdn\.com|twitchcdn\.net)$/i;
+const BLOCKED_VIDEO_EXT_RE = /\.(mp4|m3u8|ts|webm|mkv)(?:$|\?)/i;
+const MAX_PROXY_VIDEO_BYTES = 5 * 1024 * 1024; // 5 MB cap on video/* proxy responses
+const MAX_WISP_CONNS_PER_IP = Math.max(2, Number(process.env.MAX_WISP_CONNS_PER_IP) || 6);
+
+// 60-second proxy/Wisp egress telemetry
+const proxyHostStats = new Map(); // hostname -> { count: number, blocked: number }
+let wispWindowBytesOut = 0;
+const wispConnsByIp = new Map(); // ip -> Set<Socket>
+
+function recordProxyTargetHost(hostname, blocked = false) {
+  const h = String(hostname || "").trim().toLowerCase().slice(0, 120);
+  if (!h) return;
+  const entry = proxyHostStats.get(h) || { count: 0, blocked: 0 };
+  entry.count++;
+  if (blocked) entry.blocked++;
+  proxyHostStats.set(h, entry);
+  if (proxyHostStats.size > 400) {
+    const firstKey = proxyHostStats.keys().next().value;
+    if (firstKey) proxyHostStats.delete(firstKey);
+  }
+}
+
+// Configure Wisp server options: block streaming video CDNs & cap concurrent streams per connection
+try {
+  if (wisp && wisp.options) {
+    wisp.options.hostname_blacklist = [
+      {
+        test(hostname) {
+          const isBlocked = BLOCKED_STREAMING_HOST_RE.test(String(hostname || "").trim());
+          recordProxyTargetHost(hostname, isBlocked);
+          return isBlocked;
+        },
+      },
+    ];
+    wisp.options.stream_limit_per_host = 12;
+    wisp.options.stream_limit_total = 40;
+  }
+} catch {}
+
+// Non-spammy 60s summary of top 5 proxy/Wisp target hostnames (only logs when proxy traffic occurred)
+const egressSummaryTimer = setInterval(() => {
+  if (proxyHostStats.size === 0 && wispWindowBytesOut === 0) return;
+  const top5 = Array.from(proxyHostStats.entries())
+    .sort((a, b) => b[1].count - a[1].count)
+    .slice(0, 5)
+    .map(([h, s]) => `${h}(${s.count}${s.blocked ? `,blocked:${s.blocked}` : ""})`)
+    .join(", ");
+  const wispMb = (wispWindowBytesOut / (1024 * 1024)).toFixed(2);
+  console.log(`[EGRESS-HEAVY] 60s proxy summary | wisp_out=${wispMb}MB | top_hosts: ${top5 || "none"}`);
+  proxyHostStats.clear();
+  wispWindowBytesOut = 0;
+}, 60 * 1000);
+if (typeof egressSummaryTimer.unref === "function") {
+  egressSummaryTimer.unref();
+}
+
+// Wake-up audit state: logs first 3 non-static requests after startup or >3m idle
+let wakeAuditRemaining = 3;
+let lastNonStaticRequestAt = Date.now();
+const WAKE_IDLE_GAP_MS = 3 * 60 * 1000;
+const STATIC_ASSET_EXT_RE = /\.(js|mjs|css|png|jpe?g|webp|avif|gif|svg|ico|woff2?|ttf|wasm|map|mp3|ogg|wav)$/i;
+
+function getClientIpSimple(req, socket) {
+  return String(
+    req?.headers?.["fly-client-ip"] ||
+      req?.headers?.["cf-connecting-ip"] ||
+      (typeof req?.headers?.["x-forwarded-for"] === "string"
+        ? req.headers["x-forwarded-for"].split(",")[0]
+        : "") ||
+      req?.ip ||
+      socket?.remoteAddress ||
+      "-"
+  )
+    .trim()
+    .replace(/^::ffff:/, "");
+}
+
+function maybeLogWakeAudit(method, url, req, socket) {
+  const now = Date.now();
+  const cleanPath = String(url || "/").split("?")[0];
+  if (STATIC_ASSET_EXT_RE.test(cleanPath) && method !== "UPGRADE") return;
+  if (now - lastNonStaticRequestAt > WAKE_IDLE_GAP_MS) {
+    wakeAuditRemaining = 3;
+  }
+  lastNonStaticRequestAt = now;
+  if (wakeAuditRemaining > 0) {
+    wakeAuditRemaining--;
+    const host = req?.headers?.host || "-";
+    const origin = req?.headers?.origin || req?.headers?.referer || "-";
+    const ua = String(req?.headers?.["user-agent"] || "-").slice(0, 140);
+    const ip = getClientIpSimple(req, socket);
+    console.log(`[WAKE-AUDIT] ${method} ${url || "/"} | host=${host} | origin=${origin} | ua=${ua} | ip=${ip}`);
+  }
+}
+
 server.keepAliveTimeout = 60 * 1000;
 server.headersTimeout = 65 * 1000;
 const connections = new Set();
@@ -216,21 +318,19 @@ server.on("connection", (conn) => {
 });
 
 server.on("upgrade", (req, socket, head) => {
-  try {
-    const host = req.headers?.host || "-";
-    const ua = req.headers?.["user-agent"] || "-";
-    const ip =
-      req.headers?.["fly-client-ip"] ||
-      req.headers?.["cf-connecting-ip"] ||
-      req.headers?.["x-forwarded-for"] ||
-      socket?.remoteAddress ||
-      "-";
-    console.log(`[WAKE-DEBUG] UPGRADE ${req.url || "/"} | host=${host} | ua=${ua} | ip=${ip}`);
-  } catch {}
+  const clientIp = getClientIpSimple(req, socket);
+  maybeLogWakeAudit("UPGRADE", req.url || "/", req, socket);
   socket.__isUpgradedSocket = true;
   socket.__lastSocketActivityAt = Date.now();
+  const prevBytesWritten = socket.bytesWritten || 0;
+  socket.__wispLastBytesWritten = prevBytesWritten;
   socket.on("data", () => {
     socket.__lastSocketActivityAt = Date.now();
+    const bw = socket.bytesWritten || 0;
+    if (bw > socket.__wispLastBytesWritten) {
+      wispWindowBytesOut += bw - socket.__wispLastBytesWritten;
+      socket.__wispLastBytesWritten = bw;
+    }
   });
   socket.setTimeout(IDLE_CONNECTION_TIMEOUT_MS, () => {
     try { socket.destroy(); } catch {}
@@ -248,6 +348,25 @@ server.on("upgrade", (req, socket, head) => {
     }
   } catch {}
   if (req.url && req.url.startsWith("/w/")) {
+    let ipSet = wispConnsByIp.get(clientIp);
+    if (!ipSet) {
+      ipSet = new Set();
+      wispConnsByIp.set(clientIp, ipSet);
+    }
+    if (ipSet.size >= MAX_WISP_CONNS_PER_IP) {
+      socket.write("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    ipSet.add(socket);
+    socket.on("close", () => {
+      const bw = socket.bytesWritten || 0;
+      if (bw > socket.__wispLastBytesWritten) {
+        wispWindowBytesOut += bw - socket.__wispLastBytesWritten;
+      }
+      ipSet.delete(socket);
+      if (ipSet.size === 0) wispConnsByIp.delete(clientIp);
+    });
     try {
       wisp.routeRequest(req, socket, head);
     } catch {
@@ -259,19 +378,37 @@ server.on("upgrade", (req, socket, head) => {
 });
 const pageCache = new LRUCache({ max: parseInt(process.env.PAGE_CACHE_MAX || "50", 10), ttl: 1000 * 60 * 5 });
 
-// Lightweight wake-up diagnostic logger (runs before all routes & proxy middleware)
-app.use((req, _res, next) => {
-  try {
-    const host = req.headers?.host || "-";
-    const ua = req.headers?.["user-agent"] || "-";
-    const ip =
-      req.headers?.["fly-client-ip"] ||
-      req.headers?.["cf-connecting-ip"] ||
-      req.headers?.["x-forwarded-for"] ||
-      req.ip ||
-      "-";
-    console.log(`[WAKE-DEBUG] ${req.method} ${req.originalUrl || req.url} | host=${host} | ua=${ua} | ip=${ip}`);
-  } catch {}
+// Early vulnerability scanner blocker (drops bots immediately with empty 404 + Connection: close)
+const SCANNER_PATH_RE =
+  /^\/(?:\.env(?:\.|$)|\.git(?:\/|$)|wp-login\.php|wp-admin(?:\/|$)|xmlrpc\.php|phpinfo\.php|phpmyadmin(?:\/|$)|cgi-bin(?:\/|$)|boaform(?:\/|$)|HNAP1(?:\/|$))/i;
+
+app.use((req, res, next) => {
+  const p = req.path || "/";
+  if (p === "/robots.txt") {
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    return res.status(200).send("User-agent: *\nDisallow: /\n");
+  }
+  if (SCANNER_PATH_RE.test(p)) {
+    res.setHeader("Connection", "close");
+    return res.status(404).end();
+  }
+  maybeLogWakeAudit(req.method, req.originalUrl || req.url, req, req.socket);
+
+  // [EGRESS-HEAVY] Log any single HTTP response larger than 2 MB
+  const startWritten = req.socket?.bytesWritten || 0;
+  res.on("finish", () => {
+    try {
+      const contentLen = Number(res.getHeader("content-length") || 0);
+      const sockDelta = Math.max(0, (req.socket?.bytesWritten || 0) - startWritten);
+      const bytes = Math.max(contentLen, sockDelta);
+      if (bytes >= 2 * 1024 * 1024) {
+        console.log(
+          `[EGRESS-HEAVY] ${req.method} ${req.originalUrl || req.url} | ${(bytes / (1024 * 1024)).toFixed(2)} MB | host=${req.headers?.host || "-"} | referer=${req.headers?.referer || "-"}`
+        );
+      }
+    } catch {}
+  });
   next();
 });
 
@@ -541,6 +678,13 @@ async function handleMochiFallback(req, res) {
     if (!currentUrl) {
       return res.status(403).json({ error: "blocked target url" });
     }
+    const initialBlocked =
+      BLOCKED_STREAMING_HOST_RE.test(currentUrl.hostname) ||
+      BLOCKED_VIDEO_EXT_RE.test(currentUrl.pathname);
+    recordProxyTargetHost(currentUrl.hostname, initialBlocked);
+    if (initialBlocked) {
+      return res.status(403).json({ error: "streaming video CDN blocked to conserve bandwidth" });
+    }
 
     let upstreamRes = null;
     for (let hop = 0; hop < 5; hop++) {
@@ -581,6 +725,11 @@ async function handleMochiFallback(req, res) {
     }
 
     let contentType = upstreamRes.headers.get("content-type") || "application/octet-stream";
+    const upstreamLen = Number(upstreamRes.headers.get("content-length") || 0);
+    if (/^video\//i.test(contentType) && (upstreamLen > MAX_PROXY_VIDEO_BYTES || upstreamLen === 0)) {
+      try { await upstreamRes.body?.cancel(); } catch {}
+      return res.status(413).json({ error: "large video streaming blocked to conserve bandwidth" });
+    }
     if (!isCover && /^text\/plain\b/i.test(contentType) && /\.html?$/i.test(currentUrl.pathname)) {
       contentType = "text/html; charset=utf-8";
     }
@@ -1203,7 +1352,7 @@ if (NODE_ENV === "production") {
 
 app.get("/b/all.js", (req, res) => {
   const fp = path.join(srcPath, "b", "all.js");
-  if (sendCached(res, fp, "public, max-age=0, must-revalidate")) return;
+  if (sendCached(res, fp, "public, max-age=3600, stale-while-revalidate=86400")) return;
 
   const rawPieces = Object.values(bCache).filter(Boolean);
   if (rawPieces.length === 0) return res.status(404).send("bundle not found");
@@ -1270,10 +1419,17 @@ app.use(
   compression({
     filter: (req, res) => {
       if (req.path === "/api/live/stream" || req.headers["x-no-compression"]) return false;
+      const ct = String(res.getHeader("Content-Type") || "").toLowerCase();
+      if (
+        ct.includes("application/wasm") ||
+        /\.(wasm|data|unityweb|svg|json|js|mjs|css|html)$/i.test(req.path || "")
+      ) {
+        return true;
+      }
       return compression.filter(req, res);
     },
-    level: 2,
-    threshold: "2kb",
+    level: 4,
+    threshold: "1kb",
   }),
 );
 
@@ -1284,33 +1440,41 @@ if (CACHING_ENABLED) {
   app.use("/s/", cachedStatic(path.join(__dirname, "scramjet"), IMMUTABLE_CC));
   app.use(
     "/assets/data",
-    cachedStatic(path.join(publicPath, "assets", "data"), NO_CACHE_CC),
+    cachedStatic(path.join(publicPath, "assets", "data"), "public, max-age=3600, stale-while-revalidate=86400"),
   );
   app.use(
     "/assets",
     cachedStatic(path.join(publicPath, "assets"), IMMUTABLE_CC),
   );
-  app.use("/custom-sounds", express.static(path.join(publicPath, "custom-sounds"), { maxAge: 0 }));
+  app.use("/custom-sounds", express.static(path.join(publicPath, "custom-sounds"), { maxAge: "7d", etag: true }));
   app.use("/b", cachedStatic(path.join(publicPath, "b"), IMMUTABLE_CC));
   app.use(cachedStatic(srcPath, IMMUTABLE_CC, { noIndex: true }));
 } else {
-  const staticOpts = { maxAge: 0, etag: true };
+  const staticOpts = { maxAge: "7d", etag: true };
   app.use("/bmux/", express.static(baremuxPath, staticOpts));
   app.use("/epoxy/", express.static(epoxyPath, staticOpts));
   app.use("/libcurl/", express.static(libcurlPath, staticOpts));
   app.use("/s/", express.static(path.join(__dirname, "scramjet"), staticOpts));
   app.use(
     "/assets/data",
-    express.static(path.join(publicPath, "assets", "data"), staticOpts),
+    express.static(path.join(publicPath, "assets", "data"), { maxAge: "1h", etag: true }),
   );
   app.use(
     "/assets",
     express.static(path.join(publicPath, "assets"), staticOpts),
   );
-  app.use("/custom-sounds", express.static(path.join(publicPath, "custom-sounds"), { maxAge: 0 }));
+  app.use("/custom-sounds", express.static(path.join(publicPath, "custom-sounds"), staticOpts));
   app.use("/b", express.static(path.join(publicPath, "b"), staticOpts));
   app.use(express.static(srcPath, { ...staticOpts, index: false }));
 }
+
+app.get("/api/config/public", (_req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.json({
+    success: true,
+    assetCdnBaseUrl: ASSET_CDN_BASE_URL,
+  });
+});
 app.use("/api/", cookieParser());
 app.use(
   helmet({

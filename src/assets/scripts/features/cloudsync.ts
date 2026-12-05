@@ -381,6 +381,7 @@ export class CloudSync {
     this.stopPolling();
     this._pollInterval = POLL_INTERVAL;
     this._checkIntervalId = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       if (this.isAuthenticated && !this.isSyncing && this.syncMeta.dirty) {
         this.syncData();
       }

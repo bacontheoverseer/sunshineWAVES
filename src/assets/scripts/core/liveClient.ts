@@ -1552,13 +1552,18 @@ export function detectCurrentGameSession(): {
 }
 
 const AUTO_IDLE_MS = 60 * 1000;
-const HIDDEN_IDLE_MS = 45 * 1000;
+const HIDDEN_IDLE_MS = 30 * 1000;
+const HIDDEN_PAUSE_MS = 30 * 1000;
 const IDLE_DISCONNECT_MS = 2 * 60 * 1000;
 const HIDDEN_DISCONNECT_MS = 2 * 60 * 1000;
+const MAX_SSE_RETRIES = 4;
 let lastActivityAtMs = Date.now();
 let hiddenSinceMs = typeof document !== "undefined" && document.hidden ? Date.now() : 0;
 let currentAutoIdle = false;
 let idleDisconnected = false;
+let hiddenPaused = false;
+let sseRetryCount = 0;
+let sseRetryTimer: number | null = null;
 let idleListenersBound = false;
 
 export function isClientAutoIdle(): boolean {
@@ -1684,12 +1689,37 @@ function resumeFromIdleDisconnect(): void {
   sendHeartbeat();
 }
 
+function pauseForHiddenTab(): void {
+  if (hiddenPaused || idleDisconnected) return;
+  hiddenPaused = true;
+  if (sseRetryTimer) {
+    window.clearTimeout(sseRetryTimer);
+    sseRetryTimer = null;
+  }
+  try {
+    eventSource?.close();
+  } catch {}
+  eventSource = null;
+}
+
+function resumeFromHiddenTab(): void {
+  if (!hiddenPaused || idleDisconnected) return;
+  hiddenPaused = false;
+  sseRetryCount = 0;
+  connectLiveEventSource();
+  sendHeartbeat();
+}
+
 function updateAutoIdleState(triggerHeartbeatOnChange = true): void {
   if (!idleDisconnected && shouldIdleDisconnect()) {
     enterIdleDisconnect("inactivity timeout", true);
     return;
   }
   if (idleDisconnected) return;
+  if (hiddenSinceMs > 0 && Date.now() - hiddenSinceMs >= HIDDEN_PAUSE_MS) {
+    pauseForHiddenTab();
+    return;
+  }
   const next = isClientAutoIdle();
   if (next !== currentAutoIdle) {
     currentAutoIdle = next;
@@ -1703,7 +1733,11 @@ function updateAutoIdleState(triggerHeartbeatOnChange = true): void {
 }
 
 function sendHeartbeat(page?: string, overrideGame?: string): void {
-  if (idleDisconnected) return;
+  if (idleDisconnected || hiddenPaused) return;
+  if (typeof document !== "undefined" && document.hidden && hiddenSinceMs > 0 && Date.now() - hiddenSinceMs >= HIDDEN_PAUSE_MS) {
+    pauseForHiddenTab();
+    return;
+  }
   if (shouldIdleDisconnect()) {
     enterIdleDisconnect("inactivity timeout", true);
     return;
@@ -1755,7 +1789,14 @@ function sendHeartbeat(page?: string, overrideGame?: string): void {
 
 function connectLiveEventSource(): void {
   if (typeof window === "undefined") return;
-  if (idleDisconnected) return;
+  if (idleDisconnected || hiddenPaused) return;
+  if (typeof document !== "undefined" && document.hidden && hiddenSinceMs > 0 && Date.now() - hiddenSinceMs >= HIDDEN_PAUSE_MS) {
+    return;
+  }
+  if (sseRetryTimer) {
+    window.clearTimeout(sseRetryTimer);
+    sseRetryTimer = null;
+  }
   try {
     eventSource?.close();
   } catch {}
@@ -1777,6 +1818,11 @@ function connectLiveEventSource(): void {
   eventSource = es;
 
   es.onopen = () => {
+    sseRetryCount = 0;
+    if (sseRetryTimer) {
+      window.clearTimeout(sseRetryTimer);
+      sseRetryTimer = null;
+    }
     const isReconnect = hasOpenedStreamOnce;
     hasOpenedStreamOnce = true;
     sendHeartbeat();
@@ -1887,7 +1933,19 @@ function connectLiveEventSource(): void {
   };
 
   es.onerror = () => {
-    // EventSource automatically retries connection
+    try {
+      es.close();
+    } catch {}
+    if (eventSource === es) eventSource = null;
+    if (idleDisconnected || hiddenPaused) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (sseRetryCount >= MAX_SSE_RETRIES) return;
+    const delayMs = Math.min(30000, 2000 * Math.pow(2, sseRetryCount++));
+    if (sseRetryTimer) window.clearTimeout(sseRetryTimer);
+    sseRetryTimer = window.setTimeout(() => {
+      sseRetryTimer = null;
+      connectLiveEventSource();
+    }, delayMs);
   };
 }
 
@@ -1898,8 +1956,13 @@ export function initLiveClient(): void {
     idleListenersBound = true;
     const markActive = () => {
       const now = Date.now();
+      sseRetryCount = 0;
       if (idleDisconnected) {
         resumeFromIdleDisconnect();
+        return;
+      }
+      if (hiddenPaused && !(typeof document !== "undefined" && document.hidden)) {
+        resumeFromHiddenTab();
         return;
       }
       if (now - lastActivityAtMs < 500 && !currentAutoIdle) return;
@@ -1916,8 +1979,13 @@ export function initLiveClient(): void {
       } else {
         hiddenSinceMs = 0;
         lastActivityAtMs = Date.now();
+        sseRetryCount = 0;
         if (idleDisconnected) {
           resumeFromIdleDisconnect();
+          return;
+        }
+        if (hiddenPaused) {
+          resumeFromHiddenTab();
           return;
         }
       }
@@ -1931,7 +1999,7 @@ export function initLiveClient(): void {
   // Setup periodic heartbeat every 12 seconds so online status & game playtime stay live
   if (heartbeatInterval) window.clearInterval(heartbeatInterval);
   heartbeatInterval = window.setInterval(() => {
-    if (!idleDisconnected) {
+    if (!idleDisconnected && !hiddenPaused) {
       sendHeartbeat();
     }
   }, 12000);
@@ -1940,7 +2008,7 @@ export function initLiveClient(): void {
     globalLiveBindingsInitialized = true;
 
     document.addEventListener("visibilitychange", () => {
-      if (idleDisconnected) return;
+      if (idleDisconnected || hiddenPaused) return;
       if (!document.hidden && (!eventSource || eventSource.readyState === EventSource.CLOSED)) {
         connectLiveEventSource();
       }
@@ -1951,7 +2019,7 @@ export function initLiveClient(): void {
 
     // Listen for storage changes in case user signs in/out in another tab
     window.addEventListener("storage", (e) => {
-      if (idleDisconnected) return;
+      if (idleDisconnected || hiddenPaused) return;
       if (e.key === "auth_user" || e.key === "auth_token") {
         connectLiveEventSource();
         sendHeartbeat();
@@ -1959,13 +2027,14 @@ export function initLiveClient(): void {
     });
 
     window.addEventListener("cloudsync-auth-changed", () => {
-      if (idleDisconnected) return;
+      if (idleDisconnected || hiddenPaused) return;
       connectLiveEventSource();
       sendHeartbeat();
     });
 
     window.addEventListener("online", () => {
-      if (idleDisconnected) return;
+      sseRetryCount = 0;
+      if (idleDisconnected || hiddenPaused || (typeof document !== "undefined" && document.hidden)) return;
       connectLiveEventSource();
       sendHeartbeat();
     });
