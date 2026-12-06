@@ -5,6 +5,7 @@ import { initUiSignals } from "./core/uiSignals";
 import { initClickParticles } from "./core/particles.ts";
 import { syncAdFreeDomClass } from "./core/cookieCoins.ts";
 import { startAchievementWatcher } from "./core/achievements.ts";
+import { initCustomCursor } from "./features/customCursors.ts";
 import "../css/themes.css";
 import "../css/index.css";
 import "../css/tabs.css";
@@ -58,6 +59,7 @@ function scheduleIdleLoad(callback: () => void) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  initCustomCursor();
   try {
     const nav = navigator as Navigator & { deviceMemory?: number };
     const isReducedMotion =

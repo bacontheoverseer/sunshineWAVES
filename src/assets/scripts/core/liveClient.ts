@@ -1483,11 +1483,12 @@ export function getActiveUsername(): string {
       if (parsed?.username) return parsed.username;
     }
     const g = localStorage.getItem("cookie_guest_name");
-    if (g) return g;
+    if (g && /^guest_\d{4}$/.test(g)) return g;
   } catch {
     // fallback
   }
-  const fallback = "guest_" + getDeviceFallbackSeed().substring(0, 4);
+  const num = Math.floor(1000 + Math.random() * 9000);
+  const fallback = `guest_${num}`;
   try {
     localStorage.setItem("cookie_guest_name", fallback);
   } catch {}

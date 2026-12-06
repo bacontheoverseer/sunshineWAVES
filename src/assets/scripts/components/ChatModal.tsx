@@ -5138,6 +5138,11 @@ export default function ChatModal() {
 
   const handleSendMessage = async (e?: Event) => {
     if (e) e.preventDefault();
+    if (!cloudUser) {
+      notifyToast("log in or sign up to chat", "error");
+      handleOpenCloudSyncModal();
+      return;
+    }
     if (!canTypeInActiveChannel) {
       notifyToast("only owners and mods can type in this channel", "error");
       return;
@@ -5148,6 +5153,11 @@ export default function ChatModal() {
   };
 
   const handleSendGif = async (gif: KlipyGifItem) => {
+    if (!cloudUser) {
+      notifyToast("log in or sign up to chat", "error");
+      handleOpenCloudSyncModal();
+      return;
+    }
     if (!canTypeInActiveChannel) {
       notifyToast("only owners and mods can type in this channel", "error");
       return;
@@ -7322,14 +7332,14 @@ export default function ChatModal() {
               <div class="chat-auth-locked">
                 <div class="chat-auth-locked-text">
                   <i class="fa-solid fa-lock"></i>
-                  <span>you must be signed into cloudsync to chat or join voice.</span>
+                  <span>log in or sign up to chat or join voice.</span>
                 </div>
                 <button
                   type="button"
                   class="chat-auth-login-btn"
                   onClick={handleOpenCloudSyncModal}
                 >
-                  sign in to cloudsync
+                  log in / sign up
                 </button>
               </div>
             ) : isCurrentDmBlocked && currentDmPartner ? (

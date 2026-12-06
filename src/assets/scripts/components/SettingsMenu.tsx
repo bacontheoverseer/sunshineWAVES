@@ -10,6 +10,12 @@ import {
   setChromebookModeEnabled,
 } from "../core/chromebookMode.ts";
 import OxiumSettingsCard from "./OxiumSettingsCard";
+import {
+  CUSTOM_CURSORS,
+  CUSTOM_CURSOR_STORAGE_KEY,
+  applyCustomCursor,
+  getSavedCustomCursor,
+} from "../features/customCursors.ts";
 
 interface SelectorProps {
   label: string;
@@ -143,6 +149,8 @@ export default function SettingsMenu() {
   const [darkMode, setDarkMode] = useState(
     () => localStorage.getItem("darkMode") === "true",
   );
+  const [customCursor, setCustomCursor] = useState<string>(() => getSavedCustomCursor());
+  const [cursorCategory, setCursorCategory] = useState<"all" | "minimal" | "games" | "popular">("all");
   const [chromebookMode, setChromebookMode] = useState(
     () => localStorage.getItem(CHROMEBOOK_MODE_STORAGE_KEY) === "true",
   );
@@ -608,6 +616,157 @@ export default function SettingsMenu() {
                 checked={darkMode}
                 onChange={(v) => handleToggle("darkMode", v, setDarkMode)}
               />
+            </div>
+            <div class="settings-item">
+              <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                <span>custom cursor</span>
+                {customCursor !== "default" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomCursor("default");
+                      try { localStorage.setItem(CUSTOM_CURSOR_STORAGE_KEY, "default"); } catch {}
+                      void applyCustomCursor("default");
+                    }}
+                    style={{
+                      fontSize: "11px",
+                      padding: "3px 8px",
+                      borderRadius: "6px",
+                      border: "1px solid var(--bg-surface-12, rgba(255,255,255,0.14))",
+                      background: "var(--bg-surface-5, rgba(255,255,255,0.06))",
+                      color: "var(--color-sublabel)",
+                      cursor: "pointer",
+                    }}
+                  >
+                    reset to default
+                  </button>
+                )}
+              </label>
+              <p>pick a custom pointer style across Operation Cookie (hover &amp; click states included).</p>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "10px" }}>
+                {(["all", "minimal", "games", "popular"] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCursorCategory(cat)}
+                    style={{
+                      padding: "4px 10px",
+                      borderRadius: "999px",
+                      fontSize: "11px",
+                      fontWeight: 600,
+                      textTransform: "lowercase",
+                      border:
+                        cursorCategory === cat
+                          ? "1px solid var(--accent-color, #38bdf8)"
+                          : "1px solid var(--bg-surface-10, rgba(255,255,255,0.1))",
+                      background:
+                        cursorCategory === cat
+                          ? "rgba(56, 189, 248, 0.16)"
+                          : "var(--bg-surface-4, rgba(255,255,255,0.04))",
+                      color: cursorCategory === cat ? "var(--text-primary)" : "var(--color-sublabel)",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(96px, 1fr))",
+                  gap: "8px",
+                  maxHeight: "230px",
+                  overflowY: "auto",
+                  paddingRight: "4px",
+                }}
+              >
+                <button
+                  type="button"
+                  class="cursor-picker-card"
+                  onClick={() => {
+                    setCustomCursor("default");
+                    try { localStorage.setItem(CUSTOM_CURSOR_STORAGE_KEY, "default"); } catch {}
+                    void applyCustomCursor("default");
+                  }}
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "6px",
+                    padding: "10px 6px",
+                    borderRadius: "10px",
+                    border:
+                      customCursor === "default"
+                        ? "1.5px solid var(--accent-color, #38bdf8)"
+                        : "1px solid var(--bg-surface-10, rgba(255,255,255,0.1))",
+                    background:
+                      customCursor === "default"
+                        ? "rgba(56, 189, 248, 0.14)"
+                        : "var(--bg-surface-4, rgba(255,255,255,0.04))",
+                    color: "var(--text-primary)",
+                    cursor: "pointer",
+                  }}
+                >
+                  <i class="fa-solid fa-arrow-pointer" style={{ fontSize: "20px", height: "28px", lineHeight: "28px" }} />
+                  <span style={{ fontSize: "11px", textAlign: "center", lineHeight: 1.2 }}>default</span>
+                </button>
+                {CUSTOM_CURSORS.filter((c) => cursorCategory === "all" || c.category === cursorCategory).map((c) => {
+                  const selected = customCursor === c.id;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      class="cursor-picker-card"
+                      title={c.name}
+                      onClick={() => {
+                        setCustomCursor(c.id);
+                        try { localStorage.setItem(CUSTOM_CURSOR_STORAGE_KEY, c.id); } catch {}
+                        void applyCustomCursor(c.id);
+                      }}
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: "6px",
+                        padding: "10px 6px",
+                        borderRadius: "10px",
+                        border: selected
+                          ? "1.5px solid var(--accent-color, #38bdf8)"
+                          : "1px solid var(--bg-surface-10, rgba(255,255,255,0.1))",
+                        background: selected
+                          ? "rgba(56, 189, 248, 0.14)"
+                          : "var(--bg-surface-4, rgba(255,255,255,0.04))",
+                        color: "var(--text-primary)",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <img
+                        src={c.cursorUrl}
+                        alt={c.name}
+                        loading="lazy"
+                        decoding="async"
+                        style={{ width: "28px", height: "28px", objectFit: "contain", pointerEvents: "none" }}
+                      />
+                      <span
+                        style={{
+                          fontSize: "11px",
+                          textAlign: "center",
+                          lineHeight: 1.2,
+                          maxWidth: "100%",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {c.name.toLowerCase()}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             <div class="settings-item">
               <label>chat profile &amp; animations</label>

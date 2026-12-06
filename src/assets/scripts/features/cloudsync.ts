@@ -203,29 +203,9 @@ export class CloudSync {
   }
 
   async enforceAuthGate(): Promise<void> {
-    if (this.isAuthenticated) {
-      const gate = document.getElementById("auth-gate-backdrop");
-      if (gate) gate.remove();
-      return;
-    }
-    if (!document.getElementById("auth-modal")) {
-      await this.createAuthModal();
-    }
-    let gate = document.getElementById("auth-gate-backdrop");
-    if (!gate) {
-      gate = document.createElement("div");
-      gate.id = "auth-gate-backdrop";
-      gate.className = "cloudsync-gate-backdrop";
-      document.body.appendChild(gate);
-    }
-    const modal = document.getElementById("auth-modal") as HTMLElement | null;
-    if (modal) {
-      modal.style.display = "flex";
-      modal.style.zIndex = "1000001";
-      modal.classList.remove("fade-out-prompt");
-      modal.classList.add("fade-in-prompt");
-    }
-    this.updateModalState();
+    // Login is optional for browsing; remove any leftover gate backdrop.
+    const gate = document.getElementById("auth-gate-backdrop");
+    if (gate) gate.remove();
   }
 
   async init(): Promise<void> {
@@ -1125,7 +1105,6 @@ export class CloudSync {
     (modal.querySelector("#close-auth-modal") as HTMLElement).addEventListener(
       "click",
       () => {
-        if (!this.isAuthenticated) return;
         void this.toggleModal();
       },
     );
@@ -1312,7 +1291,6 @@ export class CloudSync {
     });
 
     document.addEventListener("keydown", (e) => {
-      if (!this.isAuthenticated) return;
       if (e.key === "Escape" && modal.style.display === "flex") {
         void this.toggleModal();
       }
@@ -1348,11 +1326,7 @@ export class CloudSync {
 
     const modal = document.getElementById("auth-modal") as HTMLElement;
     const overlay = document.getElementById("overlay") as HTMLElement | null;
-
-    if (!this.isAuthenticated) {
-      await this.enforceAuthGate();
-      return;
-    }
+    this.updateModalState();
 
     if (
       modal.style.display === "flex" &&
@@ -1421,7 +1395,7 @@ export class CloudSync {
           regForm && regForm.style.display !== "none" ? "create account" : "login";
       }
       if (authSubtitle) authSubtitle.style.display = "block";
-      if (closeBtn) closeBtn.style.display = "none";
+      if (closeBtn) closeBtn.style.display = "inline-flex";
     }
 
     const statusEl = document.querySelector<HTMLElement>("#auth-status");

@@ -212,7 +212,7 @@ const BLOCKED_STREAMING_HOST_RE =
   /(^|\.)(googlevideo\.com|tiktokcdn\.com|tiktokcdn-us\.com|ttvnw\.net|nflxvideo\.net|vimeocdn\.com|twitchcdn\.net)$/i;
 const BLOCKED_VIDEO_EXT_RE = /\.(mp4|m3u8|ts|webm|mkv)(?:$|\?)/i;
 const MAX_PROXY_VIDEO_BYTES = 5 * 1024 * 1024; // 5 MB cap on video/* proxy responses
-const MAX_WISP_CONNS_PER_IP = Math.max(2, Number(process.env.MAX_WISP_CONNS_PER_IP) || 6);
+const MAX_WISP_CONNS_PER_IP = Math.max(4, Number(process.env.MAX_WISP_CONNS_PER_IP) || 16);
 
 // 60-second proxy/Wisp egress telemetry
 const proxyHostStats = new Map(); // hostname -> { count: number, blocked: number }
@@ -235,17 +235,9 @@ function recordProxyTargetHost(hostname, blocked = false) {
 // Configure Wisp server options: block streaming video CDNs & cap concurrent streams per connection
 try {
   if (wisp && wisp.options) {
-    wisp.options.hostname_blacklist = [
-      {
-        test(hostname) {
-          const isBlocked = BLOCKED_STREAMING_HOST_RE.test(String(hostname || "").trim());
-          recordProxyTargetHost(hostname, isBlocked);
-          return isBlocked;
-        },
-      },
-    ];
-    wisp.options.stream_limit_per_host = 12;
-    wisp.options.stream_limit_total = 40;
+    wisp.options.hostname_blacklist = [BLOCKED_STREAMING_HOST_RE];
+    wisp.options.stream_limit_per_host = 48;
+    wisp.options.stream_limit_total = 150;
   }
 } catch {}
 
@@ -310,9 +302,8 @@ server.headersTimeout = 65 * 1000;
 const connections = new Set();
 server.on("connection", (conn) => {
   conn.__lastSocketActivityAt = Date.now();
-  conn.on("data", () => {
-    conn.__lastSocketActivityAt = Date.now();
-  });
+  conn.__lastBytesRead = conn.bytesRead || 0;
+  conn.__lastBytesWritten = conn.bytesWritten || 0;
   connections.add(conn);
   conn.on("close", () => connections.delete(conn));
 });
@@ -322,16 +313,9 @@ server.on("upgrade", (req, socket, head) => {
   maybeLogWakeAudit("UPGRADE", req.url || "/", req, socket);
   socket.__isUpgradedSocket = true;
   socket.__lastSocketActivityAt = Date.now();
-  const prevBytesWritten = socket.bytesWritten || 0;
-  socket.__wispLastBytesWritten = prevBytesWritten;
-  socket.on("data", () => {
-    socket.__lastSocketActivityAt = Date.now();
-    const bw = socket.bytesWritten || 0;
-    if (bw > socket.__wispLastBytesWritten) {
-      wispWindowBytesOut += bw - socket.__wispLastBytesWritten;
-      socket.__wispLastBytesWritten = bw;
-    }
-  });
+  socket.__lastBytesRead = socket.bytesRead || 0;
+  socket.__lastBytesWritten = socket.bytesWritten || 0;
+  socket.__wispLastBytesWritten = socket.bytesWritten || 0;
   socket.setTimeout(IDLE_CONNECTION_TIMEOUT_MS, () => {
     try { socket.destroy(); } catch {}
   });
@@ -6653,8 +6637,9 @@ function getPresenceSnapshot() {
     const hasVerifiedSession = Boolean(
       c.verifiedUsername && (c.verifiedUsername === rawKey || c.verifiedUsername === key)
     );
-    if (isTemporaryGuestName(rawClean) && !csMap.has(key) && !hasVerifiedSession) return;
-    if (usersLoaded && csMap.size > 0 && !csMap.has(key)) {
+    const isNumberedGuest = /^guest_\d{4}$/i.test(rawClean);
+    if (isTemporaryGuestName(rawClean) && !isNumberedGuest && !csMap.has(key) && !hasVerifiedSession) return;
+    if (!isNumberedGuest && usersLoaded && csMap.size > 0 && !csMap.has(key)) {
       const allowDegraded = isSupabaseDegraded() && !isTemporaryGuestName(rawClean);
       if (!hasVerifiedSession && !allowDegraded) {
         return;
@@ -6689,6 +6674,7 @@ function getPresenceSnapshot() {
         userId: resolvedId || undefined,
         username: canonicalName,
         online: true,
+        isGuest: isNumberedGuest && !csRecord,
         isIdle: cIdle,
         page: c.page || "/",
         game: cPlayingGame ? (c.game || "browsing") : "browsing",
@@ -7143,6 +7129,17 @@ const idleKickReaperTimer = setInterval(() => {
       continue;
     }
     if (activeSseSockets.has(conn)) continue;
+    const br = conn.bytesRead || 0;
+    const bw = conn.bytesWritten || 0;
+    if (br !== (conn.__lastBytesRead || 0) || bw !== (conn.__lastBytesWritten || 0)) {
+      if (conn.__isUpgradedSocket && bw > (conn.__wispLastBytesWritten || 0)) {
+        wispWindowBytesOut += bw - (conn.__wispLastBytesWritten || 0);
+        conn.__wispLastBytesWritten = bw;
+      }
+      conn.__lastBytesRead = br;
+      conn.__lastBytesWritten = bw;
+      conn.__lastSocketActivityAt = now;
+    }
     const lastAct = Number(conn.__lastSocketActivityAt || 0);
     if (lastAct > 0 && now - lastAct >= IDLE_CONNECTION_TIMEOUT_MS) {
       try {
@@ -11418,6 +11415,12 @@ app.post("/api/chat/send", async (req, res) => {
   await ensureChatMetaReadyAsync();
   try {
     const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser) {
+      return res.status(401).json({
+        success: false,
+        error: "Please log in or sign up to send chat messages.",
+      });
+    }
     const { message } = req.body || {};
     const cleanText = String(message?.text || "").trim().slice(0, 2000);
     const rawGifUrl = typeof message?.gifUrl === "string" ? message.gifUrl.trim() : "";
