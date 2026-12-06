@@ -232,12 +232,12 @@ function recordProxyTargetHost(hostname, blocked = false) {
   }
 }
 
-// Configure Wisp server options: block streaming video CDNs & cap concurrent streams per connection
+// Configure Wisp server options with generous stream limits for fast browsing
 try {
   if (wisp && wisp.options) {
-    wisp.options.hostname_blacklist = [BLOCKED_STREAMING_HOST_RE];
-    wisp.options.stream_limit_per_host = 48;
-    wisp.options.stream_limit_total = 150;
+    wisp.options.hostname_blacklist = [];
+    wisp.options.stream_limit_per_host = 64;
+    wisp.options.stream_limit_total = 256;
   }
 } catch {}
 
@@ -310,15 +310,10 @@ server.on("connection", (conn) => {
 
 server.on("upgrade", (req, socket, head) => {
   const clientIp = getClientIpSimple(req, socket);
-  maybeLogWakeAudit("UPGRADE", req.url || "/", req, socket);
   socket.__isUpgradedSocket = true;
   socket.__lastSocketActivityAt = Date.now();
   socket.__lastBytesRead = socket.bytesRead || 0;
   socket.__lastBytesWritten = socket.bytesWritten || 0;
-  socket.__wispLastBytesWritten = socket.bytesWritten || 0;
-  socket.setTimeout(IDLE_CONNECTION_TIMEOUT_MS, () => {
-    try { socket.destroy(); } catch {}
-  });
   socket.on("error", () => {
     try { socket.destroy(); } catch {}
   });
@@ -688,13 +683,7 @@ async function handleMochiFallback(req, res) {
     if (!currentUrl) {
       return { status: 403, jsonError: "blocked target url" };
     }
-    const initialBlocked =
-      BLOCKED_STREAMING_HOST_RE.test(currentUrl.hostname) ||
-      BLOCKED_VIDEO_EXT_RE.test(currentUrl.pathname);
-    recordProxyTargetHost(currentUrl.hostname, initialBlocked);
-    if (initialBlocked) {
-      return { status: 403, jsonError: "streaming video CDN blocked to conserve bandwidth" };
-    }
+    recordProxyTargetHost(currentUrl.hostname, false);
 
     const timeoutMs = isCover ? 7500 : 15000;
     const doFetch = (urlObj, includeReferer) => {
@@ -743,11 +732,6 @@ async function handleMochiFallback(req, res) {
     }
 
     let contentType = upstreamRes.headers.get("content-type") || "application/octet-stream";
-    const upstreamLen = Number(upstreamRes.headers.get("content-length") || 0);
-    if (/^video\//i.test(contentType) && (upstreamLen > MAX_PROXY_VIDEO_BYTES || upstreamLen === 0)) {
-      try { await upstreamRes.body?.cancel(); } catch {}
-      return { status: 413, jsonError: "large video streaming blocked to conserve bandwidth" };
-    }
     if (!isCover && /^text\/plain\b/i.test(contentType) && /\.html?$/i.test(currentUrl.pathname)) {
       contentType = "text/html; charset=utf-8";
     }
@@ -1561,13 +1545,19 @@ app.use(
     xPoweredBy: false,
     frameguard: false,
     hsts: false,
+    crossOriginOpenerPolicy: false,
+    crossOriginResourcePolicy: false,
+    crossOriginEmbedderPolicy: false,
+    originAgentCluster: false,
   }),
 );
 app.use((req, res, next) => {
+  // Actively clear any previously cached HSTS so HTTP custom domains & FreeDNS cloaks do not auto-switch to HTTPS
   const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
   if (req.secure || proto === "https") {
-    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
+    res.setHeader("Strict-Transport-Security", "max-age=0");
   }
+  res.removeHeader("X-Frame-Options");
   next();
 });
 
@@ -7088,70 +7078,24 @@ function isClientInVoiceRoomServer(clientId, usernameLower) {
 
 const idleKickReaperTimer = setInterval(() => {
   const now = Date.now();
-  let kickedAny = false;
-  for (const [cid, client] of Array.from(liveClients.entries())) {
-    if (!client) continue;
-    const lastActive = Number(client.lastActiveAt || client.connectedAt || 0);
-    const idleForMs = now - lastActive;
-    const staleSeenMs = now - Number(client.lastSeen || client.connectedAt || 0);
-    if (idleForMs < SERVER_IDLE_KICK_MS && staleSeenMs < SERVER_IDLE_KICK_MS) continue;
-    if (isClientInVoiceRoomServer(cid, client.verifiedUsername || String(client.username || "").toLowerCase())) {
-      continue;
-    }
-    try {
-      client.res.write(
-        `data: ${JSON.stringify({
-          type: "idle:kicked",
-          reason: "Disconnected due to inactivity",
-        })}\n\n`
-      );
-      client.res.end();
-    } catch {}
-    liveClients.delete(cid);
-    httpHeartbeats.delete(cid);
-    kickedAny = true;
-  }
+  let prunedAny = false;
+  // Only clean up genuinely stale HTTP heartbeats (5m+) and already-destroyed sockets; never kick idle users
   for (const [cid, hb] of Array.from(httpHeartbeats.entries())) {
     if (!hb) continue;
-    if (now - Number(hb.lastSeen || 0) >= SERVER_IDLE_KICK_MS || (hb.isIdle && now - Number(hb.lastSeen || 0) >= 60000)) {
+    if (now - Number(hb.lastSeen || 0) >= 5 * 60 * 1000) {
       httpHeartbeats.delete(cid);
-      kickedAny = true;
+      prunedAny = true;
     }
-  }
-  // Also close any idle TCP / Wisp WebSocket / HTTP keep-alive connections (including guests & unauthenticated tabs)
-  const activeSseSockets = new Set();
-  for (const client of liveClients.values()) {
-    if (client?.res?.socket) activeSseSockets.add(client.res.socket);
   }
   for (const conn of Array.from(connections)) {
     if (!conn || conn.destroyed) {
       connections.delete(conn);
-      continue;
-    }
-    if (activeSseSockets.has(conn)) continue;
-    const br = conn.bytesRead || 0;
-    const bw = conn.bytesWritten || 0;
-    if (br !== (conn.__lastBytesRead || 0) || bw !== (conn.__lastBytesWritten || 0)) {
-      if (conn.__isUpgradedSocket && bw > (conn.__wispLastBytesWritten || 0)) {
-        wispWindowBytesOut += bw - (conn.__wispLastBytesWritten || 0);
-        conn.__wispLastBytesWritten = bw;
-      }
-      conn.__lastBytesRead = br;
-      conn.__lastBytesWritten = bw;
-      conn.__lastSocketActivityAt = now;
-    }
-    const lastAct = Number(conn.__lastSocketActivityAt || 0);
-    if (lastAct > 0 && now - lastAct >= IDLE_CONNECTION_TIMEOUT_MS) {
-      try {
-        conn.destroy();
-      } catch {}
-      connections.delete(conn);
     }
   }
-  if (kickedAny) {
+  if (prunedAny) {
     broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
   }
-}, 30 * 1000);
+}, 60 * 1000);
 if (typeof idleKickReaperTimer.unref === "function") {
   idleKickReaperTimer.unref();
 }

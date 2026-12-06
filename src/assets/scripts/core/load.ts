@@ -551,15 +551,8 @@ export function initializeLoad(): void {
         if (!data) return;
         const { version, build } = parseStuffResponse(data);
         const currentStamp = `${version}:${build || ""}`;
-        const prevStamp = localStorage.getItem("sunshineVersionStamp");
-        const prev = localStorage.getItem("sunshineVersion");
         localStorage.setItem("sunshineVersion", version);
         localStorage.setItem("sunshineVersionStamp", currentStamp);
-        if (prevStamp && prevStamp !== currentStamp) {
-          await this.performUpdate();
-          return;
-        }
-        if (!prevStamp && prev && version !== prev) await this.performUpdate();
       } catch (e) {
         console.warn("version check failed:", e);
       }

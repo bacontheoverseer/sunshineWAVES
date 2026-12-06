@@ -1712,15 +1712,7 @@ function resumeFromHiddenTab(): void {
 }
 
 function updateAutoIdleState(triggerHeartbeatOnChange = true): void {
-  if (!idleDisconnected && shouldIdleDisconnect()) {
-    enterIdleDisconnect("inactivity timeout", true);
-    return;
-  }
   if (idleDisconnected) return;
-  if (hiddenSinceMs > 0 && Date.now() - hiddenSinceMs >= HIDDEN_PAUSE_MS) {
-    pauseForHiddenTab();
-    return;
-  }
   const next = isClientAutoIdle();
   if (next !== currentAutoIdle) {
     currentAutoIdle = next;
@@ -1734,15 +1726,7 @@ function updateAutoIdleState(triggerHeartbeatOnChange = true): void {
 }
 
 function sendHeartbeat(page?: string, overrideGame?: string): void {
-  if (idleDisconnected || hiddenPaused) return;
-  if (typeof document !== "undefined" && document.hidden && hiddenSinceMs > 0 && Date.now() - hiddenSinceMs >= HIDDEN_PAUSE_MS) {
-    pauseForHiddenTab();
-    return;
-  }
-  if (shouldIdleDisconnect()) {
-    enterIdleDisconnect("inactivity timeout", true);
-    return;
-  }
+  if (idleDisconnected) return;
   const clientId = getClientId();
   const username = getActiveUsername();
   const activePage = page || window.location.pathname;
@@ -1923,8 +1907,6 @@ function connectLiveEventSource(): void {
         window.dispatchEvent(new CustomEvent("sunshine-cloudplay-event", { detail: msg }));
       } else if (msg.type === "account:banned") {
         handleAccountBannedKick(String(msg.reason || "Your account has been banned."));
-      } else if (msg.type === "idle:kicked") {
-        enterIdleDisconnect(String(msg.reason || "disconnected due to inactivity"), true);
       } else if (msg.type === "oxium:promo" && msg.promo) {
         showOxiumPromoToast(msg.promo);
       }
@@ -1938,10 +1920,8 @@ function connectLiveEventSource(): void {
       es.close();
     } catch {}
     if (eventSource === es) eventSource = null;
-    if (idleDisconnected || hiddenPaused) return;
-    if (typeof document !== "undefined" && document.hidden) return;
-    if (sseRetryCount >= MAX_SSE_RETRIES) return;
-    const delayMs = Math.min(30000, 2000 * Math.pow(2, sseRetryCount++));
+    if (idleDisconnected) return;
+    const delayMs = Math.min(30000, 2000 * Math.pow(2, Math.min(sseRetryCount++, 4)));
     if (sseRetryTimer) window.clearTimeout(sseRetryTimer);
     sseRetryTimer = window.setTimeout(() => {
       sseRetryTimer = null;
