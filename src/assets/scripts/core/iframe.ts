@@ -48,7 +48,8 @@ declare global {
 
 let loadingTimeout: ReturnType<typeof setTimeout> | null = null;
 
-const IFRAME_LOAD_TIMEOUT_MS = 15000;
+const IFRAME_LOAD_TIMEOUT_MS = 18000;
+const SCRAMJET_UV_FALLBACK_TIMEOUT_MS = 12000;
 const CLOUD_GAMING_LOAD_TIMEOUT_MS = 30000;
 const CLOUD_GAMING_HOST_PATTERNS = [
   /easyfun\.gg/i,
@@ -535,6 +536,46 @@ export function stopIframeLoading(iframe: HTMLIFrameElement): void {
 
 const RETRY_IFRAME_BACKOFF_MS = [250, 500, 900, 1400, 2000, 2500];
 
+function encodeUvFallbackUrl(scramjetUrl: string): string | null {
+  try {
+    const parsed = new URL(scramjetUrl, window.location.origin);
+    if (parsed.origin !== window.location.origin || !parsed.pathname.startsWith("/b/s/")) {
+      return null;
+    }
+    const decoded = decodeUrl(scramjetUrl);
+    if (!decoded || !/^https?:\/\//i.test(decoded)) return null;
+    const uvConfig = (
+      window as unknown as Record<
+        string,
+        { prefix?: string; encodeUrl?: (u: string) => string } | undefined
+      >
+    )["__uv$config"];
+    if (uvConfig && typeof uvConfig.encodeUrl === "function") {
+      return `${uvConfig.prefix || "/b/u/r/"}${uvConfig.encodeUrl(decoded)}`;
+    }
+    // Fallback XOR encoding matching standard UV codec if __uv$config hasn't loaded yet
+    return `/b/u/r/${encodeURIComponent(decoded)}`;
+  } catch {
+    return null;
+  }
+}
+
+function trySwitchScramjetToUvFallback(
+  iframe: HTMLIFrameElement,
+  scramjetUrl: string,
+  reason: string,
+): boolean {
+  if (iframe.dataset.uvFallbackAttempted === "true") return false;
+  const uvUrl = encodeUvFallbackUrl(scramjetUrl);
+  if (!uvUrl) return false;
+  console.warn(`[proxy] Scramjet failed (${reason}); falling back to Ultraviolet:`, uvUrl);
+  iframe.dataset.uvFallbackAttempted = "true";
+  delete iframe.dataset.reloadCount;
+  delete iframe.dataset.lastReloadAt;
+  navigateIframeTo(iframe, uvUrl, { isRecoveryRetry: true });
+  return true;
+}
+
 function getProxyScopeFromUrl(rawUrl: string): string | null {
   if (!rawUrl || rawUrl === "about:blank") return null;
   try {
@@ -799,6 +840,7 @@ export function navigateIframeTo(
   if (!options?.isRecoveryRetry) {
     delete iframe.dataset.reloadCount;
     delete iframe.dataset.lastReloadAt;
+    delete iframe.dataset.uvFallbackAttempted;
   }
   iframe.parentElement?.classList.remove("loaded");
 
@@ -831,20 +873,29 @@ export function navigateIframeTo(
   iframe.dataset.navSeq = navSeq;
   const resolvedTabId = (tab?.id || getTabIdFromIframe(iframe)) ?? null;
   const isGameTarget = isGameTabOrUrl(url, tab);
-  const loadTimeoutMs = isCloudGamingUrl(url)
-    ? CLOUD_GAMING_LOAD_TIMEOUT_MS
-    : IFRAME_LOAD_TIMEOUT_MS;
-  iframeExt.__loadFailTimeout = window.setTimeout(() => {
-    if (iframe.dataset.navSeq !== navSeq) return;
-    if (iframe.parentElement?.classList.contains("loaded")) return;
-    triggerCookieTimeoutFallback(iframe, isGameTarget, resolvedTabId);
-  }, loadTimeoutMs);
+  const proxyScope = getProxyScopeFromUrl(url);
+  const isScramjetUrl = proxyScope === "/b/s/r/";
+  const armLoadFailTimeout = () => {
+    clearIframeLoadFailTimeout(iframe);
+    const loadTimeoutMs = isCloudGamingUrl(url)
+      ? CLOUD_GAMING_LOAD_TIMEOUT_MS
+      : isScramjetUrl && iframe.dataset.uvFallbackAttempted !== "true"
+        ? SCRAMJET_UV_FALLBACK_TIMEOUT_MS
+        : IFRAME_LOAD_TIMEOUT_MS;
+    iframeExt.__loadFailTimeout = window.setTimeout(() => {
+      if (iframe.dataset.navSeq !== navSeq) return;
+      if (iframe.parentElement?.classList.contains("loaded")) return;
+      if (isScramjetUrl && trySwitchScramjetToUvFallback(iframe, url, "scramjet timeout")) {
+        return;
+      }
+      triggerCookieTimeoutFallback(iframe, isGameTarget, resolvedTabId);
+    }, loadTimeoutMs);
+  };
   if (iframe.dataset.retryTimer) {
     window.clearTimeout(Number(iframe.dataset.retryTimer));
     delete iframe.dataset.retryTimer;
   }
 
-  const proxyScope = getProxyScopeFromUrl(url);
   if (proxyScope && !isServiceWorkerSupportedContext()) {
     // Plain HTTP (non-localhost) cannot register Service Workers; transparently
     // route through the server-side rewriting HTTP proxy (`/p/`).
@@ -855,6 +906,7 @@ export function navigateIframeTo(
         : url;
     delete iframe.dataset.pendingProxyUrl;
     iframe.removeAttribute("srcdoc");
+    armLoadFailTimeout();
     iframe.src = fallbackUrl;
     return;
   }
@@ -869,8 +921,16 @@ export function navigateIframeTo(
       if (ready) {
         delete iframe.dataset.pendingProxyUrl;
         iframe.removeAttribute("srcdoc");
+        // Arm the page load timeout AFTER SW + transport are ready, not before
+        armLoadFailTimeout();
         iframe.src = url;
       } else {
+        if (
+          isScramjetUrl &&
+          trySwitchScramjetToUvFallback(iframe, url, reason || "scramjet sw/transport not ready")
+        ) {
+          return;
+        }
         hideLoading((tab?.id || getTabIdFromIframe(iframe)) ?? undefined);
         window.sunshineApp.isLoading = false;
         iframe.parentElement?.classList.add("loaded");
@@ -884,6 +944,7 @@ export function navigateIframeTo(
       }
     })();
   } else {
+    armLoadFailTimeout();
     iframe.src = url;
   }
 }
@@ -1153,8 +1214,14 @@ function updateTabDetails(iframe: HTMLIFrameElement): void {
     }
 
     if (shouldRecoverProxy) {
-      const MAX_RELOADS = RETRY_IFRAME_BACKOFF_MS.length;
+      const isCurrentScramjet = getProxyScopeFromUrl(currentUrl) === "/b/s/r/";
+      const MAX_RELOADS = isCurrentScramjet ? 2 : RETRY_IFRAME_BACKOFF_MS.length;
       const reloadCount = parseInt(iframe.dataset.reloadCount || "0", 10);
+      if (isCurrentScramjet && reloadCount >= MAX_RELOADS) {
+        if (trySwitchScramjetToUvFallback(iframe, currentUrl, "scramjet load error")) {
+          return;
+        }
+      }
       const lastReloadAt = parseInt(iframe.dataset.lastReloadAt || "0", 10);
       const minIntervalMs =
         RETRY_IFRAME_BACKOFF_MS[

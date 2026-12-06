@@ -569,22 +569,36 @@ class sunshineConnectionManager {
         ]),
       ]);
 
-      const transportModule = TRANSPORT_MAP[this.appConfig.transport];
-      if (!transportModule) throw new Error(`unknown transport: ${this.appConfig.transport}`);
+      let activeTransport = this.appConfig.transport;
+      let transportModule = TRANSPORT_MAP[activeTransport];
+      if (!transportModule) throw new Error(`unknown transport: ${activeTransport}`);
 
       await this.bareMuxConnection.setTransport(transportModule, [
         { wisp: this.currentWispUrl },
       ]);
 
-      const [transportVerified, swVerified] = await Promise.all([
+      let [transportVerified, swVerified] = await Promise.all([
         this._verifyTransport(),
         this._verifyServiceWorker(scope),
       ]);
+      if (!transportVerified && activeTransport !== "epoxy" && TRANSPORT_MAP.epoxy) {
+        activeTransport = "epoxy";
+        transportModule = TRANSPORT_MAP.epoxy;
+        await this.bareMuxConnection.setTransport(transportModule, [
+          { wisp: this.currentWispUrl },
+        ]);
+        transportVerified = await this._verifyTransport();
+      }
       if (!swVerified) {
         throw new Error("service worker is not active after registration");
       }
       if (!transportVerified) {
         throw new Error("transport was set but verification failed");
+      }
+
+      // Pre-warm Ultraviolet SW scope in the background so Scramjet -> UV fallback is instant
+      if (scope === "/b/s/r/") {
+        void this.ensureServiceWorkerReady({ scope: "/b/u/r/", timeoutMs: 8000 }).catch(() => {});
       }
 
       this._resolveTransportReady();
@@ -594,7 +608,7 @@ class sunshineConnectionManager {
       this.isInitialLoad = false;
 
       const el = document.querySelector(".transport-selected");
-      if (el) el.textContent = this.appConfig.transport;
+      if (el) el.textContent = activeTransport;
 
       return true;
     } catch (error) {
