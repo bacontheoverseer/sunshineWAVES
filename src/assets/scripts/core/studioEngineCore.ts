@@ -90,8 +90,10 @@ export interface StudioGameProject {
   title: string;
   description: string;
   author: string;
+  studioId?: string;
   studioName?: string;
   studioColor?: string;
+  lastEditedBy?: string;
   mode: GameMode;
   grid: number[][];
   levels?: StudioGameLevel[];

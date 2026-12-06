@@ -431,8 +431,15 @@ export default function GameStudioPage() {
     return () => window.clearTimeout(timer);
   }, [searchQuery, chromebookMode]);
 
-  // User's Custom Named Game Studio & Cookie Coins
+  // User's Custom Named Game Studio & Multi-Studio / Clan Studio Collaboration
   const [userStudio, setUserStudio] = useState<StudioProfile>(() => getUserStudio());
+  const [myStudios, setMyStudios] = useState<StudioProfile[]>(() => [getUserStudio()]);
+  const [pendingStudioInvites, setPendingStudioInvites] = useState<StudioProfile[]>([]);
+  const [inviteUsernameInput, setInviteUsernameInput] = useState("");
+  const [studioActionBusy, setStudioActionBusy] = useState(false);
+  const [showCreateStudioForm, setShowCreateStudioForm] = useState(false);
+  const [newStudioNameInput, setNewStudioNameInput] = useState("");
+  const [newStudioTaglineInput, setNewStudioTaglineInput] = useState("");
   const [coins, setCoins] = useState<number>(() => getCookieCoins());
 
   // Studio edit form state
@@ -440,6 +447,73 @@ export default function GameStudioPage() {
   const [studioTaglineInput, setStudioTaglineInput] = useState(userStudio.tagline);
   const [studioColorInput, setStudioColorInput] = useState(userStudio.color);
   const [studioIconInput, setStudioIconInput] = useState(userStudio.icon);
+
+  const getStudioAuthHeaders = useCallback((): Record<string, string> => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    try {
+      const token =
+        localStorage.getItem("cloudsync_token") || localStorage.getItem("auth_token") || "";
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+        headers["x-cloudsync-token"] = token;
+      }
+    } catch {}
+    return headers;
+  }, []);
+
+  const selectActiveStudio = useCallback((st: StudioProfile) => {
+    setUserStudio(st);
+    setStudioNameInput(st.name);
+    setStudioTaglineInput(st.tagline || "");
+    setStudioColorInput(st.color || "#3b82f6");
+    setStudioIconInput(st.icon || "fa-rocket");
+    saveUserStudio(st);
+  }, []);
+
+  const refreshUserStudios = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/studio/studios?t=${Date.now()}`, {
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: getStudioAuthHeaders(),
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (!data?.success) return;
+      const serverMine: StudioProfile[] = Array.isArray(data.myStudios) ? data.myStudios : [];
+      const invites: StudioProfile[] = Array.isArray(data.pendingInvites)
+        ? data.pendingInvites
+        : [];
+      setPendingStudioInvites(invites);
+
+      const localSaved = getUserStudio();
+      const byId = new Map<string, StudioProfile>();
+      for (const s of serverMine) {
+        if (s?.id) byId.set(s.id, s);
+      }
+      if (!byId.has(localSaved.id)) {
+        const activeAuthor = getActiveAuthor();
+        const personalId = `studio_${activeAuthor.toLowerCase()}`;
+        if (!byId.has(personalId)) {
+          byId.set(localSaved.id, {
+            ...localSaved,
+            members: localSaved.members?.length ? localSaved.members : [localSaved.owner],
+          });
+        }
+      }
+      const list = Array.from(byId.values());
+      setMyStudios(list);
+      setUserStudio((prev) => {
+        const updatedActive = list.find((s) => s.id === prev.id) || list[0] || prev;
+        setStudioNameInput(updatedActive.name);
+        setStudioTaglineInput(updatedActive.tagline || "");
+        setStudioColorInput(updatedActive.color || "#3b82f6");
+        setStudioIconInput(updatedActive.icon || "fa-rocket");
+        saveUserStudio(updatedActive);
+        return updatedActive;
+      });
+    } catch {}
+  }, [getStudioAuthHeaders]);
 
   // Community published games state
   const [communityGames, setCommunityGames] = useState<StudioGameProject[]>(() => {
@@ -1262,6 +1336,7 @@ export default function GameStudioPage() {
   useEffect(() => {
     if (!visible) return;
     void refreshCommunityLibrary(subTab === "community");
+    void refreshUserStudios();
     fetchCloudProgressForGame(activeGameId);
 
     const onSseStudio = (e: Event) => {
@@ -3668,6 +3743,7 @@ export default function GameStudioPage() {
     title: title || "preview game",
     description,
     author: getActiveAuthor(),
+    studioId: userStudio.id,
     studioName: userStudio.name,
     studioColor: userStudio.color,
     mode,
@@ -3733,11 +3809,193 @@ export default function GameStudioPage() {
       tagline: studioTaglineInput.trim() || "independent game studio",
       color: studioColorInput,
       icon: studioIconInput,
-      owner: getActiveAuthor(),
+      owner: userStudio.owner || getActiveAuthor(),
     };
-    saveUserStudio(updated);
-    setUserStudio(updated);
-    notifyToast(`saved studio "${cleanName}"!`, "success");
+    setStudioActionBusy(true);
+    try {
+      const res = await fetch("/api/studio/studios", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: getStudioAuthHeaders(),
+        body: JSON.stringify({ studio: updated }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        notifyToast(data?.error || "failed to save studio profile", "error");
+        return;
+      }
+      const saved = (data.studio as StudioProfile) || updated;
+      selectActiveStudio(saved);
+      void refreshUserStudios();
+      notifyToast(`saved studio "${saved.name}"!`, "success");
+    } catch {
+      selectActiveStudio(updated);
+      notifyToast(`saved studio "${cleanName}" locally!`, "success");
+    } finally {
+      setStudioActionBusy(false);
+    }
+  };
+
+  const handleCreateAdditionalStudio = async (e: Event) => {
+    e.preventDefault();
+    const cleanName = newStudioNameInput.trim();
+    if (!cleanName) {
+      notifyToast("enter a name for your new studio", "error");
+      return;
+    }
+    setStudioActionBusy(true);
+    try {
+      const owner = getActiveAuthor();
+      const res = await fetch("/api/studio/studios", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: getStudioAuthHeaders(),
+        body: JSON.stringify({
+          createNew: true,
+          studio: {
+            name: cleanName,
+            tagline: newStudioTaglineInput.trim() || "collaborative game studio",
+            owner,
+            color: "#38bdf8",
+            icon: "fa-rocket",
+            coinsEarned: 0,
+            unclaimedCoins: 0,
+          },
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success || !data.studio) {
+        notifyToast(data?.error || "failed to create studio", "error");
+        return;
+      }
+      selectActiveStudio(data.studio as StudioProfile);
+      setNewStudioNameInput("");
+      setNewStudioTaglineInput("");
+      setShowCreateStudioForm(false);
+      await refreshUserStudios();
+      notifyToast(`created studio "${data.studio.name}"!`, "success");
+    } catch {
+      notifyToast("connection error creating studio", "error");
+    } finally {
+      setStudioActionBusy(false);
+    }
+  };
+
+  const handleInviteCollaborator = async (e: Event) => {
+    e.preventDefault();
+    const target = inviteUsernameInput.trim().replace(/^@/, "");
+    if (!target) {
+      notifyToast("enter a username to invite", "error");
+      return;
+    }
+    setStudioActionBusy(true);
+    try {
+      // Ensure studio exists on server first
+      await fetch("/api/studio/studios", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: getStudioAuthHeaders(),
+        body: JSON.stringify({ studio: userStudio }),
+      }).catch(() => {});
+      const res = await fetch(`/api/studio/studios/${encodeURIComponent(userStudio.id)}/invite`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: getStudioAuthHeaders(),
+        body: JSON.stringify({ username: target }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        notifyToast(data?.error || "failed to send studio invite", "error");
+        return;
+      }
+      setInviteUsernameInput("");
+      await refreshUserStudios();
+      notifyToast(`invited @${data.invited || target} to ${userStudio.name}!`, "success");
+    } catch {
+      notifyToast("connection error sending invite", "error");
+    } finally {
+      setStudioActionBusy(false);
+    }
+  };
+
+  const handleRespondStudioInvite = async (studioId: string, action: "accept" | "decline") => {
+    setStudioActionBusy(true);
+    try {
+      const res = await fetch(
+        `/api/studio/studios/${encodeURIComponent(studioId)}/invite/respond`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: getStudioAuthHeaders(),
+          body: JSON.stringify({ action }),
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        notifyToast(data?.error || "failed to respond to invite", "error");
+        return;
+      }
+      await refreshUserStudios();
+      if (action === "accept" && data.studio) {
+        selectActiveStudio(data.studio as StudioProfile);
+        notifyToast(`joined studio "${data.studio.name}"!`, "success");
+      } else {
+        notifyToast("declined studio invite", "info");
+      }
+    } catch {
+      notifyToast("connection error responding to invite", "error");
+    } finally {
+      setStudioActionBusy(false);
+    }
+  };
+
+  const handleLeaveStudio = async (studioId: string) => {
+    setStudioActionBusy(true);
+    try {
+      const res = await fetch(`/api/studio/studios/${encodeURIComponent(studioId)}/leave`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: getStudioAuthHeaders(),
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        notifyToast(data?.error || "could not leave studio", "error");
+        return;
+      }
+      await refreshUserStudios();
+      notifyToast("left studio", "info");
+    } catch {
+      notifyToast("connection error leaving studio", "error");
+    } finally {
+      setStudioActionBusy(false);
+    }
+  };
+
+  const handleRemoveCollaborator = async (studioId: string, username: string) => {
+    setStudioActionBusy(true);
+    try {
+      const res = await fetch(
+        `/api/studio/studios/${encodeURIComponent(studioId)}/remove-member`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: getStudioAuthHeaders(),
+          body: JSON.stringify({ username }),
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        notifyToast(data?.error || "could not remove member", "error");
+        return;
+      }
+      await refreshUserStudios();
+      notifyToast(`removed @${username}`, "info");
+    } catch {
+      notifyToast("connection error removing member", "error");
+    } finally {
+      setStudioActionBusy(false);
+    }
   };
 
   const handleClaimStudioEarnings = () => {
@@ -3921,6 +4179,7 @@ export default function GameStudioPage() {
         description:
           htmlDesc.trim() || `custom index.html game served by ${userStudio.name}`,
         author: getActiveAuthor(),
+        studioId: userStudio.id,
         studioName: userStudio.name,
         studioColor: userStudio.color,
         mode: "custom_html",
@@ -4079,8 +4338,14 @@ export default function GameStudioPage() {
 
     setPlayingCustomHtmlGame(null);
     setPlayingProject(autoPlay ? g : null);
+    const activeAuthorLow = getActiveAuthor().toLowerCase();
+    const isMyStudioCollab = myStudios.some(
+      (s) =>
+        (g.studioId && s.id === g.studioId) ||
+        (!g.studioId && g.studioName && s.name.toLowerCase() === g.studioName.toLowerCase())
+    );
     isForeignProjectRef.current = Boolean(
-      g.author && g.author.toLowerCase() !== getActiveAuthor().toLowerCase()
+      g.author && g.author.toLowerCase() !== activeAuthorLow && !isMyStudioCollab
     );
     setTitle(g.title);
     setDescription(g.description);
@@ -4358,12 +4623,20 @@ export default function GameStudioPage() {
 
   const myStudioGames = useMemo(
     () =>
-      communityGames.filter(
-        (g) =>
-          (g.studioName || "").toLowerCase() === userStudio.name.toLowerCase() ||
+      communityGames.filter((g) => {
+        if (g.studioId && userStudio.id) {
+          return g.studioId === userStudio.id;
+        }
+        if ((g.studioName || "").toLowerCase() === userStudio.name.toLowerCase()) {
+          return true;
+        }
+        return (
+          !userStudio.isClanStudio &&
+          !g.studioId &&
           g.author.toLowerCase() === getActiveAuthor().toLowerCase()
-      ),
-    [communityGames, userStudio.name]
+        );
+      }),
+    [communityGames, userStudio.id, userStudio.name, userStudio.isClanStudio]
   );
 
   const visibleBrushes = useMemo(
@@ -4452,9 +4725,13 @@ export default function GameStudioPage() {
             }}
           >
             <i class="fa-solid fa-building-user"></i>
-            <span>my studio & earnings</span>
-            {userStudio.unclaimedCoins > 0 && (
-              <span class="chat-unread-badge">+{userStudio.unclaimedCoins}</span>
+            <span>my studios ({myStudios.length})</span>
+            {pendingStudioInvites.length > 0 ? (
+              <span class="chat-unread-badge">{pendingStudioInvites.length} invite</span>
+            ) : (
+              userStudio.unclaimedCoins > 0 && (
+                <span class="chat-unread-badge">+{userStudio.unclaimedCoins}</span>
+              )
             )}
           </button>
 
@@ -4819,8 +5096,189 @@ export default function GameStudioPage() {
         </>
       )}
 
-      {/* TAB 2: MY GAME STUDIO & COOKIE COIN EARNINGS */}
+      {/* TAB 2: MY GAME STUDIOS, CLAN STUDIOS, INVITES & COLLABORATION */}
       {subTab === "mystudio" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+          {pendingStudioInvites.length > 0 && (
+            <div
+              class="studio-panel"
+              style={{
+                border: "1px solid rgba(56, 189, 248, 0.45)",
+                background: "rgba(56, 189, 248, 0.08)",
+              }}
+            >
+              <div class="studio-panel-title" style={{ marginBottom: "8px" }}>
+                <span>
+                  <i class="fa-solid fa-envelope-open-text" style={{ color: "#38bdf8", marginRight: "6px" }}></i>
+                  pending studio invites ({pendingStudioInvites.length})
+                </span>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                {pendingStudioInvites.map((inv) => (
+                  <div
+                    key={inv.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "10px",
+                      flexWrap: "wrap",
+                      padding: "10px 12px",
+                      borderRadius: "10px",
+                      background: "var(--bg-surface-4)",
+                      border: "1px solid var(--bg-surface-10)",
+                    }}
+                  >
+                    <div>
+                      <strong style={{ fontSize: "13.5px" }}>{inv.name}</strong>
+                      <div style={{ fontSize: "11.5px", color: "var(--color-sublabel)" }}>
+                        invited by @{inv.owner} · {(inv.members || []).length} member(s)
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: "6px" }}>
+                      <button
+                        type="button"
+                        class="apps-custom-btn"
+                        disabled={studioActionBusy}
+                        onClick={() => void handleRespondStudioInvite(inv.id, "accept")}
+                      >
+                        accept
+                      </button>
+                      <button
+                        type="button"
+                        class="studio-tool-btn"
+                        disabled={studioActionBusy}
+                        onClick={() => void handleRespondStudioInvite(inv.id, "decline")}
+                      >
+                        decline
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Multi-Studio Switcher (Personal + Clan Studios + Collaborative Studios) */}
+          <div class="studio-panel">
+            <div class="studio-panel-title" style={{ marginBottom: "10px" }}>
+              <span>your game studios ({myStudios.length}) — click to switch active studio</span>
+              <button
+                type="button"
+                class="studio-tool-btn"
+                onClick={() => setShowCreateStudioForm((v) => !v)}
+              >
+                <i class={`fa-solid ${showCreateStudioForm ? "fa-xmark" : "fa-plus"}`}></i>{" "}
+                {showCreateStudioForm ? "cancel" : "new studio"}
+              </button>
+            </div>
+
+            {showCreateStudioForm && (
+              <form
+                onSubmit={handleCreateAdditionalStudio}
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: "8px",
+                  marginBottom: "12px",
+                  padding: "10px",
+                  borderRadius: "10px",
+                  background: "var(--bg-surface-4)",
+                  border: "1px solid var(--bg-surface-10)",
+                }}
+              >
+                <input
+                  type="text"
+                  class="studio-input"
+                  style={{ flex: "1 1 180px" }}
+                  value={newStudioNameInput}
+                  onInput={(e) => setNewStudioNameInput(e.currentTarget.value)}
+                  maxLength={40}
+                  placeholder="new studio name..."
+                  required
+                />
+                <input
+                  type="text"
+                  class="studio-input"
+                  style={{ flex: "1 1 220px" }}
+                  value={newStudioTaglineInput}
+                  onInput={(e) => setNewStudioTaglineInput(e.currentTarget.value)}
+                  maxLength={90}
+                  placeholder="tagline (optional)..."
+                />
+                <button type="submit" class="apps-custom-btn" disabled={studioActionBusy}>
+                  create studio
+                </button>
+              </form>
+            )}
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+              {myStudios.map((st) => {
+                const isActive = st.id === userStudio.id;
+                const isOwner = st.owner.toLowerCase() === getActiveAuthor().toLowerCase();
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => selectActiveStudio(st)}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      padding: "8px 12px",
+                      borderRadius: "10px",
+                      border: isActive
+                        ? `1.5px solid ${st.color || "#38bdf8"}`
+                        : "1px solid var(--bg-surface-10)",
+                      background: isActive ? `${st.color || "#38bdf8"}22` : "var(--bg-surface-4)",
+                      color: "var(--text-primary)",
+                      cursor: "pointer",
+                      textAlign: "left",
+                    }}
+                  >
+                    <i class={`fa-solid ${st.icon || "fa-rocket"}`} style={{ color: st.color || "#38bdf8" }}></i>
+                    <div>
+                      <div style={{ fontSize: "12.5px", fontWeight: 700, display: "flex", alignItems: "center", gap: "5px" }}>
+                        <span>{st.name}</span>
+                        {st.isClanStudio && (
+                          <span
+                            style={{
+                              fontSize: "9px",
+                              padding: "1px 5px",
+                              borderRadius: "4px",
+                              background: "rgba(250,204,21,0.18)",
+                              color: "#fde047",
+                              fontWeight: 800,
+                            }}
+                          >
+                            CLAN
+                          </span>
+                        )}
+                        {!st.isClanStudio && (
+                          <span
+                            style={{
+                              fontSize: "9px",
+                              padding: "1px 5px",
+                              borderRadius: "4px",
+                              background: isOwner ? "rgba(56,189,248,0.18)" : "rgba(16,185,129,0.18)",
+                              color: isOwner ? "#7dd3fc" : "#6ee7b7",
+                              fontWeight: 700,
+                            }}
+                          >
+                            {isOwner ? "OWNER" : "COLLAB"}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: "10.5px", color: "var(--color-sublabel)" }}>
+                        {(st.members || [st.owner]).length} member{(st.members || [st.owner]).length === 1 ? "" : "s"}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
         <div
           style={{
             display: "grid",
@@ -5019,6 +5477,114 @@ export default function GameStudioPage() {
 
             <div class="studio-panel">
               <div class="studio-panel-title">
+                <span>
+                  <i class="fa-solid fa-users" style={{ marginRight: "6px", color: "#38bdf8" }}></i>
+                  studio collaborators ({(userStudio.members || [userStudio.owner]).length})
+                </span>
+                {userStudio.owner.toLowerCase() !== getActiveAuthor().toLowerCase() &&
+                  !userStudio.isClanStudio && (
+                    <button
+                      type="button"
+                      class="studio-tool-btn"
+                      disabled={studioActionBusy}
+                      onClick={() => void handleLeaveStudio(userStudio.id)}
+                    >
+                      leave studio
+                    </button>
+                  )}
+              </div>
+
+              {userStudio.isClanStudio && (
+                <div style={{ fontSize: "11.5px", color: "#fde047", marginBottom: "8px" }}>
+                  <i class="fa-solid fa-shield-halved"></i> every member of this clan is automatically added to this studio and can build &amp; edit games together!
+                </div>
+              )}
+
+              <form
+                onSubmit={handleInviteCollaborator}
+                style={{ display: "flex", gap: "8px", marginBottom: "10px", flexWrap: "wrap" }}
+              >
+                <input
+                  type="text"
+                  class="studio-input"
+                  style={{ flex: "1 1 180px" }}
+                  value={inviteUsernameInput}
+                  onInput={(e) => setInviteUsernameInput(e.currentTarget.value)}
+                  placeholder="invite collaborator by @username..."
+                />
+                <button type="submit" class="apps-custom-btn" disabled={studioActionBusy}>
+                  <i class="fa-solid fa-user-plus"></i> invite
+                </button>
+              </form>
+
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                {(userStudio.members || [userStudio.owner]).map((member) => {
+                  const isMemOwner = member.toLowerCase() === userStudio.owner.toLowerCase();
+                  const amOwner = userStudio.owner.toLowerCase() === getActiveAuthor().toLowerCase();
+                  return (
+                    <span
+                      key={member}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        padding: "4px 9px",
+                        borderRadius: "999px",
+                        fontSize: "11.5px",
+                        background: "var(--bg-surface-4)",
+                        border: "1px solid var(--bg-surface-10)",
+                      }}
+                    >
+                      <span>@{member}</span>
+                      {isMemOwner && (
+                        <span style={{ fontSize: "9.5px", color: "#fde047", fontWeight: 700 }}>
+                          owner
+                        </span>
+                      )}
+                      {amOwner && !isMemOwner && (
+                        <button
+                          type="button"
+                          title={`Remove @${member}`}
+                          disabled={studioActionBusy}
+                          onClick={() => void handleRemoveCollaborator(userStudio.id, member)}
+                          style={{
+                            border: "none",
+                            background: "transparent",
+                            color: "#f87171",
+                            cursor: "pointer",
+                            padding: 0,
+                            fontSize: "11px",
+                          }}
+                        >
+                          <i class="fa-solid fa-xmark"></i>
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+                {(userStudio.pendingInvites || []).map((invUser) => (
+                  <span
+                    key={`inv_${invUser}`}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "5px",
+                      padding: "4px 9px",
+                      borderRadius: "999px",
+                      fontSize: "11px",
+                      background: "rgba(56,189,248,0.1)",
+                      border: "1px dashed rgba(56,189,248,0.45)",
+                      color: "#7dd3fc",
+                    }}
+                  >
+                    <span>@{invUser} (invited)</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div class="studio-panel">
+              <div class="studio-panel-title">
                 <span>games published by {userStudio.name}</span>
                 <div style={{ display: "flex", gap: "6px" }}>
                   <button
@@ -5094,6 +5660,7 @@ export default function GameStudioPage() {
               )}
             </div>
           </div>
+        </div>
         </div>
       )}
 

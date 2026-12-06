@@ -2057,25 +2057,72 @@ function mergeStudioGamesLists(...lists) {
     .slice(0, MAX_PUBLISHED_STUDIO_GAMES);
 }
 
+function normalizeStudioMemberList(owner, list) {
+  const seen = new Set();
+  const out = [];
+  const pushName = (raw) => {
+    const clean = String(raw || "").trim().slice(0, 60);
+    if (!clean) return;
+    const low = clean.toLowerCase();
+    if (seen.has(low)) return;
+    seen.add(low);
+    out.push(clean);
+  };
+  pushName(owner);
+  if (Array.isArray(list)) {
+    for (const m of list) pushName(m);
+  }
+  return out;
+}
+
+function normalizeStudioInvitesList(members, invites) {
+  const memberSet = new Set((Array.isArray(members) ? members : []).map((m) => String(m || "").toLowerCase()));
+  const seen = new Set();
+  const out = [];
+  if (Array.isArray(invites)) {
+    for (const raw of invites) {
+      const clean = String(raw || "").trim().slice(0, 60);
+      if (!clean) continue;
+      const low = clean.toLowerCase();
+      if (memberSet.has(low) || seen.has(low)) continue;
+      seen.add(low);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
 function mergeStudioProfilesLists(...lists) {
   const byKey = new Map();
   for (const list of lists) {
     if (!Array.isArray(list)) continue;
     for (const raw of list) {
       if (!raw || typeof raw !== "object" || !raw.name || !raw.owner) continue;
-      const key = String(raw.owner).trim().toLowerCase();
-      if (!key) continue;
-      const prev = byKey.get(key);
+      const ownerClean = String(raw.owner).trim().slice(0, 60);
+      const ownerLower = ownerClean.toLowerCase();
+      if (!ownerLower) continue;
+      const id = String(raw.id || "").trim() || `studio_${ownerLower}`;
+      const normalized = {
+        ...raw,
+        id,
+        owner: ownerClean,
+        members: normalizeStudioMemberList(ownerClean, raw.members),
+      };
+      normalized.pendingInvites = normalizeStudioInvitesList(normalized.members, raw.pendingInvites);
+      const prev = byKey.get(id);
       if (!prev) {
-        byKey.set(key, raw);
+        byKey.set(id, normalized);
       } else {
         const prevTs = Date.parse(prev.updatedAt || prev.createdAt || "") || 0;
-        const nextTs = Date.parse(raw.updatedAt || raw.createdAt || "") || 0;
-        byKey.set(key, nextTs >= prevTs ? { ...prev, ...raw } : { ...raw, ...prev });
+        const nextTs = Date.parse(normalized.updatedAt || normalized.createdAt || "") || 0;
+        const winner = nextTs >= prevTs ? { ...prev, ...normalized } : { ...normalized, ...prev };
+        winner.members = normalizeStudioMemberList(winner.owner, winner.members);
+        winner.pendingInvites = normalizeStudioInvitesList(winner.members, winner.pendingInvites);
+        byKey.set(id, winner);
       }
     }
   }
-  return Array.from(byKey.values()).slice(0, 500);
+  return Array.from(byKey.values()).slice(0, 800);
 }
 let supabaseHasAppKvTable = null; // null = probe on first sync, true/false once probed
 let supabaseKvSysUserId = null;
@@ -13552,10 +13599,15 @@ app.post(["/api/studio/games", "/api/games/community", "/api/creator/games"], as
 
     if (existing) {
       const existingAuthorKey = String(existing.author || "").trim().toLowerCase();
-      if (existingAuthorKey && existingAuthorKey !== requesterKey && !isStaffPublisher) {
+      const canCollabStudio = isUserMemberOfStudioServer(
+        requesterKey,
+        existing.studioId || game.studioId,
+        existing.studioName || game.studioName
+      );
+      if (existingAuthorKey && existingAuthorKey !== requesterKey && !isStaffPublisher && !canCollabStudio) {
         return res.status(403).json({
           success: false,
-          error: `Only @${existing.author} can edit this game`,
+          error: `Only @${existing.author} or studio collaborators can edit this game`,
         });
       }
     }
@@ -13566,6 +13618,8 @@ app.post(["/api/studio/games", "/api/games/community", "/api/creator/games"], as
       title: cleanTitle,
       description: cleanDesc,
       author: existing?.author || requesterName,
+      studioId: String(game.studioId || existing?.studioId || "").trim() || undefined,
+      lastEditedBy: requesterName,
       createdAt: existing?.createdAt || game.createdAt || nowIso,
       updatedAt: nowIso,
       plays: Math.max(Number(existing?.plays) || 0, Number(game.plays) || 0),
@@ -13904,6 +13958,70 @@ app.post("/api/studio/progress", (req, res) => {
   }
 });
 
+function buildStudiosWithAutoClanStudios(baseList) {
+  const byId = new Map();
+  for (const s of Array.isArray(baseList) ? baseList : []) {
+    if (!s || !s.id) continue;
+    byId.set(s.id, s);
+  }
+  if (typeof cookieClans !== "undefined" && cookieClans && cookieClans.size > 0) {
+    for (const clan of cookieClans.values()) {
+      if (!clan || !clan.id || !clan.name) continue;
+      const clanStudioId = `clan_studio_${clan.id}`;
+      const existing = byId.get(clanStudioId);
+      const clanMembers = Array.isArray(clan.members) ? clan.members : [];
+      const extraCollaborators = Array.isArray(existing?.extraCollaborators)
+        ? existing.extraCollaborators
+        : [];
+      const syncedMembers = normalizeStudioMemberList(clan.owner, [
+        ...clanMembers,
+        ...extraCollaborators,
+      ]);
+      const clanStudio = {
+        id: clanStudioId,
+        name: existing?.name || `[${clan.tag}] ${clan.name} Studio`,
+        tagline:
+          existing?.tagline ||
+          clan.description ||
+          `official clan game studio for [${clan.tag}] ${clan.name}`,
+        owner: clan.owner,
+        color: existing?.color || clan.color || "#f59e0b",
+        icon: existing?.icon || clan.icon || "fa-shield-halved",
+        coinsEarned: Number(existing?.coinsEarned) || 0,
+        unclaimedCoins: Number(existing?.unclaimedCoins) || 0,
+        createdAt: existing?.createdAt || new Date(clan.createdAt || Date.now()).toISOString(),
+        updatedAt: existing?.updatedAt || new Date().toISOString(),
+        clanId: clan.id,
+        clanTag: clan.tag,
+        isClanStudio: true,
+        members: syncedMembers,
+        extraCollaborators,
+        pendingInvites: normalizeStudioInvitesList(syncedMembers, existing?.pendingInvites),
+      };
+      byId.set(clanStudioId, clanStudio);
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function isUserMemberOfStudioServer(usernameLower, studioId, studioName) {
+  if (!usernameLower) return false;
+  const all = buildStudiosWithAutoClanStudios(customStudios);
+  const idClean = String(studioId || "").trim();
+  const nameLower = String(studioName || "").trim().toLowerCase();
+  const match = all.find(
+    (s) =>
+      (idClean && s.id === idClean) ||
+      (!idClean && nameLower && String(s.name || "").trim().toLowerCase() === nameLower)
+  );
+  if (!match) return false;
+  if (String(match.owner || "").trim().toLowerCase() === usernameLower) return true;
+  if (Array.isArray(match.members) && match.members.some((m) => String(m || "").trim().toLowerCase() === usernameLower)) {
+    return true;
+  }
+  return false;
+}
+
 // --- Custom User Game Studios API (shared SQLite + Supabase app_kv) ---
 async function getMergedStudiosAsync() {
   await ensureChatMetaReadyAsync();
@@ -13933,30 +14051,92 @@ async function getMergedStudiosAsync() {
   if (merged.length > 0 && Array.isArray(remoteStudios)) {
     localKvSetJson(STUDIO_PROFILES_KV_KEY, merged);
   }
-  return customStudios;
+  return buildStudiosWithAutoClanStudios(customStudios);
 }
 
-app.get("/api/studio/studios", async (_req, res) => {
-  const studios = await getMergedStudiosAsync().catch(() => customStudios);
+app.get("/api/studio/studios", async (req, res) => {
+  const [authUser, studios] = await Promise.all([
+    getAuthenticatedCloudSyncUser(req).catch(() => null),
+    getMergedStudiosAsync().catch(() => buildStudiosWithAutoClanStudios(customStudios)),
+  ]);
+  const uKey = String(authUser?.username || "").trim().toLowerCase();
+  const myStudios = uKey
+    ? studios.filter(
+        (s) =>
+          String(s.owner || "").trim().toLowerCase() === uKey ||
+          (Array.isArray(s.members) && s.members.some((m) => String(m || "").trim().toLowerCase() === uKey))
+      )
+    : [];
+  const pendingInvites = uKey
+    ? studios.filter(
+        (s) =>
+          Array.isArray(s.pendingInvites) &&
+          s.pendingInvites.some((p) => String(p || "").trim().toLowerCase() === uKey)
+      )
+    : [];
   res.setHeader("Cache-Control", "no-store, max-age=0");
-  res.json({ success: true, studios });
+  res.json({ success: true, studios, myStudios, pendingInvites });
 });
 
 app.post("/api/studio/studios", async (req, res) => {
   try {
-    const { studio } = req.body || {};
-    if (!studio || !studio.name || !studio.owner) {
+    const { studio, createNew } = req.body || {};
+    const authUser = await getAuthenticatedCloudSyncUser(req).catch(() => null);
+    if (!studio || !studio.name || !(authUser?.username || studio.owner)) {
       return res.status(400).json({ success: false, error: "Missing studio name or owner" });
     }
-    const modCheck = await moderateTextWithOpenAI(`${studio.name} ${studio.tagline || ""}`);
+    const cleanName = String(studio.name).trim().slice(0, 48);
+    const cleanTagline = String(studio.tagline || "").trim().slice(0, 120);
+    const modCheck = await moderateTextWithOpenAI(`${cleanName} ${cleanTagline}`);
     if (modCheck.blocked) {
       return res.status(400).json({
         success: false,
         error: modCheck.reason || "Studio name blocked by moderation",
       });
     }
-    await getMergedStudiosAsync().catch(() => customStudios);
-    const updated = { ...studio, updatedAt: new Date().toISOString() };
+    const allStudios = await getMergedStudiosAsync().catch(() => buildStudiosWithAutoClanStudios(customStudios));
+    const requesterName = authUser?.username || String(studio.owner).trim().slice(0, 60);
+    const requesterKey = requesterName.toLowerCase();
+    const isStaff = Boolean(authUser && isStaffRoleUser(authUser.username));
+
+    const studioId = createNew
+      ? `studio_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+      : String(studio.id || "").trim() || `studio_${requesterKey}`;
+
+    const existing = allStudios.find((s) => s.id === studioId);
+    if (existing) {
+      const existingOwnerKey = String(existing.owner || "").trim().toLowerCase();
+      let canEditClanStudio = false;
+      if (existing.isClanStudio && existing.clanId && typeof cookieClans !== "undefined") {
+        const clan = cookieClans.get(existing.clanId);
+        if (clan) {
+          const isClanOwner = String(clan.owner || "").toLowerCase() === requesterKey;
+          const isClanOfficer = Array.isArray(clan.officers) && clan.officers.some((o) => String(o || "").toLowerCase() === requesterKey);
+          canEditClanStudio = isClanOwner || isClanOfficer;
+        }
+      }
+      if (existingOwnerKey && existingOwnerKey !== requesterKey && !canEditClanStudio && !isStaff) {
+        return res.status(403).json({
+          success: false,
+          error: `Only @${existing.owner} can edit this studio's branding`,
+        });
+      }
+    }
+
+    const ownerName = existing?.owner || requesterName;
+    const members = normalizeStudioMemberList(ownerName, existing?.members || studio.members);
+    const updated = {
+      ...existing,
+      ...studio,
+      id: studioId,
+      name: cleanName,
+      tagline: cleanTagline || "building web games on operation cookie",
+      owner: ownerName,
+      members,
+      pendingInvites: normalizeStudioInvitesList(members, existing?.pendingInvites || studio.pendingInvites),
+      createdAt: existing?.createdAt || studio.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
     const merged = mergeStudioProfilesLists([updated], customStudios);
     customStudios.splice(0, customStudios.length, ...merged);
     studioStudiosRemoteSyncedAt = Date.now();
@@ -13964,11 +14144,221 @@ app.post("/api/studio/studios", async (req, res) => {
       awaitRemote: true,
       timeoutMs: 12000,
     });
-    const saved =
-      customStudios.find(
-        (s) => s.id === updated.id || s.owner.toLowerCase() === String(updated.owner).toLowerCase()
-      ) || updated;
+    const refreshed = buildStudiosWithAutoClanStudios(customStudios);
+    const saved = refreshed.find((s) => s.id === studioId) || updated;
+    broadcastToClients({ type: "studio-event", event: "STUDIO_UPDATED", studioId: saved.id }, "all");
     res.json({ success: true, studio: saved });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/studio/studios/:id/invite", async (req, res) => {
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser) {
+      return res.status(401).json({ success: false, error: "Sign in to invite collaborators" });
+    }
+    const studioId = String(req.params.id || "").trim();
+    const targetRaw = String(req.body?.username || "").trim().replace(/^@/, "");
+    if (!targetRaw) {
+      return res.status(400).json({ success: false, error: "Enter a username to invite" });
+    }
+    const targetLower = targetRaw.toLowerCase();
+    const requesterKey = authUser.username.toLowerCase();
+    const allStudios = await getMergedStudiosAsync().catch(() => buildStudiosWithAutoClanStudios(customStudios));
+    const targetStudio = allStudios.find((s) => s.id === studioId);
+    if (!targetStudio) {
+      return res.status(404).json({ success: false, error: "Studio not found" });
+    }
+    const isMember =
+      String(targetStudio.owner || "").toLowerCase() === requesterKey ||
+      (Array.isArray(targetStudio.members) && targetStudio.members.some((m) => String(m || "").toLowerCase() === requesterKey));
+    if (!isMember && !isStaffRoleUser(authUser.username)) {
+      return res.status(403).json({ success: false, error: "Only studio members can invite collaborators" });
+    }
+
+    const csMap = getCloudSyncUsersMap();
+    const csRec = csMap.get(targetLower);
+    if (csMap.size > 0 && !csRec) {
+      return res.status(404).json({ success: false, error: `User @${targetRaw} not found` });
+    }
+    const canonicalTarget = csRec?.username || targetRaw;
+    if (Array.isArray(targetStudio.members) && targetStudio.members.some((m) => String(m || "").toLowerCase() === targetLower)) {
+      return res.status(400).json({ success: false, error: `@${canonicalTarget} is already in this studio` });
+    }
+
+    const nextInvites = normalizeStudioInvitesList(targetStudio.members, [
+      ...(targetStudio.pendingInvites || []),
+      canonicalTarget,
+    ]);
+    const updated = { ...targetStudio, pendingInvites: nextInvites, updatedAt: new Date().toISOString() };
+    const merged = mergeStudioProfilesLists([updated], customStudios);
+    customStudios.splice(0, customStudios.length, ...merged);
+    await flushKvKeyToSqliteAndSupabaseAsync(STUDIO_PROFILES_KV_KEY, customStudios, {
+      awaitRemote: true,
+      timeoutMs: 12000,
+    });
+    broadcastToClients({ type: "studio-event", event: "STUDIO_UPDATED", studioId }, "all");
+    res.json({ success: true, studio: updated, invited: canonicalTarget });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/studio/studios/:id/invite/respond", async (req, res) => {
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser) {
+      return res.status(401).json({ success: false, error: "Sign in to respond to studio invites" });
+    }
+    const studioId = String(req.params.id || "").trim();
+    const action = String(req.body?.action || "").trim().toLowerCase();
+    if (action !== "accept" && action !== "decline") {
+      return res.status(400).json({ success: false, error: "Invalid action" });
+    }
+    const requesterKey = authUser.username.toLowerCase();
+    const allStudios = await getMergedStudiosAsync().catch(() => buildStudiosWithAutoClanStudios(customStudios));
+    const targetStudio = allStudios.find((s) => s.id === studioId);
+    if (!targetStudio) {
+      return res.status(404).json({ success: false, error: "Studio not found" });
+    }
+    const hasInvite =
+      Array.isArray(targetStudio.pendingInvites) &&
+      targetStudio.pendingInvites.some((p) => String(p || "").toLowerCase() === requesterKey);
+    if (!hasInvite) {
+      return res.status(404).json({ success: false, error: "No pending invite found for you" });
+    }
+
+    const remainingInvites = (targetStudio.pendingInvites || []).filter(
+      (p) => String(p || "").toLowerCase() !== requesterKey
+    );
+    const nextMembers =
+      action === "accept"
+        ? normalizeStudioMemberList(targetStudio.owner, [...(targetStudio.members || []), authUser.username])
+        : targetStudio.members || [targetStudio.owner];
+    const nextExtra =
+      action === "accept" && targetStudio.isClanStudio
+        ? normalizeStudioMemberList(authUser.username, [...(targetStudio.extraCollaborators || []), authUser.username])
+        : targetStudio.extraCollaborators;
+
+    const updated = {
+      ...targetStudio,
+      members: nextMembers,
+      ...(targetStudio.isClanStudio ? { extraCollaborators: nextExtra } : {}),
+      pendingInvites: normalizeStudioInvitesList(nextMembers, remainingInvites),
+      updatedAt: new Date().toISOString(),
+    };
+    const merged = mergeStudioProfilesLists([updated], customStudios);
+    customStudios.splice(0, customStudios.length, ...merged);
+    await flushKvKeyToSqliteAndSupabaseAsync(STUDIO_PROFILES_KV_KEY, customStudios, {
+      awaitRemote: true,
+      timeoutMs: 12000,
+    });
+    broadcastToClients({ type: "studio-event", event: "STUDIO_UPDATED", studioId }, "all");
+    res.json({ success: true, studio: updated, action });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/studio/studios/:id/leave", async (req, res) => {
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser) {
+      return res.status(401).json({ success: false, error: "Sign in required" });
+    }
+    const studioId = String(req.params.id || "").trim();
+    const requesterKey = authUser.username.toLowerCase();
+    const allStudios = await getMergedStudiosAsync().catch(() => buildStudiosWithAutoClanStudios(customStudios));
+    const targetStudio = allStudios.find((s) => s.id === studioId);
+    if (!targetStudio) {
+      return res.status(404).json({ success: false, error: "Studio not found" });
+    }
+    if (String(targetStudio.owner || "").toLowerCase() === requesterKey) {
+      return res.status(400).json({ success: false, error: "Studio owners cannot leave their own studio" });
+    }
+    if (targetStudio.isClanStudio && targetStudio.clanId && typeof cookieClans !== "undefined") {
+      const clan = cookieClans.get(targetStudio.clanId);
+      if (clan && Array.isArray(clan.members) && clan.members.some((m) => String(m || "").toLowerCase() === requesterKey)) {
+        return res.status(400).json({
+          success: false,
+          error: "Clan members are automatically part of their clan's studio",
+        });
+      }
+    }
+    const nextMembers = (targetStudio.members || []).filter(
+      (m) => String(m || "").toLowerCase() !== requesterKey
+    );
+    const nextExtra = (targetStudio.extraCollaborators || []).filter(
+      (m) => String(m || "").toLowerCase() !== requesterKey
+    );
+    const updated = {
+      ...targetStudio,
+      members: normalizeStudioMemberList(targetStudio.owner, nextMembers),
+      ...(targetStudio.isClanStudio ? { extraCollaborators: nextExtra } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    const merged = mergeStudioProfilesLists([updated], customStudios);
+    customStudios.splice(0, customStudios.length, ...merged);
+    await flushKvKeyToSqliteAndSupabaseAsync(STUDIO_PROFILES_KV_KEY, customStudios, {
+      awaitRemote: true,
+      timeoutMs: 12000,
+    });
+    broadcastToClients({ type: "studio-event", event: "STUDIO_UPDATED", studioId }, "all");
+    res.json({ success: true, studio: updated });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/studio/studios/:id/remove-member", async (req, res) => {
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser) {
+      return res.status(401).json({ success: false, error: "Sign in required" });
+    }
+    const studioId = String(req.params.id || "").trim();
+    const targetLower = String(req.body?.username || "").trim().replace(/^@/, "").toLowerCase();
+    if (!targetLower) {
+      return res.status(400).json({ success: false, error: "Missing username" });
+    }
+    const requesterKey = authUser.username.toLowerCase();
+    const allStudios = await getMergedStudiosAsync().catch(() => buildStudiosWithAutoClanStudios(customStudios));
+    const targetStudio = allStudios.find((s) => s.id === studioId);
+    if (!targetStudio) {
+      return res.status(404).json({ success: false, error: "Studio not found" });
+    }
+    if (String(targetStudio.owner || "").toLowerCase() !== requesterKey && !isStaffRoleUser(authUser.username)) {
+      return res.status(403).json({ success: false, error: "Only the studio owner can remove members" });
+    }
+    if (targetLower === String(targetStudio.owner || "").toLowerCase()) {
+      return res.status(400).json({ success: false, error: "Cannot remove the studio owner" });
+    }
+    const nextMembers = (targetStudio.members || []).filter(
+      (m) => String(m || "").toLowerCase() !== targetLower
+    );
+    const nextInvites = (targetStudio.pendingInvites || []).filter(
+      (p) => String(p || "").toLowerCase() !== targetLower
+    );
+    const nextExtra = (targetStudio.extraCollaborators || []).filter(
+      (m) => String(m || "").toLowerCase() !== targetLower
+    );
+    const updated = {
+      ...targetStudio,
+      members: normalizeStudioMemberList(targetStudio.owner, nextMembers),
+      ...(targetStudio.isClanStudio ? { extraCollaborators: nextExtra } : {}),
+      pendingInvites: nextInvites,
+      updatedAt: new Date().toISOString(),
+    };
+    const merged = mergeStudioProfilesLists([updated], customStudios);
+    customStudios.splice(0, customStudios.length, ...merged);
+    await flushKvKeyToSqliteAndSupabaseAsync(STUDIO_PROFILES_KV_KEY, customStudios, {
+      awaitRemote: true,
+      timeoutMs: 12000,
+    });
+    broadcastToClients({ type: "studio-event", event: "STUDIO_UPDATED", studioId }, "all");
+    res.json({ success: true, studio: updated });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }

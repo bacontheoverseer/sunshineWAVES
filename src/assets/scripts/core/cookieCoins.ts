@@ -18,6 +18,11 @@ export interface StudioProfile {
   coinsEarned: number;
   unclaimedCoins: number;
   createdAt: string;
+  members?: string[];
+  pendingInvites?: string[];
+  clanId?: string;
+  clanTag?: string;
+  isClanStudio?: boolean;
 }
 
 export interface LeaderboardEntry {
