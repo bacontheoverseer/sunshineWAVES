@@ -6780,6 +6780,21 @@ export default function ChatModal() {
               <button
                 type="button"
                 class="chat-header-btn is-compact"
+                title="Custom Cursors — Pick a custom pointer style"
+                onClick={() => {
+                  setIsOpen(false);
+                  window.setTimeout(() => {
+                    document.dispatchEvent(new CustomEvent("openSettingsCursors"));
+                  }, 120);
+                }}
+              >
+                <i class="fa-solid fa-arrow-pointer" style={{ color: "#38bdf8" }}></i>
+                <span>cursors</span>
+              </button>
+
+              <button
+                type="button"
+                class="chat-header-btn is-compact"
                 title="Cookie Clans — Crews, [TAG] Badges, Bank & XP Leaderboard"
                 onClick={() => setShowClansModal(true)}
               >

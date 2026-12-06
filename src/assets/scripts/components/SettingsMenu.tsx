@@ -264,7 +264,27 @@ export default function SettingsMenu() {
       }
     };
     document.addEventListener("openSettingsLegal", onOpenLegal);
-    return () => document.removeEventListener("openSettingsLegal", onOpenLegal);
+    const onOpenCursors = () => {
+      setActiveTab("appearance");
+      if (!isOpen && !isClosing) {
+        setIsOpen(true);
+        const icon = document.querySelector("#settings i.settings");
+        if (icon) icon.classList.add("active-icon");
+        const overlay = document.getElementById("overlay");
+        if (overlay) overlay.classList.add("show");
+      }
+      window.setTimeout(() => {
+        document.getElementById("custom-cursor-settings-item")?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
+      }, 120);
+    };
+    document.addEventListener("openSettingsCursors", onOpenCursors);
+    return () => {
+      document.removeEventListener("openSettingsLegal", onOpenLegal);
+      document.removeEventListener("openSettingsCursors", onOpenCursors);
+    };
   }, [isOpen, isClosing]);
 
   useEffect(() => {
@@ -617,7 +637,7 @@ export default function SettingsMenu() {
                 onChange={(v) => handleToggle("darkMode", v, setDarkMode)}
               />
             </div>
-            <div class="settings-item">
+            <div class="settings-item" id="custom-cursor-settings-item">
               <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
                 <span>custom cursor</span>
                 {customCursor !== "default" && (
