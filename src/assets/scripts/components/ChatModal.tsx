@@ -1410,7 +1410,7 @@ const ChatUserRow = memo(function ChatUserRow({
           >
             {displayName}
           </span>
-          {u.clan && <ClanTagPill clan={u.clan} />}
+          {u.clan && <ClanTagPill clan={u.clan} compact />}
           <MasterVerifiedBadge isCookieMaster={isCookieMaster} />
           <RoleBadge role={u.role} />
           <GoatBadge isGoat={isGoat} />
@@ -1443,7 +1443,7 @@ const ChatUserRow = memo(function ChatUserRow({
         )}
       </div>
 
-      {(offline || !u.isSelf) && (
+      {(offline || !u.isSelf) && !/^guest_\d{4}$/i.test(u.username) && (
         <div class="chat-user-actions">
           <button
             type="button"
@@ -1837,6 +1837,12 @@ export default function ChatModal() {
       setViewingProfileUsername(clean);
       setProfileData(null);
       setProfileNoteDraft("");
+
+      if (/^guest_\d{4}$/i.test(clean) || cleanLower === "guest") {
+        setProfileLoading(false);
+        return;
+      }
+
       setProfileLoading(true);
       try {
         const res = await fetch(
@@ -5258,12 +5264,14 @@ export default function ChatModal() {
   // Combine online users from current user + live server presence
   const onlineUsers = useMemo(() => {
     const map = new Map<string, OnlineUser>();
+    const selfName = cloudUser || getActiveUsername();
+    const selfLower = selfName.toLowerCase();
     if (cloudUser) {
       const myServerRecord = serverOnlineUsers.find(
-        (u) => u.username.toLowerCase() === cloudUser.toLowerCase()
+        (u) => u.username.toLowerCase() === selfLower
       );
       const selfIsIdle = Boolean(selfIdle) || editingCustom?.presenceStatus === "idle";
-      map.set(cloudUser.toLowerCase(), {
+      map.set(selfLower, {
         username: cloudUser,
         color: stringToColor(cloudUser),
         status: "online",
@@ -5281,11 +5289,33 @@ export default function ChatModal() {
         timeoutUntil: selfTimeout?.until || Number(myServerRecord?.timeoutUntil) || 0,
         createdAt: myServerRecord?.createdAt || null,
       });
+    } else if (/^guest_\d{4}$/i.test(selfName)) {
+      const myServerRecord = serverOnlineUsers.find(
+        (u) => u.username.toLowerCase() === selfLower
+      );
+      map.set(selfLower, {
+        username: selfName,
+        color: myServerRecord?.color || stringToColor(selfName),
+        status: "online",
+        isIdle: Boolean(selfIdle),
+        isSelf: true,
+        game: selfIdle ? "browsing" : myGameSession.game,
+        isPlayingGame: !selfIdle && myGameSession.isPlayingGame,
+        gameStartedAt: selfIdle ? 0 : myGameSession.gameStartedAt,
+        bio: "",
+        statusText: "",
+        customization: null,
+        role: "member",
+        clan: null,
+        isTimedOut: false,
+        timeoutUntil: 0,
+        createdAt: null,
+      });
     }
     for (const su of serverOnlineUsers) {
       if (!su || !su.username) continue;
       const k = su.username.toLowerCase();
-      if (cloudUser && k === cloudUser.toLowerCase()) {
+      if (k === selfLower) {
         continue;
       }
       if (!map.has(k)) {
@@ -8089,6 +8119,161 @@ export default function ChatModal() {
                   ? profileData
                   : null;
               const targetName = verifiedProfile?.username || viewingProfileUsername;
+              const isTargetGuest =
+                /^guest_\d{4}$/i.test(targetName) || targetName.toLowerCase() === "guest";
+              if (isTargetGuest) {
+                const selfGuestLower = !cloudUser ? getActiveUsername().toLowerCase() : "";
+                const isViewingSelfGuest = Boolean(
+                  selfGuestLower && targetName.toLowerCase() === selfGuestLower
+                );
+                const guestOnline = onlineUsers.find(
+                  (u) => u.username.toLowerCase() === targetName.toLowerCase()
+                );
+                return (
+                  <div
+                    class="chat-profile-modal-card"
+                    style={{
+                      maxWidth: "360px",
+                      width: "92vw",
+                      padding: "0",
+                      overflow: "hidden",
+                      position: "relative",
+                    }}
+                  >
+                    <div
+                      style={{
+                        height: "92px",
+                        background:
+                          "linear-gradient(135deg, rgba(56,189,248,0.28) 0%, rgba(99,102,241,0.25) 55%, rgba(15,23,42,0.85) 100%)",
+                        position: "relative",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        class="chat-profile-close-btn"
+                        aria-label="Close profile"
+                        onClick={closeUserProfile}
+                        style={{ position: "absolute", top: "10px", right: "10px" }}
+                      >
+                        <i class="fa-solid fa-xmark"></i>
+                      </button>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                        textAlign: "center",
+                        padding: "0 22px 24px",
+                        marginTop: "-42px",
+                        position: "relative",
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: "84px",
+                          height: "84px",
+                          borderRadius: "999px",
+                          background: "linear-gradient(145deg, #1e293b, #0f172a)",
+                          border: "3px solid rgba(56, 189, 248, 0.55)",
+                          boxShadow: "0 10px 28px rgba(0, 0, 0, 0.45)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          marginBottom: "12px",
+                        }}
+                      >
+                        <svg
+                          width="46"
+                          height="46"
+                          viewBox="0 0 64 64"
+                          fill="none"
+                          xmlns="http://www.w3.org/2000/svg"
+                          aria-hidden="true"
+                        >
+                          <circle cx="32" cy="23" r="12" fill="#38bdf8" fillOpacity="0.22" stroke="#7dd3fc" strokeWidth="2.5" />
+                          <path
+                            d="M14 52C14 42.6112 22.0589 35 32 35C41.9411 35 50 42.6112 50 52"
+                            stroke="#7dd3fc"
+                            strokeWidth="2.5"
+                            strokeLinecap="round"
+                          />
+                          <circle cx="27.5" cy="22" r="1.8" fill="#e0f2fe" />
+                          <circle cx="36.5" cy="22" r="1.8" fill="#e0f2fe" />
+                          <path d="M28 27.5C29.4 29 34.6 29 36 27.5" stroke="#e0f2fe" strokeWidth="2" strokeLinecap="round" />
+                        </svg>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", justifyContent: "center" }}>
+                        <strong style={{ fontSize: "17px", color: "var(--text-primary)" }}>
+                          {targetName}
+                        </strong>
+                        <span
+                          style={{
+                            fontSize: "10px",
+                            fontWeight: 700,
+                            textTransform: "uppercase",
+                            letterSpacing: "0.06em",
+                            padding: "2px 7px",
+                            borderRadius: "999px",
+                            background: "rgba(56, 189, 248, 0.14)",
+                            border: "1px solid rgba(56, 189, 248, 0.4)",
+                            color: "#7dd3fc",
+                          }}
+                        >
+                          guest
+                        </span>
+                        {isViewingSelfGuest && <span class="chat-you-pill">you</span>}
+                      </div>
+                      <div style={{ fontSize: "11.5px", color: "#4ade80", marginTop: "4px" }}>
+                        {guestOnline?.isPlayingGame && guestOnline.game && guestOnline.game !== "browsing"
+                          ? `playing ${guestOnline.game}`
+                          : "online as guest"}
+                      </div>
+                      <div
+                        style={{
+                          marginTop: "16px",
+                          padding: "14px 16px",
+                          borderRadius: "12px",
+                          width: "100%",
+                          background: "var(--bg-surface-4, rgba(255,255,255,0.04))",
+                          border: "1px solid var(--bg-surface-10, rgba(255,255,255,0.1))",
+                          color: "var(--color-sublabel)",
+                          fontSize: "12.5px",
+                          lineHeight: 1.5,
+                        }}
+                      >
+                        {isViewingSelfGuest ? (
+                          <>
+                            <div style={{ color: "var(--text-primary)", fontWeight: 600, marginBottom: "4px" }}>
+                              log in / sign up to start saving stats
+                            </div>
+                            <div>
+                              create an account to save your coins, progress, custom profile, and unlock chat.
+                            </div>
+                          </>
+                        ) : (
+                          <div style={{ color: "var(--text-primary)", fontWeight: 500 }}>
+                            this person hasn&apos;t created an account yet.
+                          </div>
+                        )}
+                      </div>
+                      {isViewingSelfGuest && (
+                        <button
+                          type="button"
+                          class="chat-auth-login-btn"
+                          style={{ marginTop: "14px", width: "100%", justifyContent: "center" }}
+                          onClick={() => {
+                            closeUserProfile();
+                            handleOpenCloudSyncModal();
+                          }}
+                        >
+                          log in / sign up
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
               const isViewingSelf = Boolean(
                 cloudUser && targetName.toLowerCase() === cloudUser.toLowerCase()
               );

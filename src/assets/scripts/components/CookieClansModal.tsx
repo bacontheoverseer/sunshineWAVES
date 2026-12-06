@@ -151,9 +151,11 @@ function getAuthHeaders(): Record<string, string> {
 
 export function ClanTagPill({
   clan,
+  compact = false,
   onClick,
 }: {
   clan?: ClanBadgeInfo | null;
+  compact?: boolean;
   onClick?: (e: MouseEvent) => void;
 }) {
   if (!clan || !clan.tag) return null;
@@ -166,22 +168,27 @@ export function ClanTagPill({
       style={{
         display: "inline-flex",
         alignItems: "center",
-        gap: "3px",
-        fontSize: "10px",
+        gap: compact ? "2px" : "3px",
+        fontSize: compact ? "8.5px" : "10px",
         fontWeight: 800,
-        letterSpacing: "0.4px",
-        padding: "1px 6px",
-        borderRadius: "6px",
+        letterSpacing: compact ? "0.15px" : "0.4px",
+        padding: compact ? "0px 4px" : "1px 6px",
+        borderRadius: compact ? "4px" : "6px",
         backgroundColor: `${c}22`,
         border: `1px solid ${isTop3 ? "#facc15" : `${c}70`}`,
         color: isTop3 ? "#fde047" : c,
         cursor: onClick ? "pointer" : "default",
-        lineHeight: 1.35,
+        lineHeight: compact ? 1.3 : 1.35,
         flexShrink: 0,
       }}
     >
-      {isTop3 && <i class="fa-solid fa-crown" style={{ fontSize: "8.5px", color: "#facc15" }}></i>}
-      <span>[{clan.tag}]</span>
+      {isTop3 && (
+        <i
+          class="fa-solid fa-crown"
+          style={{ fontSize: compact ? "7px" : "8.5px", color: "#facc15" }}
+        ></i>
+      )}
+      <span>{compact ? clan.tag : `[${clan.tag}]`}</span>
     </span>
   );
 }
