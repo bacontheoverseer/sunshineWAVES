@@ -9,6 +9,7 @@ import {
   useChromebookMode,
 } from "../core/chromebookMode.ts";
 import {
+  getActiveUsername,
   getClientId,
   detectCurrentGameSession,
   isClientAutoIdle,
@@ -1410,10 +1411,7 @@ const ChatUserRow = memo(function ChatUserRow({
           >
             {displayName}
           </span>
-          {u.clan && <ClanTagPill clan={u.clan} compact />}
-          <MasterVerifiedBadge isCookieMaster={isCookieMaster} />
           <RoleBadge role={u.role} />
-          <GoatBadge isGoat={isGoat} />
           {!offline && u.isTimedOut && (
             <span class="chat-role-badge muted-pill">muted</span>
           )}
