@@ -437,7 +437,8 @@ export class CloudSync {
       return;
     }
     this._lastAuthCheckAt = now;
-    const p = (async () => {
+    let p: Promise<void> | null = null;
+    p = (async () => {
       try {
         const res = await fetchWithTimeout("/api/auth/me", { cache: "no-store" });
         if (res.ok) {

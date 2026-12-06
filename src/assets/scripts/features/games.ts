@@ -329,10 +329,12 @@ function mapVelaraGames(data: unknown): GameEntry[] {
 }
 
 function mapEdurocksGames(data: unknown): GameEntry[] {
+  const edurocksCfg = (SOURCE_CONFIG as Record<string, { assets?: string } | undefined>).edurocks;
+  if (!edurocksCfg?.assets) return [];
   const games = Array.isArray(data) ? (data as EdurocksGame[]) : [];
   return games
     .map((game) => {
-      const base = SOURCE_CONFIG.edurocks.assets + "/";
+      const base = edurocksCfg.assets + "/";
       const finalUrl = game.url.startsWith("http")
         ? game.url
         : base + game.url.replace(/^\.\//, "");

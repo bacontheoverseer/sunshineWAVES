@@ -168,7 +168,7 @@ export default function TopBar() {
   const fallbackBgStyle =
     !hasNameplateUrl && !nameplateClass && !bannerImgSrc && custom
       ? {
-          background: `linear-gradient(115deg, ${custom.bannerColor || "#4338ca"}, ${custom.bannerSecondary || "#18181b"})`,
+          background: `linear-gradient(115deg, ${custom.avatarColor || "#4338ca"}, ${custom.avatarSecondary || "#18181b"})`,
         }
       : undefined;
 

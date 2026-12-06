@@ -882,6 +882,7 @@ interface ChatMessageRowProps {
   onOpenDirectMessage: (username: string) => void;
   onToggleBlockUser: (username: string) => void;
   onDeleteMessage: (msg: ChatMessage) => void;
+  onVotePoll: (messageId: string, optionId: string) => void;
   onOpenImageLightbox: (url: string, name?: string | undefined) => void;
   onCloseChat: () => void;
   onHashtagClick?: (tag: string) => void;
@@ -1619,7 +1620,7 @@ export default function ChatModal() {
   const [profileData, setProfileData] = useState<UserProfileDetails | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
   const [lastfmRefreshing, setLastfmRefreshing] = useState(false);
-  const [selfCreatedAt, setSelfCreatedAt] = useState<number | undefined>(undefined);
+  const [selfCreatedAt, setSelfCreatedAt] = useState<string | undefined>(undefined);
   const viewingProfileRef = useRef<string | null>(null);
   viewingProfileRef.current = viewingProfileUsername;
   const profileReqSeqRef = useRef(0);
@@ -1883,7 +1884,7 @@ export default function ChatModal() {
             }
             setProfileData(data.profile);
             if (cloudUser && cleanLower === cloudUser.toLowerCase()) {
-              if (data.profile.createdAt) setSelfCreatedAt(data.profile.createdAt);
+              if (data.profile.createdAt) setSelfCreatedAt(String(data.profile.createdAt));
               setEditingBio(data.profile.bio || "");
               setEditingStatusText(data.profile.statusText || "");
               const merged = data.profile.customization
@@ -2206,7 +2207,7 @@ export default function ChatModal() {
         const data = await res.json();
         if (data?.profile) {
           if (data.profile.createdAt) {
-            setSelfCreatedAt(data.profile.createdAt);
+            setSelfCreatedAt(data.profile.createdAt ? String(data.profile.createdAt) : undefined);
           }
           if (viewingProfileRef.current?.toLowerCase() === cloudUser.toLowerCase()) {
             setProfileData(data.profile);

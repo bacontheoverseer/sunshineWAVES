@@ -2,6 +2,7 @@ import { showLoading, hideLoading } from "../state/store.ts";
 import {
   decodeUrl,
   encodeHttpProxyUrl,
+  encodeMochiUrl,
   getProxyUrl,
   isServiceWorkerSupportedContext,
   normalizeGameHistoryUrl,
@@ -553,8 +554,8 @@ function encodeUvFallbackUrl(scramjetUrl: string): string | null {
     if (uvConfig && typeof uvConfig.encodeUrl === "function") {
       return `${uvConfig.prefix || "/b/u/r/"}${uvConfig.encodeUrl(decoded)}`;
     }
-    // Fallback XOR encoding matching standard UV codec if __uv$config hasn't loaded yet
-    return `/b/u/r/${encodeURIComponent(decoded)}`;
+    // Exact match to /b/u/concon.js XOR + base64url codec when __uv$config hasn't loaded yet
+    return `/b/u/r/${encodeMochiUrl(decoded)}`;
   } catch {
     return null;
   }

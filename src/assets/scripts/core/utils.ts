@@ -129,11 +129,16 @@ export function decodeUrl(encodedUrl: string): string {
     )["__uv$config"];
     const uvPrefix = (uvConfig?.["prefix"] as string | undefined) ?? "/b/u/r/";
     if (urlObject.pathname.startsWith(uvPrefix)) {
-      const decodeFn =
-        (uvConfig?.["decodeUrl"] as ((s: string) => string) | undefined) ??
-        decodeURIComponent;
       const encodedPart = urlObject.pathname.slice(uvPrefix.length);
-      return decodeFn(encodedPart) + urlObject.search + urlObject.hash;
+      const decodeFn = uvConfig?.["decodeUrl"] as ((s: string) => string) | undefined;
+      if (typeof decodeFn === "function") {
+        return decodeFn(encodedPart) + urlObject.search + urlObject.hash;
+      }
+      const xorDecoded = _decodeXorToken(encodedPart);
+      if (xorDecoded) {
+        return xorDecoded + urlObject.search + urlObject.hash;
+      }
+      return decodeURIComponent(encodedPart) + urlObject.search + urlObject.hash;
     }
     const sjPrefix = "/b/s/r/";
     if (urlObject.pathname.startsWith(sjPrefix)) {
