@@ -509,115 +509,112 @@ export default function ProfileCustomizerModal({
               style={{
                 display: "flex",
                 flexDirection: "column",
-                gap: "8px",
-                padding: "10px",
+                gap: "6px",
+                padding: "7px",
                 borderRadius: "12px",
                 background: "rgba(255, 255, 255, 0.03)",
                 border: "1px solid rgba(255, 255, 255, 0.08)",
-                marginBottom: "8px",
+                marginBottom: "4px",
               }}
             >
-              <div>
-                <div
-                  style={{
-                    fontSize: "10px",
-                    fontWeight: 700,
-                    textTransform: "uppercase",
-                    letterSpacing: "0.08em",
-                    color: "var(--color-sublabel)",
-                    marginBottom: "6px",
-                  }}
-                >
-                  customize profile
-                </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                  {(
-                    [
-                      ["profile", "profile", "fa-user-pen"],
-                      ["decoration", "decoration", "fa-wand-magic-sparkles"],
-                      ["effect", "effect", "fa-bolt"],
-                      ["nameplate", "nameplate", "fa-id-badge"],
-                      ["frame", "frame", "fa-border-all"],
-                    ] as const
-                  ).map(([id, label, icon]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      class={`chat-customizer-tab ${tab === id ? "active" : ""}`}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        padding: "6px 11px",
-                        borderRadius: "9px",
-                        fontSize: "12px",
-                        fontWeight: 600,
-                      }}
-                      onClick={() => {
-                        setTab(id);
-                        setGifPickerFor(null);
-                      }}
-                    >
-                      <i class={`fa-solid ${icon}`} style={{ fontSize: "11px" }} />
-                      <span>{label}</span>
-                    </button>
-                  ))}
-                </div>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+                  gap: "5px",
+                }}
+              >
+                {(
+                  [
+                    ["profile", "profile", "fa-user-pen"],
+                    ["decoration", "decor", "fa-wand-magic-sparkles"],
+                    ["effect", "effect", "fa-bolt"],
+                    ["nameplate", "plate", "fa-id-badge"],
+                    ["frame", "frame", "fa-border-all"],
+                  ] as const
+                ).map(([id, label, icon]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    class={`chat-customizer-tab ${tab === id ? "active" : ""}`}
+                    title={id}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: "5px",
+                      padding: "6px 6px",
+                      borderRadius: "8px",
+                      fontSize: "11.5px",
+                      fontWeight: 600,
+                      whiteSpace: "nowrap",
+                      minWidth: 0,
+                    }}
+                    onClick={() => {
+                      setTab(id);
+                      setGifPickerFor(null);
+                    }}
+                  >
+                    <i class={`fa-solid ${icon}`} style={{ fontSize: "10.5px" }} />
+                    <span>{label}</span>
+                  </button>
+                ))}
               </div>
 
               <div
                 style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                  gap: "5px",
                   borderTop: "1px solid rgba(255, 255, 255, 0.07)",
-                  paddingTop: "8px",
+                  paddingTop: "6px",
                 }}
               >
-                <div
-                  style={{
-                    fontSize: "10px",
-                    fontWeight: 700,
-                    textTransform: "uppercase",
-                    letterSpacing: "0.08em",
-                    color: "var(--color-sublabel)",
-                    marginBottom: "6px",
-                  }}
-                >
-                  account &amp; security
-                </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                  {(
-                    [
-                      ["standing", "account standing", "fa-shield-halved"],
-                      ["devices", "logged-in devices", "fa-laptop"],
-                    ] as const
-                  ).map(([id, label, icon]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      class={`chat-customizer-tab ${tab === id ? "active" : ""}`}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        padding: "6px 11px",
-                        borderRadius: "9px",
-                        fontSize: "12px",
-                        fontWeight: 600,
-                      }}
-                      onClick={() => {
-                        setTab(id);
-                        setGifPickerFor(null);
-                      }}
-                    >
-                      <i class={`fa-solid ${icon}`} style={{ fontSize: "11px" }} />
-                      <span>{label}</span>
-                    </button>
-                  ))}
-                </div>
+                {(
+                  [
+                    ["standing", "account standing", "fa-shield-halved"],
+                    ["devices", "logged-in devices", "fa-laptop"],
+                  ] as const
+                ).map(([id, label, icon]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    class={`chat-customizer-tab ${tab === id ? "active" : ""}`}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: "6px",
+                      padding: "5px 8px",
+                      borderRadius: "8px",
+                      fontSize: "11.5px",
+                      fontWeight: 600,
+                      whiteSpace: "nowrap",
+                    }}
+                    onClick={() => {
+                      setTab(id);
+                      setGifPickerFor(null);
+                    }}
+                  >
+                    <i class={`fa-solid ${icon}`} style={{ fontSize: "10.5px" }} />
+                    <span>{label}</span>
+                  </button>
+                ))}
               </div>
             </div>
 
             {tab === "profile" && (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "5px" }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "4px",
+                  borderBottom: "1px solid rgba(255, 255, 255, 0.09)",
+                  paddingBottom: "2px",
+                  marginBottom: "2px",
+                  overflowX: "auto",
+                }}
+              >
                 {(
                   [
                     ["identity", "identity & bio"],
@@ -625,19 +622,35 @@ export default function ProfileCustomizerModal({
                     ["banner", "banner"],
                     ["theme", "name & theme"],
                   ] as const
-                ).map(([sid, slabel]) => (
-                  <button
-                    key={sid}
-                    type="button"
-                    class={`chat-vibe-pill ${profileSub === sid ? "active" : ""}`}
-                    onClick={() => {
-                      setProfileSub(sid);
-                      setGifPickerFor(null);
-                    }}
-                  >
-                    {slabel}
-                  </button>
-                ))}
+                ).map(([sid, slabel]) => {
+                  const active = profileSub === sid;
+                  return (
+                    <button
+                      key={sid}
+                      type="button"
+                      onClick={() => {
+                        setProfileSub(sid);
+                        setGifPickerFor(null);
+                      }}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        borderBottom: active
+                          ? "2px solid var(--btn-primary-bg, #ef4444)"
+                          : "2px solid transparent",
+                        color: active ? "var(--text-primary, #fff)" : "var(--color-sublabel, #94a3b8)",
+                        padding: "6px 10px",
+                        fontSize: "12px",
+                        fontWeight: active ? 700 : 500,
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
+                        transition: "color 0.15s ease, border-color 0.15s ease",
+                      }}
+                    >
+                      {slabel}
+                    </button>
+                  );
+                })}
               </div>
             )}
 
