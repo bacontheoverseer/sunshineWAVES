@@ -462,28 +462,44 @@ function ensureAudioGraph(): AudioContext | null {
   try {
     audioCtx = new Ctor();
     masterGain = audioCtx.createGain();
-    masterGain.gain.value = isChristmasMusicMuted() ? 0.0001 : userVolume * 0.24;
+    masterGain.gain.value = isChristmasMusicMuted() ? 0.0001 : userVolume * 0.22;
+
+    // Gentle master low-pass + soft dynamics compressor to prevent ANY clipping/static
+    const masterFilter = audioCtx.createBiquadFilter();
+    masterFilter.type = "lowpass";
+    masterFilter.frequency.value = 2600;
+    masterFilter.Q.value = 0.5;
+
+    const limiter = audioCtx.createDynamicsCompressor();
+    limiter.threshold.value = -14;
+    limiter.knee.value = 18;
+    limiter.ratio.value = 6;
+    limiter.attack.value = 0.008;
+    limiter.release.value = 0.18;
 
     delayNode = audioCtx.createDelay(1.0);
     delayNode.delayTime.value = 0.28;
 
     feedbackGain = audioCtx.createGain();
-    feedbackGain.gain.value = 0.24;
+    feedbackGain.gain.value = 0.18;
 
     const wetFilter = audioCtx.createBiquadFilter();
     wetFilter.type = "lowpass";
-    wetFilter.frequency.value = 1100;
+    wetFilter.frequency.value = 950;
 
     const wetGain = audioCtx.createGain();
-    wetGain.gain.value = 0.3;
+    wetGain.gain.value = 0.22;
 
-    masterGain.connect(audioCtx.destination);
+    masterGain.connect(masterFilter);
+    masterFilter.connect(limiter);
+    limiter.connect(audioCtx.destination);
+
     masterGain.connect(delayNode);
     delayNode.connect(wetFilter);
     wetFilter.connect(feedbackGain);
     feedbackGain.connect(delayNode);
     wetFilter.connect(wetGain);
-    wetGain.connect(audioCtx.destination);
+    wetGain.connect(limiter);
 
     return audioCtx;
   } catch {
@@ -498,45 +514,52 @@ function playFeltPianoNote(
   startTime: number,
   durationSec: number,
   velocity: number,
+  chordSize = 1,
 ): void {
   const freq = midiToFreq(midi);
-  const peak = Math.max(0.02, Math.min(0.45, velocity * 0.28));
+  // Scale down per-voice gain by chord size so rich chords never clip or crackle
+  const polyScale = 1 / Math.sqrt(Math.max(1, chordSize));
+  const peak = Math.max(0.015, Math.min(0.24, velocity * 0.2 * polyScale));
 
+  // Pure warm sine + soft triangle layer (smoother harmonics, zero harsh fizz)
   const osc1 = ctx.createOscillator();
-  osc1.type = "triangle";
+  osc1.type = "sine";
   osc1.frequency.setValueAtTime(freq, startTime);
 
   const osc2 = ctx.createOscillator();
-  osc2.type = "sine";
-  osc2.frequency.setValueAtTime(freq * 2, startTime);
+  osc2.type = "triangle";
+  osc2.frequency.setValueAtTime(freq, startTime);
 
   const osc2Gain = ctx.createGain();
-  osc2Gain.gain.setValueAtTime(0.15, startTime);
+  osc2Gain.gain.setValueAtTime(0.28, startTime);
   osc2Gain.gain.exponentialRampToValueAtTime(
-    0.01,
-    startTime + Math.min(durationSec, 1.5),
+    0.02,
+    startTime + Math.min(durationSec, 1.3),
   );
 
   const filter = ctx.createBiquadFilter();
   filter.type = "lowpass";
-  const startCutoff = midi < 56 ? 880 : 1650;
+  filter.Q.value = 0.5;
+  const startCutoff = midi < 56 ? 780 : 1450;
   filter.frequency.setValueAtTime(startCutoff, startTime);
   filter.frequency.exponentialRampToValueAtTime(
-    350,
-    startTime + Math.max(0.4, durationSec * 1.15),
+    320,
+    startTime + Math.max(0.45, durationSec * 1.15),
   );
 
+  const releaseEnd = startTime + Math.max(0.7, durationSec * 1.35);
+  const stopAt = releaseEnd + 0.06;
+
   const env = ctx.createGain();
-  env.gain.setValueAtTime(0.0001, startTime);
-  env.gain.linearRampToValueAtTime(peak, startTime + 0.028);
+  env.gain.setValueAtTime(0.0, startTime);
+  env.gain.linearRampToValueAtTime(peak, startTime + 0.035);
   env.gain.exponentialRampToValueAtTime(
-    peak * 0.44,
-    startTime + Math.min(0.45, durationSec * 0.5),
+    Math.max(0.002, peak * 0.42),
+    startTime + Math.min(0.48, durationSec * 0.5),
   );
-  env.gain.exponentialRampToValueAtTime(
-    0.0001,
-    startTime + Math.max(0.65, durationSec * 1.45),
-  );
+  env.gain.exponentialRampToValueAtTime(0.0005, releaseEnd - 0.03);
+  // Clean linear ramp to exact 0 before stop() prevents end-of-note clicks
+  env.gain.linearRampToValueAtTime(0.0, releaseEnd);
 
   osc1.connect(filter);
   osc2.connect(osc2Gain);
@@ -544,7 +567,18 @@ function playFeltPianoNote(
   filter.connect(env);
   env.connect(dest);
 
-  const stopAt = startTime + Math.max(0.7, durationSec * 1.5) + 0.08;
+  osc1.onended = () => {
+    try {
+      osc1.disconnect();
+      osc2.disconnect();
+      osc2Gain.disconnect();
+      filter.disconnect();
+      env.disconnect();
+    } catch {
+      // ignore
+    }
+  };
+
   osc1.start(startTime);
   osc2.start(startTime);
   osc1.stop(stopAt);
@@ -589,19 +623,21 @@ function scheduleNextStep(): void {
 
   const beatSec = 60 / track.bpm;
   const durSec = Math.max(0.22, evt.beats * beatSec);
-  const now = ctx.currentTime + 0.03;
+  const now = ctx.currentTime + 0.065;
   const baseVel = evt.vel ?? 0.65;
+  const chordSize = evt.notes.length;
 
   evt.notes.forEach((midi, idx) => {
     const isBass = midi < 58;
-    const vel = isBass ? baseVel * 0.72 : baseVel;
+    const vel = isBass ? baseVel * 0.7 : baseVel;
     playFeltPianoNote(
       ctx,
       masterGain!,
       midi,
-      now + idx * 0.022,
-      durSec + (isBass ? 0.7 : 0.25),
+      now + idx * 0.024,
+      durSec + (isBass ? 0.55 : 0.2),
       vel,
+      chordSize,
     );
   });
 
