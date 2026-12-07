@@ -5,6 +5,7 @@
 import { applyExtendedChaosEffect, clearExtendedChaosEffects } from "./visualTrolls";
 import { addCookieCoins, activateAdFreePass, getCookieMasterState, setCookieMasterState } from "./cookieCoins";
 import { addShopPrankTokens } from "./gamePass";
+import { addCandyCanes } from "./christmasEvent";
 
 const CLAIMED_COIN_GRANTS_KEY = "cookie_claimed_grant_ids_v1";
 const claimedCoinGrantIds = new Set<string>();
@@ -1894,6 +1895,11 @@ function connectLiveEventSource(): void {
         const w = window as unknown as { showToast?: (m: string, t?: string) => void };
         if (typeof w.showToast === "function") {
           w.showToast(`@${msg.from || "admin"} granted you +${count} free shop prank token${count === 1 ? "" : "s"}!`, "success");
+        }
+      } else if (msg.type === "admin:grant-candy-canes") {
+        const amount = Math.max(1, Math.floor(Number(msg.amount) || 0));
+        if (amount > 0) {
+          addCandyCanes(amount, String(msg.reason || `gift from @${msg.from || "admin"}`));
         }
       } else if (msg.type === "chat-event") {
         window.dispatchEvent(new CustomEvent("sunshine-chat-event", { detail: msg }));

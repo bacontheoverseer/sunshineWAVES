@@ -1602,10 +1602,96 @@ export default function AdminPanel() {
                     </div>
                   </form>
 
-                  {/* Quick Perk Grants (Prank Tokens & Ad-Free Passes) */}
+                  {/* Quick Perk Grants (Candy Canes, Prank Tokens & Ad-Free Passes) */}
                   <div class="admin-add-box" style={{ marginTop: "14px", display: "flex", flexDirection: "column", gap: "10px" }}>
                     <div style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-primary)" }}>
                       <i class="fa-solid fa-gift" /> quick perk grants (to {coinUsernameOverride.trim() ? `@${coinUsernameOverride.trim().replace(/^@/, "")}` : selectedTargetLabel})
+                    </div>
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                      <span style={{ fontSize: "11.5px", color: "#fca5a5" }}>
+                        <i class="fa-solid fa-candy-cane" style={{ marginRight: "4px", color: "#f87171" }} />
+                        candy canes:
+                      </span>
+                      {[50, 100, 250, 500, 1000].map((amt) => (
+                        <button
+                          key={`canes_${amt}`}
+                          type="button"
+                          class="admin-btn-secondary"
+                          disabled={grantingPerk}
+                          style={{
+                            padding: "4px 10px",
+                            fontSize: "11px",
+                            borderColor: "rgba(248, 113, 113, 0.45)",
+                            color: "#fecaca",
+                          }}
+                          onClick={async () => {
+                            setGrantingPerk(true);
+                            try {
+                              const res = await fetch("/api/admin/give-candy-canes", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
+                                body: JSON.stringify({
+                                  target: selectedTarget,
+                                  username: coinUsernameOverride.trim().replace(/^@/, ""),
+                                  amount: amt,
+                                  reason: coinReason.trim() || "holiday admin gift",
+                                }),
+                              });
+                              const data = await res.json().catch(() => null);
+                              if (res.ok && data?.success) {
+                                toast("success", `granted +${amt} candy canes to ${data.targetLabel}!`);
+                              } else {
+                                toast("error", data?.error || "failed to grant candy canes");
+                              }
+                            } catch {
+                              toast("error", "network error");
+                            } finally {
+                              setGrantingPerk(false);
+                            }
+                          }}
+                        >
+                          +{amt}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        class="admin-btn-secondary"
+                        disabled={grantingPerk}
+                        style={{
+                          padding: "4px 10px",
+                          fontSize: "11px",
+                          borderColor: "rgba(248, 113, 113, 0.5)",
+                          background: "rgba(220, 38, 38, 0.2)",
+                          color: "#fff1f2",
+                        }}
+                        onClick={async () => {
+                          const amt = Math.max(1, parseCoinAmountInput(coinAmount) || 100);
+                          setGrantingPerk(true);
+                          try {
+                            const res = await fetch("/api/admin/give-candy-canes", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
+                              body: JSON.stringify({
+                                target: "all",
+                                amount: amt,
+                                reason: coinReason.trim() || "candy cane rain!",
+                              }),
+                            });
+                            const data = await res.json().catch(() => null);
+                            if (res.ok && data?.success) {
+                              toast("success", `rained +${amt} candy canes on everyone online!`);
+                            } else {
+                              toast("error", data?.error || "failed to rain candy canes");
+                            }
+                          } catch {
+                            toast("error", "network error");
+                          } finally {
+                            setGrantingPerk(false);
+                          }
+                        }}
+                      >
+                        <i class="fa-solid fa-candy-cane" /> rain on everyone
+                      </button>
                     </div>
                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
                       <span style={{ fontSize: "11.5px", color: "var(--color-sublabel)" }}>prank tokens:</span>

@@ -8117,6 +8117,65 @@ app.post("/api/admin/give-coins", verifyAdmin, async (req, res) => {
   }
 });
 
+app.post("/api/admin/give-candy-canes", verifyAdmin, async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const rawTarget = String(req.body?.target || "all").trim();
+    const rawUsername = String(req.body?.username || "").trim().replace(/^@/, "");
+    const amount = Math.max(0, Math.floor(Number(req.body?.amount) || 0));
+    const reason = String(req.body?.reason || "holiday admin gift").trim().slice(0, 120);
+
+    if (!Number.isFinite(amount) || amount < 1) {
+      return res.status(400).json({ success: false, error: "Amount must be at least 1 candy cane" });
+    }
+
+    let delivered = 0;
+    const payload = {
+      type: "admin:grant-candy-canes",
+      amount,
+      from: ADMIN_USERNAME,
+      reason,
+      at: Date.now(),
+    };
+
+    if (rawUsername) {
+      const targetLower = rawUsername.toLowerCase();
+      for (const client of liveClients.values()) {
+        const u = String(client?.verifiedUsername || client?.username || "").trim().toLowerCase();
+        if (u && u === targetLower) {
+          try {
+            client.res.write(`data: ${JSON.stringify(payload)}\n\n`);
+            delivered++;
+          } catch {}
+        }
+      }
+    } else if (rawTarget && rawTarget !== "all") {
+      const targetClient = liveClients.get(rawTarget);
+      if (targetClient) {
+        try {
+          targetClient.res.write(`data: ${JSON.stringify(payload)}\n\n`);
+          delivered++;
+        } catch {}
+      }
+    } else {
+      broadcastToClients(payload, "all");
+      delivered = liveClients.size;
+    }
+
+    const targetLabel = rawUsername ? `@${rawUsername}` : rawTarget === "all" ? "everyone online" : rawTarget;
+    recordStaffAction({
+      action: "admin_give_candy_canes",
+      actor: { username: ADMIN_USERNAME, role: "owner" },
+      targetUsername: rawUsername || "all",
+      details: `granted ${amount.toLocaleString()} candy canes to ${targetLabel}${reason ? ` (${reason})` : ""}`,
+    });
+
+    res.json({ success: true, amount, delivered, targetLabel });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to grant candy canes" });
+  }
+});
+
 app.post("/api/coins/claim-pending", async (req, res) => {
   await ensureChatMetaReadyAsync();
   try {

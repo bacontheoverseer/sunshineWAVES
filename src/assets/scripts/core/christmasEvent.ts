@@ -412,21 +412,4 @@ export function syncChristmasEffects(): void {
 export function initChristmasEvent(): void {
   if (!isChristmasSeason()) return;
   syncChristmasEffects();
-  if (!playWatcherStarted) {
-    playWatcherStarted = true;
-    window.setInterval(() => {
-      if (!isChristmasSeason() || document.hidden) return;
-      if (!document.body.classList.contains("browser-view")) return;
-      try {
-        const app = (window as unknown as {
-          sunshineApp?: { getActiveTab?: () => { title?: string; isGame?: boolean } | null };
-        }).sunshineApp;
-        const tab = app?.getActiveTab?.();
-        const title = (tab?.title || "").trim();
-        if (title && isChristmasGameName(title)) {
-          addCandyCanes(15, `playing ${title}`);
-        }
-      } catch {}
-    }, 60 * 1000);
-  }
 }
