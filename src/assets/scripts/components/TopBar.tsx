@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "preact/hooks";
 import { formatCookieCoins, getCookieCoins, isCookieMasterActive } from "../core/cookieCoins.ts";
 import { getCandyCanes, isChristmasSeason } from "../core/christmasEvent.ts";
+import { isChristmasMusicMuted, toggleChristmasMusic } from "../core/christmasPiano.ts";
 import { isChromebookModeEnabled } from "../core/chromebookMode.ts";
 import {
   type ProfileCustomization,
@@ -29,6 +30,7 @@ function readAuthUsername(): string {
 export default function TopBar() {
   const [coins, setCoins] = useState<number>(() => getCookieCoins());
   const [candyCanes, setCandyCanes] = useState<number>(() => getCandyCanes());
+  const [musicMuted, setMusicMuted] = useState<boolean>(() => isChristmasMusicMuted());
   const showChristmasShop = isChristmasSeason();
   const [masterActive, setMasterActive] = useState<boolean>(() =>
     isCookieMasterActive()
@@ -67,7 +69,9 @@ export default function TopBar() {
       void syncProfile(initialUser, true);
     }
     const onCandyUpdate = () => setCandyCanes(getCandyCanes());
+    const onMusicState = () => setMusicMuted(isChristmasMusicMuted());
     window.addEventListener("candy-canes-updated", onCandyUpdate);
+    window.addEventListener("christmas-music-state", onMusicState);
     document.addEventListener("cloudsync-restored", onCandyUpdate);
 
     const onCoins = (e?: Event) => {
@@ -151,6 +155,9 @@ export default function TopBar() {
     window.addEventListener("sunshine-profile-customization-updated", onProfileUpdated);
     window.addEventListener("sunshine-chat-event", onSseChat);
     return () => {
+      window.removeEventListener("candy-canes-updated", onCandyUpdate);
+      window.removeEventListener("christmas-music-state", onMusicState);
+      document.removeEventListener("cloudsync-restored", onCandyUpdate);
       window.removeEventListener("cookie-coins-updated", onCoins);
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("cookie-master-changed", onMasterChanged);
@@ -275,6 +282,33 @@ export default function TopBar() {
           >
             <i class="fa-solid fa-candy-cane" style={{ color: "#f87171" }}></i>
             <span>seasonal · {candyCanes.toLocaleString()}</span>
+          </a>
+        )}
+        {showChristmasShop && (
+          <a
+            href="#"
+            id="christmas-music-toggle-btn"
+            class="text-icon-btn"
+            title={musicMuted ? "Play soft Christmas piano music" : "Mute Christmas piano music"}
+            style={{
+              fontSize: "13px",
+              padding: "10px 12px",
+              borderColor: musicMuted ? "rgba(255,255,255,0.12)" : "rgba(251, 191, 36, 0.42)",
+              background: musicMuted ? "rgba(255,255,255,0.04)" : "rgba(251, 191, 36, 0.14)",
+              color: musicMuted ? "var(--text-muted, #94a3b8)" : "#fde68a",
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              const playing = toggleChristmasMusic();
+              setMusicMuted(!playing);
+              window.showToast?.(
+                "info",
+                playing ? "christmas piano music on" : "christmas piano music muted",
+                playing ? "music" : "volume-xmark",
+              );
+            }}
+          >
+            <i class={`fa-solid ${musicMuted ? "fa-volume-xmark" : "fa-music"}`}></i>
           </a>
         )}
       </div>

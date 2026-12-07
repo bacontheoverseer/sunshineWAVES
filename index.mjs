@@ -5659,38 +5659,91 @@ function parseFriendlyDeviceInfo(req) {
   return { deviceName, browser, ip: ip || "unknown" };
 }
 
-function touchUserDeviceSession(username, tokenHash, req) {
+function getDeviceFingerprintKey(deviceName, browser, ip) {
+  return `${String(deviceName || "").toLowerCase()}|${String(browser || "").toLowerCase()}|${String(ip || "").toLowerCase()}`;
+}
+
+function getSessionTokenHashes(s) {
+  const set = new Set();
+  if (s?.tokenHash) set.add(s.tokenHash);
+  if (Array.isArray(s?.tokenHashes)) {
+    for (const h of s.tokenHashes) {
+      if (typeof h === "string" && h) set.add(h);
+    }
+  }
+  return Array.from(set);
+}
+
+function touchUserDeviceSession(username, tokenHash, req, force = false) {
   if (!username || !tokenHash) return;
   ensureAccountMetaLoaded();
   const now = Date.now();
   const lastTouch = deviceTouchThrottle.get(tokenHash) || 0;
-  if (now - lastTouch < 60 * 1000) return;
+  if (!force && now - lastTouch < 60 * 1000) return;
   deviceTouchThrottle.set(tokenHash, now);
 
   const key = String(username).trim().toLowerCase();
   const { deviceName, browser, ip } = parseFriendlyDeviceInfo(req);
+  const fpKey = getDeviceFingerprintKey(deviceName, browser, ip);
   const list = userDeviceSessionsMap.get(key) || [];
-  const existing = list.find((s) => s.tokenHash === tokenHash);
+
+  // Match by exact tokenHash, previously rotated tokenHashes, OR same device+browser+IP fingerprint
+  // so opening a new tab (which refreshes the JWT) updates this device instead of duplicating it.
+  let existing = list.find(
+    (s) =>
+      s.tokenHash === tokenHash ||
+      (Array.isArray(s.tokenHashes) && s.tokenHashes.includes(tokenHash)) ||
+      getDeviceFingerprintKey(s.deviceName, s.browser, s.ip) === fpKey
+  );
+
   if (existing) {
     existing.deviceName = deviceName;
     existing.browser = browser;
     existing.ip = ip;
+    existing.tokenHash = tokenHash;
+    const hashes = new Set(getSessionTokenHashes(existing));
+    hashes.add(tokenHash);
+    existing.tokenHashes = Array.from(hashes).slice(-12);
     existing.lastSeenAt = now;
   } else {
-    list.unshift({
+    existing = {
       sessionId: `dev_${tokenHash.slice(0, 12)}`,
       tokenHash,
+      tokenHashes: [tokenHash],
       deviceName,
       browser,
       ip,
       createdAt: now,
       lastSeenAt: now,
-    });
+    };
+    list.unshift(existing);
   }
-  const pruned = list
-    .filter((s) => !revokedAuthTokensSet.has(s.tokenHash))
-    .slice(0, 12);
-  userDeviceSessionsMap.set(key, pruned);
+
+  // Collapse any legacy duplicates that share the same device+browser+IP fingerprint
+  const seenFp = new Map();
+  const deduped = [];
+  for (const s of list) {
+    const hashes = getSessionTokenHashes(s).filter((h) => !revokedAuthTokensSet.has(h));
+    if (hashes.length === 0) continue;
+    const sFp = getDeviceFingerprintKey(s.deviceName, s.browser, s.ip);
+    const prev = seenFp.get(sFp);
+    if (prev) {
+      const merged = new Set([...getSessionTokenHashes(prev), ...hashes]);
+      prev.tokenHashes = Array.from(merged).slice(-12);
+      if ((s.lastSeenAt || 0) > (prev.lastSeenAt || 0)) {
+        prev.tokenHash = s.tokenHash;
+        prev.lastSeenAt = s.lastSeenAt;
+      }
+      prev.createdAt = Math.min(prev.createdAt || now, s.createdAt || now);
+    } else {
+      s.tokenHashes = hashes.slice(-12);
+      seenFp.set(sFp, s);
+      deduped.push(s);
+    }
+  }
+
+  deduped.sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+  userDeviceSessionsMap.set(key, deduped.slice(0, 12));
   persistUserDeviceSessions();
 }
 
@@ -5820,18 +5873,44 @@ app.get("/api/account/devices", async (req, res) => {
     }
     ensureAccountMetaLoaded();
     const key = authUser.username.toLowerCase();
-    const list = (userDeviceSessionsMap.get(key) || []).filter(
-      (s) => !revokedAuthTokensSet.has(s.tokenHash)
-    );
-    const devices = list.map((s) => ({
-      sessionId: s.sessionId,
-      deviceName: s.deviceName,
-      browser: s.browser,
-      ip: s.ip,
-      createdAt: s.createdAt,
-      lastSeenAt: s.lastSeenAt,
-      isCurrent: Boolean(authUser.tokenHash && s.tokenHash === authUser.tokenHash),
-    }));
+    const rawList = userDeviceSessionsMap.get(key) || [];
+    const seenFp = new Map();
+    const deduped = [];
+    for (const s of rawList) {
+      const hashes = getSessionTokenHashes(s).filter((h) => !revokedAuthTokensSet.has(h));
+      if (hashes.length === 0) continue;
+      const fp = getDeviceFingerprintKey(s.deviceName, s.browser, s.ip);
+      const prev = seenFp.get(fp);
+      if (prev) {
+        const merged = new Set([...getSessionTokenHashes(prev), ...hashes]);
+        prev.tokenHashes = Array.from(merged).slice(-12);
+        if ((s.lastSeenAt || 0) > (prev.lastSeenAt || 0)) {
+          prev.tokenHash = s.tokenHash;
+          prev.lastSeenAt = s.lastSeenAt;
+        }
+        prev.createdAt = Math.min(prev.createdAt || Date.now(), s.createdAt || Date.now());
+      } else {
+        s.tokenHashes = hashes.slice(-12);
+        seenFp.set(fp, s);
+        deduped.push(s);
+      }
+    }
+    if (deduped.length !== rawList.length) {
+      userDeviceSessionsMap.set(key, deduped.slice(0, 12));
+      persistUserDeviceSessions();
+    }
+    const devices = deduped.map((s) => {
+      const hashes = getSessionTokenHashes(s);
+      return {
+        sessionId: s.sessionId,
+        deviceName: s.deviceName,
+        browser: s.browser,
+        ip: s.ip,
+        createdAt: s.createdAt,
+        lastSeenAt: s.lastSeenAt,
+        isCurrent: Boolean(authUser.tokenHash && hashes.includes(authUser.tokenHash)),
+      };
+    });
     res.setHeader("Cache-Control", "no-store, max-age=0");
     res.json({ success: true, devices });
   } catch (err) {
@@ -5854,11 +5933,14 @@ app.post("/api/account/devices/signout", async (req, res) => {
 
     const remaining = [];
     for (const s of list) {
-      const isCurrent = Boolean(authUser.tokenHash && s.tokenHash === authUser.tokenHash);
+      const hashes = getSessionTokenHashes(s);
+      const isCurrent = Boolean(authUser.tokenHash && hashes.includes(authUser.tokenHash));
       const shouldRevoke = allOther ? !isCurrent : s.sessionId === sessionId;
       if (shouldRevoke) {
-        revokedAuthTokensSet.add(s.tokenHash);
-        revokedHashes.push(s.tokenHash);
+        for (const h of hashes) {
+          revokedAuthTokensSet.add(h);
+          revokedHashes.push(h);
+        }
       } else {
         remaining.push(s);
       }
@@ -6175,6 +6257,12 @@ app.get("/api/auth/me", async (req, res) => {
     exp,
   });
   setCloudSyncAuthCookie(res, refreshedToken, req);
+  const refreshedTokenHash = crypto
+    .createHash("sha256")
+    .update(refreshedToken)
+    .digest("hex")
+    .slice(0, 24);
+  touchUserDeviceSession(user.username, refreshedTokenHash, req, true);
   touchUserLastActive(user.username);
   const rec = userRecoveryMap.get(String(user.username || "").toLowerCase());
   res.json({

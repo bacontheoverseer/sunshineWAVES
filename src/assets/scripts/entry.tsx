@@ -8,6 +8,7 @@ import { startAchievementWatcher } from "./core/achievements.ts";
 import { initCustomCursor } from "./features/customCursors.ts";
 import { initCustomSiteThemes } from "./core/customThemes.ts";
 import { initChristmasEvent, syncChristmasEffects } from "./core/christmasEvent.ts";
+import { initChristmasPiano } from "./core/christmasPiano.ts";
 import "../css/themes.css";
 import "../css/index.css";
 import "../css/tabs.css";
@@ -64,6 +65,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initCustomCursor();
   initCustomSiteThemes();
   initChristmasEvent();
+  initChristmasPiano();
   try {
     const nav = navigator as Navigator & { deviceMemory?: number };
     const isReducedMotion =
