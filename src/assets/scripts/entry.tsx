@@ -6,9 +6,9 @@ import { initClickParticles } from "./core/particles.ts";
 import { syncAdFreeDomClass } from "./core/cookieCoins.ts";
 import { startAchievementWatcher } from "./core/achievements.ts";
 import { initCustomCursor } from "./features/customCursors.ts";
-import { initCustomSiteThemes } from "./core/customThemes.ts";
+import { initCustomSiteThemes, syncSiteThemeFromStorage } from "./core/customThemes.ts";
 import { initChristmasEvent, syncChristmasEffects } from "./core/christmasEvent.ts";
-import { initChristmasPiano } from "./core/christmasPiano.ts";
+import { initChristmasPiano, syncChristmasPianoFromStorage } from "./core/christmasPiano.ts";
 import "../css/themes.css";
 import "../css/index.css";
 import "../css/tabs.css";
@@ -85,7 +85,11 @@ document.addEventListener("DOMContentLoaded", () => {
   startAchievementWatcher();
   document.addEventListener("cloudsync-restored", syncAdFreeDomClass);
   document.addEventListener("cloudsync-restored", syncChristmasEffects);
-  document.addEventListener("cloudsync-restored", initCustomSiteThemes);
+  document.addEventListener("cloudsync-restored", syncSiteThemeFromStorage);
+  document.addEventListener("cloudsync-restored", () => {
+    void initCustomCursor();
+  });
+  document.addEventListener("cloudsync-restored", syncChristmasPianoFromStorage);
   store.setupWindowsunshineApp();
 
   // Begin proxy/service-worker bootstrap immediately and expose ensureProxyReady +

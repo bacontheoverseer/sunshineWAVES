@@ -329,9 +329,18 @@ export default function SettingsMenu() {
       const enabled = localStorage.getItem(CHROMEBOOK_MODE_STORAGE_KEY) === "true";
       setChromebookMode(enabled);
       setChromebookModeEnabled(enabled);
+      setTheme(localStorage.getItem("theme") || "default");
+      setCustomThemes(loadCustomSiteThemes());
+      setDarkMode(localStorage.getItem("darkMode") === "true");
+      setCustomCursor(getSavedCustomCursor());
+      setBetaHomepageDecorations(localStorage.getItem("betaHomepageDecorations") === "true");
     };
     window.addEventListener("cloudsync-restored", syncFromStorage);
-    return () => window.removeEventListener("cloudsync-restored", syncFromStorage);
+    document.addEventListener("cloudsync-restored", syncFromStorage);
+    return () => {
+      window.removeEventListener("cloudsync-restored", syncFromStorage);
+      document.removeEventListener("cloudsync-restored", syncFromStorage);
+    };
   }, []);
 
   const save = (key: string, value: string) => {

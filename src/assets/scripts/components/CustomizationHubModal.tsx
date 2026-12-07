@@ -78,14 +78,25 @@ export default function CustomizationHubModal({
       if (e.key === "Escape") onClose();
     };
 
+    const onCloudRestored = () => {
+      setCurrentTheme(localStorage.getItem("theme") || "default");
+      setDarkMode(localStorage.getItem("darkMode") === "true");
+      setCustomThemes(loadCustomSiteThemes());
+      setCoins(getCookieCoins());
+    };
+
     window.addEventListener("cookie-coins-updated", onCoinsUpdate);
     window.addEventListener("sunshine-theme-changed", onThemeChanged);
     window.addEventListener("sunshine-custom-themes-updated", onCustomThemesUpdated);
+    window.addEventListener("cloudsync-restored", onCloudRestored);
+    document.addEventListener("cloudsync-restored", onCloudRestored);
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("cookie-coins-updated", onCoinsUpdate);
       window.removeEventListener("sunshine-theme-changed", onThemeChanged);
       window.removeEventListener("sunshine-custom-themes-updated", onCustomThemesUpdated);
+      window.removeEventListener("cloudsync-restored", onCloudRestored);
+      document.removeEventListener("cloudsync-restored", onCloudRestored);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [isOpen, onClose]);

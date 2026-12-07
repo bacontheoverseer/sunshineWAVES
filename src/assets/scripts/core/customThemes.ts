@@ -359,18 +359,31 @@ export function getCustomThemeDisplayName(themeId: string, themes?: CustomSiteTh
   return found ? `★ ${found.name}` : themeId;
 }
 
-export function initCustomSiteThemes(): void {
+export function syncSiteThemeFromStorage(): void {
   const themes = loadCustomSiteThemes();
   injectCustomSiteThemeStyles(themes);
   try {
-    const current = localStorage.getItem("theme");
-    if (current && current.startsWith("custom:")) {
-      const exists = themes.some((t) => t.id === current);
-      if (exists) {
+    const current = (localStorage.getItem("theme") || "default").trim() || "default";
+    if (typeof document !== "undefined") {
+      if (current === "default") {
+        document.documentElement.removeAttribute("data-theme");
+      } else if (current.startsWith("custom:")) {
+        if (themes.some((t) => t.id === current)) {
+          document.documentElement.setAttribute("data-theme", current);
+        }
+      } else {
         document.documentElement.setAttribute("data-theme", current);
       }
+      const isDark = localStorage.getItem("darkMode") === "true";
+      document.documentElement.classList.toggle("dark-mode", isDark);
     }
+    window.dispatchEvent(new CustomEvent("sunshine-custom-themes-updated", { detail: { themes } }));
+    window.dispatchEvent(new CustomEvent("sunshine-theme-changed", { detail: { theme: current } }));
   } catch {
     // ignore
   }
+}
+
+export function initCustomSiteThemes(): void {
+  syncSiteThemeFromStorage();
 }

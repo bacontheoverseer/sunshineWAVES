@@ -864,6 +864,7 @@ export class CloudSync {
               );
             } catch {}
             document.dispatchEvent(new CustomEvent("cloudsync-restored"));
+            window.dispatchEvent(new CustomEvent("cloudsync-restored"));
             this.updateStatus("synced", "success");
           }
         }

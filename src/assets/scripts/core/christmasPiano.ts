@@ -695,6 +695,24 @@ export function setChristmasMusicVolume(vol: number): void {
   dispatchState();
 }
 
+export function syncChristmasPianoFromStorage(): void {
+  userVolume = readSavedVolume();
+  try {
+    const savedTrack = Number(localStorage.getItem(TRACK_STORAGE_KEY));
+    if (Number.isInteger(savedTrack) && savedTrack >= 0 && savedTrack < CHRISTMAS_TRACKS.length) {
+      trackIndex = savedTrack;
+    }
+  } catch {
+    // ignore
+  }
+  applyMasterVolume();
+  if (isChristmasMusicMuted()) {
+    stopChristmasMusic();
+  } else {
+    dispatchState();
+  }
+}
+
 export function initChristmasPiano(): void {
   if (initialized || typeof window === "undefined") return;
   initialized = true;
