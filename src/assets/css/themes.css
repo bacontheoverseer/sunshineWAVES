@@ -1825,3 +1825,124 @@
 
     --brand-color: #fff0f6;
 }
+
+[data-theme="christmas-red"] {
+    --bg-body: #160508;
+    --bg-body-translucent: #160508d8;
+    --bg-body-grid: #3b0f18;
+    --text-primary: #fff1f2;
+    --text-secondary: #fecdd3;
+    --text-muted: #d68c96;
+    --text-dimmed: #e5a3ac;
+    --text-faint: #a85a66;
+    --text-white: #ffffff;
+    --text-black: #0a0204;
+
+    --bg-surface-0: #1a0609;
+    --bg-surface-1: #22080c;
+    --bg-surface-2: #290a10;
+    --bg-surface-3: #310d14;
+    --bg-surface-4: #3a1018;
+    --bg-surface-5: #43131d;
+    --bg-surface-6: #4d1722;
+    --bg-surface-7: #571b27;
+    --bg-surface-8: #611f2d;
+    --bg-surface-9: #6b2333;
+    --bg-surface-10: #78293a;
+    --bg-surface-hover: #882f42;
+    --bg-surface-active: #99354a;
+
+    --border-transparent: #ffffff00;
+    --border-subtle: #fda4af1a;
+    --border-faint: #fda4af2e;
+    --border-light: #7f1d1d99;
+    --border-medium: #991b1b;
+    --border-notification: #450a0acc;
+    --border-notification-unread: #f8717188;
+    --border-dashed: #fda4af44;
+    --border-dashed-hover: #fda4af77;
+    --border-focus: #f87171;
+
+    --hover-bg: #f8717122;
+    --hover-bg-light: #f8717118;
+    --hover-bg-faint: #f871710d;
+    --hover-bg-toast: #f8717128;
+    --active-bg: #ef444433;
+    --active-bg-subtle: #ef444412;
+
+    --color-icon: #fecdd3;
+    --color-icon-muted: #e5a3ac;
+    --color-icon-dim: #c97a86;
+    --color-disabled: #6b2c36;
+    --color-tab: #fda4af;
+    --color-tab-active: #ffffff;
+    --color-link: #fda4af;
+    --color-link-hover: #ffffff;
+    --color-label: #fecdd3;
+    --color-sublabel: #d68c96;
+    --color-info: #c97a86;
+    --color-footer: #c97a86;
+    --color-version: #a85a66;
+    --color-result: #fecdd3;
+    --color-result-icon: #f87171;
+    --color-bookmark-name: inherit;
+    --color-close-btn: #fecdd3;
+    --color-chevron: #e5a3ac;
+    --color-summary: #d68c96;
+    --color-changes: #d68c96;
+    --color-changes-bullet: #facc15;
+    --color-loading-text: #fff1f2;
+
+    --btn-primary-bg: #dc2626;
+    --btn-primary-bg-hover: #ef4444;
+    --btn-primary-text: #ffffff;
+    --accent-color: #ef4444;
+
+    --skeleton-from: #22080c;
+    --skeleton-via: #4d1722;
+    --skeleton-to: #22080c;
+    --skeleton-alt-from: #1a0609;
+    --skeleton-alt-via: #3a1018;
+    --skeleton-alt-to: #1a0609;
+
+    --search-glow-border: rgba(248, 113, 113, 0.55);
+    --search-glow-bg: rgba(239, 68, 68, 0.14);
+    --search-inset-bg: #260a10;
+    --search-inset-bg-focus: #360f17;
+
+    --split-divider-bg: #160508;
+    --split-border: #5c1925;
+    --split-focus-border: #ef4444;
+    --split-indicator: #ef4444e5;
+
+    --notif-dot-feature: #4ade80;
+    --notif-dot-update: #facc15;
+    --notif-dot-announcement: #f87171;
+    --notif-dot-bug-fix: #ef4444;
+    --notif-badge-bg: #dc2626;
+    --notif-badge-text: #fff1f2;
+    --notif-title: #fff1f2;
+    --notif-type: #e5a3ac;
+    --notif-date: #c97a86;
+
+    --toast-bg: #22080ce6;
+    --toast-text: #fff1f2;
+    --toast-border: #f8717144;
+    --toast-btn-bg: rgba(239, 68, 68, 0.18);
+    --toast-btn-border: rgba(248, 113, 113, 0.35);
+    --toast-btn-hover-bg: rgba(239, 68, 68, 0.28);
+    --toast-danger-bg: rgba(220, 38, 38, 0.25);
+    --toast-danger-border: rgba(248, 113, 113, 0.5);
+    --toast-danger-text: #fca5a5;
+    --toast-danger-hover-bg: rgba(220, 38, 38, 0.38);
+
+    --game-card-bg: #22080c;
+    --game-card-overlay: #160508cc;
+    --game-info-text: #fff1f2;
+    --game-cover-brightness: 0.85;
+    --game-no-cover-line: #7f1d1d;
+    --game-search-icon: #d68c9699;
+    --game-search-icon-focus: #fecdd3cc;
+
+    --brand-color: #fff1f2;
+}

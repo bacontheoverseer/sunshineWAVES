@@ -6,6 +6,7 @@ import { initClickParticles } from "./core/particles.ts";
 import { syncAdFreeDomClass } from "./core/cookieCoins.ts";
 import { startAchievementWatcher } from "./core/achievements.ts";
 import { initCustomCursor } from "./features/customCursors.ts";
+import { initChristmasEvent, syncChristmasEffects } from "./core/christmasEvent.ts";
 import "../css/themes.css";
 import "../css/index.css";
 import "../css/tabs.css";
@@ -60,6 +61,7 @@ function scheduleIdleLoad(callback: () => void) {
 
 document.addEventListener("DOMContentLoaded", () => {
   initCustomCursor();
+  initChristmasEvent();
   try {
     const nav = navigator as Navigator & { deviceMemory?: number };
     const isReducedMotion =
@@ -78,6 +80,7 @@ document.addEventListener("DOMContentLoaded", () => {
   syncAdFreeDomClass();
   startAchievementWatcher();
   document.addEventListener("cloudsync-restored", syncAdFreeDomClass);
+  document.addEventListener("cloudsync-restored", syncChristmasEffects);
   store.setupWindowsunshineApp();
 
   // Begin proxy/service-worker bootstrap immediately and expose ensureProxyReady +

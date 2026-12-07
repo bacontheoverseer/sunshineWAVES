@@ -16,6 +16,11 @@ import {
   applyCustomCursor,
   getSavedCustomCursor,
 } from "../features/customCursors.ts";
+import {
+  CHRISTMAS_RED_THEME_ID,
+  hasChristmasPerk,
+  isChristmasSeason,
+} from "../core/christmasEvent.ts";
 
 interface SelectorProps {
   label: string;
@@ -281,9 +286,27 @@ export default function SettingsMenu() {
       }, 120);
     };
     document.addEventListener("openSettingsCursors", onOpenCursors);
+    const onOpenThemes = () => {
+      setActiveTab("appearance");
+      if (!isOpen && !isClosing) {
+        setIsOpen(true);
+        const icon = document.querySelector("#settings i.settings");
+        if (icon) icon.classList.add("active-icon");
+        const overlay = document.getElementById("overlay");
+        if (overlay) overlay.classList.add("show");
+      }
+      window.setTimeout(() => {
+        document.getElementById("site-theme-settings-item")?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
+      }, 120);
+    };
+    document.addEventListener("openSettingsThemes", onOpenThemes);
     return () => {
       document.removeEventListener("openSettingsLegal", onOpenLegal);
       document.removeEventListener("openSettingsCursors", onOpenCursors);
+      document.removeEventListener("openSettingsThemes", onOpenThemes);
     };
   }, [isOpen, isClosing]);
 
@@ -491,6 +514,9 @@ export default function SettingsMenu() {
     "kanagawa",
     "solarized",
     "sakura",
+    ...(hasChristmasPerk("christmas_red_theme") || isChristmasSeason()
+      ? [CHRISTMAS_RED_THEME_ID]
+      : []),
   ];
 
   const activeLegalSections = legalDoc === "privacy" ? PRIVACY_SECTIONS : TERMS_SECTIONS;
@@ -615,7 +641,7 @@ export default function SettingsMenu() {
           <div
             class={`tab-content${activeTab === "appearance" ? " active" : ""}`}
           >
-            <div class="settings-item">
+            <div class="settings-item" id="site-theme-settings-item">
               <label>theme</label>
               <p>change the look and feel of Operation Cookie.</p>
               <Selector
@@ -625,7 +651,21 @@ export default function SettingsMenu() {
                 isOpen={openSelector}
                 onOpen={setOpenSelector}
                 onClose={() => setOpenSelector(null)}
-                onChange={(v) => handleSetting("theme", v, setTheme)}
+                onChange={(v) => {
+                  if (v === CHRISTMAS_RED_THEME_ID && !hasChristmasPerk("christmas_red_theme")) {
+                    window.showToast?.(
+                      "info",
+                      "unlock christmas-red in the holiday seasonal shop with candy canes!",
+                      "candy-cane",
+                    );
+                    toggleMenu();
+                    window.setTimeout(() => {
+                      document.dispatchEvent(new CustomEvent("openChristmasShop"));
+                    }, 120);
+                    return;
+                  }
+                  handleSetting("theme", v, setTheme);
+                }}
               />
             </div>
             <div class="settings-item">

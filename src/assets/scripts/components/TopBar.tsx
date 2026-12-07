@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "preact/hooks";
 import { formatCookieCoins, getCookieCoins, isCookieMasterActive } from "../core/cookieCoins.ts";
+import { getCandyCanes, isChristmasSeason } from "../core/christmasEvent.ts";
 import { isChromebookModeEnabled } from "../core/chromebookMode.ts";
 import {
   type ProfileCustomization,
@@ -27,6 +28,8 @@ function readAuthUsername(): string {
 
 export default function TopBar() {
   const [coins, setCoins] = useState<number>(() => getCookieCoins());
+  const [candyCanes, setCandyCanes] = useState<number>(() => getCandyCanes());
+  const showChristmasShop = isChristmasSeason();
   const [masterActive, setMasterActive] = useState<boolean>(() =>
     isCookieMasterActive()
   );
@@ -63,6 +66,9 @@ export default function TopBar() {
     if (initialUser) {
       void syncProfile(initialUser, true);
     }
+    const onCandyUpdate = () => setCandyCanes(getCandyCanes());
+    window.addEventListener("candy-canes-updated", onCandyUpdate);
+    document.addEventListener("cloudsync-restored", onCandyUpdate);
 
     const onCoins = (e?: Event) => {
       const detailBal = (e as CustomEvent<{ balance?: number }> | undefined)?.detail?.balance;
@@ -249,6 +255,28 @@ export default function TopBar() {
           <i class="fa-solid fa-cookie-bite"></i>
           <span>shop · {formatCookieCoins(coins)}</span>
         </a>
+        {showChristmasShop && (
+          <a
+            href="#"
+            id="seasonal-shop-btn"
+            class="text-icon-btn"
+            title={`Christmas Seasonal Shop — ${candyCanes.toLocaleString()} Candy Canes`}
+            style={{
+              fontSize: "13px",
+              padding: "10px 14px",
+              borderColor: "rgba(248, 113, 113, 0.45)",
+              background: "rgba(220, 38, 38, 0.16)",
+              color: "#fecaca",
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              document.dispatchEvent(new CustomEvent("openChristmasShop"));
+            }}
+          >
+            <i class="fa-solid fa-candy-cane" style={{ color: "#f87171" }}></i>
+            <span>seasonal · {candyCanes.toLocaleString()}</span>
+          </a>
+        )}
       </div>
       <div id="top-right-stuff">
         <div

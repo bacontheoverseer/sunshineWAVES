@@ -6809,6 +6809,21 @@ export default function ChatModal() {
               <button
                 type="button"
                 class="chat-header-btn is-compact"
+                title="Site Themes — Change your Operation Cookie theme"
+                onClick={() => {
+                  setIsOpen(false);
+                  window.setTimeout(() => {
+                    document.dispatchEvent(new CustomEvent("openSettingsThemes"));
+                  }, 120);
+                }}
+              >
+                <i class="fa-solid fa-palette" style={{ color: "#f87171" }}></i>
+                <span>themes</span>
+              </button>
+
+              <button
+                type="button"
+                class="chat-header-btn is-compact"
                 title="Custom Cursors — Pick a custom pointer style"
                 onClick={() => {
                   setIsOpen(false);

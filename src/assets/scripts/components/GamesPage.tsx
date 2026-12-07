@@ -7,6 +7,11 @@ import { attachSearchLight } from "../core/searchLight.ts";
 import { useChromebookMode } from "../core/chromebookMode.ts";
 import { addCookieCoins } from "../core/cookieCoins.ts";
 import {
+  awardChristmasGameLaunch,
+  isChristmasGameName,
+  isChristmasSeason,
+} from "../core/christmasEvent.ts";
+import {
   getFavoriteGames,
   normalizeGameKey,
   toggleFavoriteGame,
@@ -157,6 +162,31 @@ const GameCard = memo(function GameCard({
       <div
         class={`game-cover${!loaded && !errored ? " skeleton" : ""}${errored ? " no-cover" : ""}${loaded && !errored ? " loaded" : ""}`}
       >
+        {isChristmasSeason() && isChristmasGameName(game.name) && (
+          <span
+            title="Christmas Game — Play to earn Candy Canes!"
+            style={{
+              position: "absolute",
+              top: "7px",
+              right: "7px",
+              zIndex: 3,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+              padding: "2px 7px",
+              borderRadius: "999px",
+              background: "rgba(185, 28, 28, 0.9)",
+              border: "1px solid rgba(252, 165, 165, 0.55)",
+              color: "#fff1f2",
+              fontSize: "10px",
+              fontWeight: 700,
+              pointerEvents: "none",
+            }}
+          >
+            <i class="fa-solid fa-candy-cane" style={{ color: "#fca5a5" }}></i>
+            <span>+canes</span>
+          </span>
+        )}
         {imgSrc && !errored && (
           <img
             loading="lazy"
@@ -529,10 +559,15 @@ export default function GamesPage() {
 
     if (gameIcon) gameIcon.addEventListener("click", onGameIconClick);
     if (brand) brand.addEventListener("click", onBrandClick);
+    const onFilterChristmas = () => {
+      setSearch("christmas");
+    };
+    window.addEventListener("sunshine:filter-christmas-games", onFilterChristmas);
 
     return () => {
       if (gameIcon) gameIcon.removeEventListener("click", onGameIconClick);
       if (brand) brand.removeEventListener("click", onBrandClick);
+      window.removeEventListener("sunshine:filter-christmas-games", onFilterChristmas);
     };
   }, [show, hide, toggle]);
 
@@ -546,6 +581,7 @@ export default function GamesPage() {
 
   const handlePlay = useCallback(
     async (game: GameEntry) => {
+      awardChristmasGameLaunch(game.name);
       if (game.isExternal) {
         window.open(game.gameUrl, "_blank");
       } else if ((window as any).sunshineApp?.handleSearch) {
@@ -560,6 +596,7 @@ export default function GamesPage() {
     async (game: GameEntry, e: MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      awardChristmasGameLaunch(game.name);
       if (!game.isExternal && (window as any).sunshineApp?.handleSearch) {
         hide();
         await (window as any).sunshineApp.handleSearch(game.gameUrl, game.name, getPlayIconUrl(game.coverUrl));

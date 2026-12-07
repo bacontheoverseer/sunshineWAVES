@@ -7,6 +7,8 @@ import Bookmarks from "./components/Bookmarks.tsx";
 import Footer from "./components/Footer.tsx";
 import TopBar from "./components/TopBar.tsx";
 import { isChromebookModeEnabled } from "./core/chromebookMode.ts";
+import { isChristmasSeason } from "./core/christmasEvent.ts";
+import ChristmasShopModal from "./components/ChristmasShopModal.tsx";
 
 const loadGamesPage = () => import("./components/GamesPage.tsx");
 const loadAppsPage = () => import("./components/AppsPage.tsx");
@@ -364,6 +366,7 @@ export default function App() {
         </Suspense>
       )}
       <div id="overlay" class="overlay" />
+      {isChristmasSeason() && <ChristmasShopModal />}
       {mountStreamWatcher && (
         <Suspense fallback={null}>
           <StreamWatcherOverlay />
