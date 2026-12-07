@@ -1,7 +1,16 @@
-import { useCallback, useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { formatCookieCoins, getCookieCoins, isCookieMasterActive } from "../core/cookieCoins.ts";
 import { getCandyCanes, isChristmasSeason } from "../core/christmasEvent.ts";
-import { isChristmasMusicMuted, toggleChristmasMusic } from "../core/christmasPiano.ts";
+import {
+  type ChristmasMusicState,
+  getChristmasMusicState,
+  getChristmasTracks,
+  nextChristmasTrack,
+  prevChristmasTrack,
+  selectChristmasTrack,
+  setChristmasMusicVolume,
+  toggleChristmasMusic,
+} from "../core/christmasPiano.ts";
 import { isChromebookModeEnabled } from "../core/chromebookMode.ts";
 import {
   type ProfileCustomization,
@@ -30,7 +39,9 @@ function readAuthUsername(): string {
 export default function TopBar() {
   const [coins, setCoins] = useState<number>(() => getCookieCoins());
   const [candyCanes, setCandyCanes] = useState<number>(() => getCandyCanes());
-  const [musicMuted, setMusicMuted] = useState<boolean>(() => isChristmasMusicMuted());
+  const [musicState, setMusicState] = useState<ChristmasMusicState>(() => getChristmasMusicState());
+  const [musicPlayerOpen, setMusicPlayerOpen] = useState<boolean>(false);
+  const musicPlayerWrapRef = useRef<HTMLDivElement | null>(null);
   const showChristmasShop = isChristmasSeason();
   const [masterActive, setMasterActive] = useState<boolean>(() =>
     isCookieMasterActive()
@@ -69,7 +80,7 @@ export default function TopBar() {
       void syncProfile(initialUser, true);
     }
     const onCandyUpdate = () => setCandyCanes(getCandyCanes());
-    const onMusicState = () => setMusicMuted(isChristmasMusicMuted());
+    const onMusicState = () => setMusicState(getChristmasMusicState());
     window.addEventListener("candy-canes-updated", onCandyUpdate);
     window.addEventListener("christmas-music-state", onMusicState);
     document.addEventListener("cloudsync-restored", onCandyUpdate);
@@ -167,6 +178,25 @@ export default function TopBar() {
       window.removeEventListener("sunshine-chat-event", onSseChat);
     };
   }, [syncProfile]);
+
+  useEffect(() => {
+    if (!musicPlayerOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (musicPlayerWrapRef.current && target && !musicPlayerWrapRef.current.contains(target)) {
+        setMusicPlayerOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMusicPlayerOpen(false);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [musicPlayerOpen]);
 
   const displayName = username ? custom?.displayName?.trim() || username : "cloud sync";
   const nameplateClass =
@@ -285,31 +315,290 @@ export default function TopBar() {
           </a>
         )}
         {showChristmasShop && (
-          <a
-            href="#"
-            id="christmas-music-toggle-btn"
-            class="text-icon-btn"
-            title={musicMuted ? "Play soft Christmas piano music" : "Mute Christmas piano music"}
-            style={{
-              fontSize: "13px",
-              padding: "10px 12px",
-              borderColor: musicMuted ? "rgba(255,255,255,0.12)" : "rgba(251, 191, 36, 0.42)",
-              background: musicMuted ? "rgba(255,255,255,0.04)" : "rgba(251, 191, 36, 0.14)",
-              color: musicMuted ? "var(--text-muted, #94a3b8)" : "#fde68a",
-            }}
-            onClick={(e) => {
-              e.preventDefault();
-              const playing = toggleChristmasMusic();
-              setMusicMuted(!playing);
-              window.showToast?.(
-                "info",
-                playing ? "christmas piano music on" : "christmas piano music muted",
-                playing ? "music" : "volume-xmark",
-              );
-            }}
+          <div
+            ref={musicPlayerWrapRef}
+            style={{ position: "relative", display: "inline-flex", alignItems: "center" }}
           >
-            <i class={`fa-solid ${musicMuted ? "fa-volume-xmark" : "fa-music"}`}></i>
-          </a>
+            <a
+              href="#"
+              id="christmas-music-toggle-btn"
+              class="text-icon-btn"
+              title={`Christmas Piano Player — ${musicState.track.title}`}
+              style={{
+                fontSize: "13px",
+                padding: "10px 12px",
+                borderColor: musicState.muted
+                  ? "rgba(255,255,255,0.12)"
+                  : "rgba(251, 191, 36, 0.45)",
+                background: musicPlayerOpen
+                  ? "rgba(251, 191, 36, 0.24)"
+                  : musicState.muted
+                    ? "rgba(255,255,255,0.04)"
+                    : "rgba(251, 191, 36, 0.14)",
+                color: musicState.muted ? "var(--text-muted, #94a3b8)" : "#fde68a",
+              }}
+              onClick={(e) => {
+                e.preventDefault();
+                setMusicPlayerOpen((v) => !v);
+              }}
+            >
+              <i class={`fa-solid ${musicState.muted ? "fa-volume-xmark" : "fa-music"}`}></i>
+            </a>
+
+            {musicPlayerOpen && (
+              <div
+                style={{
+                  position: "fixed",
+                  top: "64px",
+                  left: "18px",
+                  width: "min(310px, calc(100vw - 32px))",
+                  zIndex: 10040,
+                  borderRadius: "16px",
+                  padding: "14px",
+                  background: "var(--bg-surface-2, #121016)",
+                  border: "1px solid rgba(251, 191, 36, 0.3)",
+                  boxShadow: "0 18px 48px rgba(0, 0, 0, 0.65)",
+                  color: "var(--text-primary, #f8fafc)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "12px",
+                }}
+              >
+                {/* Header / Now Playing */}
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "9px", minWidth: 0 }}>
+                    <div
+                      style={{
+                        width: "34px",
+                        height: "34px",
+                        borderRadius: "10px",
+                        background: "linear-gradient(135deg, rgba(220,38,38,0.28), rgba(251,191,36,0.26))",
+                        border: "1px solid rgba(251,191,36,0.35)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        color: "#fde68a",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <i class="fa-solid fa-music"></i>
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontSize: "13px",
+                          fontWeight: 700,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {musicState.track.title}
+                      </div>
+                      <div style={{ fontSize: "11px", color: "var(--text-muted, #94a3b8)" }}>
+                        {musicState.track.subtitle}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close music player"
+                    onClick={() => setMusicPlayerOpen(false)}
+                    style={{
+                      width: "26px",
+                      height: "26px",
+                      borderRadius: "8px",
+                      border: "1px solid var(--border-subtle, rgba(255,255,255,0.1))",
+                      background: "transparent",
+                      color: "var(--text-muted, #94a3b8)",
+                      cursor: "pointer",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <i class="fa-solid fa-xmark"></i>
+                  </button>
+                </div>
+
+                {/* Progress Bar */}
+                <div
+                  style={{
+                    height: "4px",
+                    borderRadius: "999px",
+                    background: "rgba(255,255,255,0.1)",
+                    overflow: "hidden",
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${Math.round(musicState.progress * 100)}%`,
+                      height: "100%",
+                      background: "linear-gradient(90deg, #f87171, #fbbf24)",
+                      transition: "width 0.35s linear",
+                    }}
+                  />
+                </div>
+
+                {/* Transport Controls: Last Song / Play-Pause / Next Song */}
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "12px",
+                  }}
+                >
+                  <button
+                    type="button"
+                    title="Last song"
+                    onClick={() => {
+                      prevChristmasTrack();
+                      setMusicState(getChristmasMusicState());
+                    }}
+                    style={{
+                      width: "36px",
+                      height: "36px",
+                      borderRadius: "50%",
+                      border: "1px solid var(--border-subtle, rgba(255,255,255,0.12))",
+                      background: "var(--bg-surface-5, rgba(255,255,255,0.06))",
+                      color: "var(--text-primary, #f8fafc)",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <i class="fa-solid fa-backward-step"></i>
+                  </button>
+
+                  <button
+                    type="button"
+                    title={musicState.playing ? "Pause" : "Play"}
+                    onClick={() => {
+                      toggleChristmasMusic();
+                      setMusicState(getChristmasMusicState());
+                    }}
+                    style={{
+                      width: "44px",
+                      height: "44px",
+                      borderRadius: "50%",
+                      border: "none",
+                      background: "linear-gradient(135deg, #ef4444, #f59e0b)",
+                      color: "#ffffff",
+                      fontSize: "15px",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      boxShadow: "0 6px 18px rgba(239, 68, 68, 0.35)",
+                    }}
+                  >
+                    <i class={`fa-solid ${musicState.playing ? "fa-pause" : "fa-play"}`}></i>
+                  </button>
+
+                  <button
+                    type="button"
+                    title="Next song"
+                    onClick={() => {
+                      nextChristmasTrack();
+                      setMusicState(getChristmasMusicState());
+                    }}
+                    style={{
+                      width: "36px",
+                      height: "36px",
+                      borderRadius: "50%",
+                      border: "1px solid var(--border-subtle, rgba(255,255,255,0.12))",
+                      background: "var(--bg-surface-5, rgba(255,255,255,0.06))",
+                      color: "var(--text-primary, #f8fafc)",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <i class="fa-solid fa-forward-step"></i>
+                  </button>
+                </div>
+
+                {/* Soft Volume Slider */}
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <i
+                    class={`fa-solid ${musicState.volume <= 0.01 || musicState.muted ? "fa-volume-xmark" : "fa-volume-low"}`}
+                    style={{ fontSize: "12px", color: "var(--text-muted, #94a3b8)", width: "16px" }}
+                  ></i>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(musicState.volume * 100)}
+                    onInput={(e) => {
+                      const pct = Number((e.target as HTMLInputElement).value);
+                      setChristmasMusicVolume(pct / 100);
+                      setMusicState(getChristmasMusicState());
+                    }}
+                    style={{ flex: 1, accentColor: "#fbbf24", cursor: "pointer" }}
+                  />
+                  <span style={{ fontSize: "11px", color: "var(--text-muted, #94a3b8)", width: "30px", textAlign: "right" }}>
+                    {Math.round(musicState.volume * 100)}%
+                  </span>
+                </div>
+
+                {/* Tracklist */}
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "4px",
+                    borderTop: "1px solid var(--border-subtle, rgba(255,255,255,0.08))",
+                    paddingTop: "8px",
+                  }}
+                >
+                  {getChristmasTracks().map((t, idx) => {
+                    const isActive = idx === musicState.trackIndex;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          selectChristmasTrack(idx, true);
+                          setMusicState(getChristmasMusicState());
+                        }}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: "8px",
+                          padding: "6px 8px",
+                          borderRadius: "8px",
+                          border: isActive
+                            ? "1px solid rgba(251, 191, 36, 0.35)"
+                            : "1px solid transparent",
+                          background: isActive ? "rgba(251, 191, 36, 0.12)" : "transparent",
+                          color: isActive ? "#fde68a" : "var(--text-secondary, #cbd5e1)",
+                          fontSize: "12px",
+                          fontWeight: isActive ? 700 : 500,
+                          cursor: "pointer",
+                          textAlign: "left",
+                        }}
+                      >
+                        <span
+                          style={{
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {idx + 1}. {t.title}
+                        </span>
+                        {isActive && musicState.playing && (
+                          <i class="fa-solid fa-volume-high" style={{ fontSize: "10px", color: "#fbbf24" }}></i>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </div>
       <div id="top-right-stuff">
