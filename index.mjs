@@ -8315,10 +8315,45 @@ app.get("/api/admin/user-lookup", verifyAdmin, async (req, res) => {
       : staffModerators.has(userLower)
         ? "mod"
         : "member";
+    ensureAccountMetaLoaded();
     let onlineCount = 0;
+    const ipRecords = new Map(); // ip -> { ip, deviceName, browser, lastSeenAt }
+    const addIpRecord = (ip, deviceName, browser, lastSeenAt) => {
+      const cleanIp = String(ip || "").trim();
+      if (!cleanIp || cleanIp === "unknown") return;
+      const prev = ipRecords.get(cleanIp);
+      const ts = Number(lastSeenAt) || 0;
+      if (!prev || ts >= (prev.lastSeenAt || 0)) {
+        ipRecords.set(cleanIp, {
+          ip: cleanIp,
+          deviceName: deviceName || prev?.deviceName || "",
+          browser: browser || prev?.browser || "",
+          lastSeenAt: Math.max(ts, prev?.lastSeenAt || 0),
+        });
+      }
+    };
+
     for (const [, c] of liveClients.entries()) {
-      if ((c.username || "").toLowerCase() === userLower) onlineCount++;
+      if ((c.username || "").toLowerCase() === userLower) {
+        onlineCount++;
+        addIpRecord(c.ip, "", "", c.lastSeen || Date.now());
+      }
     }
+    for (const [, hb] of httpHeartbeats.entries()) {
+      if ((hb?.username || "").toLowerCase() === userLower) {
+        addIpRecord(hb.ip, "", "", hb.lastSeen || Date.now());
+      }
+    }
+    const savedSessions = userDeviceSessionsMap.get(userLower) || [];
+    for (const s of savedSessions) {
+      addIpRecord(s?.ip, s?.deviceName, s?.browser, s?.lastSeenAt || s?.createdAt || 0);
+    }
+
+    const knownIps = Array.from(ipRecords.values())
+      .sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0))
+      .slice(0, 8);
+    const lastIp = knownIps[0]?.ip || "";
+
     const pendingMap = getPendingCoinGrantsObj();
     const pendingCoins = Array.isArray(pendingMap[userLower])
       ? pendingMap[userLower].reduce((sum, g) => sum + (Number(g?.amount) || 0), 0)
@@ -8330,6 +8365,8 @@ app.get("/api/admin/user-lookup", verifyAdmin, async (req, res) => {
       username: userRec?.username || rawUsername,
       role,
       onlineCount,
+      lastIp,
+      knownIps,
       cookieMaster: activeMaster
         ? {
             active: true,

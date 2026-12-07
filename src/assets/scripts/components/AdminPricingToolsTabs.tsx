@@ -33,6 +33,8 @@ interface UserLookupResult {
   username: string;
   role: string;
   onlineCount: number;
+  lastIp?: string;
+  knownIps?: Array<{ ip: string; deviceName?: string; browser?: string; lastSeenAt?: number }>;
   cookieMaster: { active: boolean; expiresAt: number; tierName: string };
   timedOutUntil: number;
   shadowbanned: boolean;
@@ -869,6 +871,45 @@ export function AdminToolsTab({
               {lookupResult.shadowbanned ? " • SHADOWBANNED" : ""}
               {lookupResult.timedOutUntil > Date.now() ? " • TIMED OUT" : ""}
             </div>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", color: "var(--color-sublabel)" }}>
+              <span>last ip:</span>
+              <code
+                style={{
+                  padding: "2px 7px",
+                  borderRadius: "6px",
+                  background: "var(--bg-surface-2, rgba(255,255,255,0.06))",
+                  color: lookupResult.lastIp ? "#7dd3fc" : "var(--color-sublabel)",
+                  fontSize: "11.5px",
+                }}
+              >
+                {lookupResult.lastIp || "not recorded yet"}
+              </code>
+              {lookupResult.lastActiveAt > 0 && (
+                <span style={{ fontSize: "11px" }}>
+                  • last seen {new Date(lookupResult.lastActiveAt).toLocaleString()}
+                </span>
+              )}
+            </div>
+            {Array.isArray(lookupResult.knownIps) && lookupResult.knownIps.length > 1 && (
+              <div style={{ fontSize: "11px", color: "var(--color-sublabel)", display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                <span>other ips:</span>
+                {lookupResult.knownIps.slice(1).map((entry) => (
+                  <code
+                    key={entry.ip}
+                    title={[entry.deviceName, entry.browser].filter(Boolean).join(" · ")}
+                    style={{
+                      padding: "1px 6px",
+                      borderRadius: "5px",
+                      background: "rgba(255,255,255,0.05)",
+                      color: "var(--text-secondary, #cbd5e1)",
+                    }}
+                  >
+                    {entry.ip}
+                    {entry.deviceName ? ` (${entry.deviceName})` : ""}
+                  </code>
+                ))}
+              </div>
+            )}
             {lookupResult.found && (
               <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginTop: "4px" }}>
                 <button
