@@ -155,7 +155,12 @@ function _initSettings(): void {
     const IDB_EXPORT_SKIP = new Set([
       "workbox-expiration",
       "sunshine-device-db",
+      "$scramjet",
       "__scramjet",
+      "__op",
+      "__uv",
+      "__baremux",
+      "$baremux",
     ]);
     if ("indexedDB" in window && typeof indexedDB.databases === "function") {
       const dbs = await indexedDB.databases();
@@ -303,7 +308,19 @@ function _initSettings(): void {
         }
       }
 
-      const dbNames = Object.keys(importedData.indexedDB);
+      const IDB_IMPORT_SKIP = new Set([
+        "workbox-expiration",
+        "sunshine-device-db",
+        "$scramjet",
+        "__scramjet",
+        "__op",
+        "__uv",
+        "__baremux",
+        "$baremux",
+      ]);
+      const dbNames = Object.keys(importedData.indexedDB).filter(
+        (name) => !IDB_IMPORT_SKIP.has(name),
+      );
       if (dbNames.length > 0) {
         let dbIndex = 0;
         await Promise.all(
@@ -488,7 +505,19 @@ function _initSettings(): void {
               }
             }
 
-            const dbNames = Object.keys(importedData.indexedDB);
+            const IDB_IMPORT_SKIP = new Set([
+        "workbox-expiration",
+        "sunshine-device-db",
+        "$scramjet",
+        "__scramjet",
+        "__op",
+        "__uv",
+        "__baremux",
+        "$baremux",
+      ]);
+      const dbNames = Object.keys(importedData.indexedDB).filter(
+        (name) => !IDB_IMPORT_SKIP.has(name),
+      );
             if (dbNames.length > 0) {
               await Promise.all(
                 dbNames.map(async (dbName) => {

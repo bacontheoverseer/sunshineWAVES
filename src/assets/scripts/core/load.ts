@@ -108,6 +108,48 @@ function hasAllScramjetStores(db: IDBDatabase): boolean {
   return SCRAMJET_IDB_STORES.every((store) => db.objectStoreNames.contains(store));
 }
 
+const PROXY_IDB_NAMES = new Set(["$scramjet", "__op", "__uv"]);
+
+function healUltravioletIdb(): void {
+  if (typeof indexedDB === "undefined") return;
+  for (const dbName of ["__op", "__uv"]) {
+    try {
+      const req = indexedDB.open(dbName);
+      let newlyCreated = false;
+      req.onupgradeneeded = () => {
+        newlyCreated = true;
+        try {
+          const db = req.result;
+          if (db && !db.objectStoreNames.contains("cookies")) {
+            db.createObjectStore("cookies", { keyPath: "id" }).createIndex("path", "path");
+          }
+        } catch {}
+      };
+      req.onsuccess = () => {
+        try {
+          const db = req.result;
+          if (!db) return;
+          let valid = db.objectStoreNames.contains("cookies");
+          if (valid && !newlyCreated) {
+            try {
+              const store = db.transaction("cookies", "readonly").objectStore("cookies");
+              valid = store.keyPath === "id" && store.indexNames.contains("path");
+            } catch {
+              valid = false;
+            }
+          }
+          db.close();
+          if (!valid) {
+            try {
+              indexedDB.deleteDatabase(dbName);
+            } catch {}
+          }
+        } catch {}
+      };
+    } catch {}
+  }
+}
+
 function installPageScramjetIdbGuard(): void {
   if (_pageIdbGuardInstalled) return;
   if (typeof IDBFactory === "undefined" || !IDBFactory.prototype?.open) return;
@@ -118,7 +160,7 @@ function installPageScramjetIdbGuard(): void {
     version?: number,
   ) {
     const req =
-      version !== undefined
+      version !== undefined && !(PROXY_IDB_NAMES.has(name) && version === 1)
         ? origOpen.call(this, name, version)
         : origOpen.call(this, name);
     if (name === "$scramjet") {
@@ -216,7 +258,7 @@ function probeScramjetIdb(timeoutMs = 1200): Promise<"ok" | "heal" | "timeout"> 
       req.onsuccess = () => {
         try {
           const db = req.result;
-          const valid = db.version === 1 && hasAllScramjetStores(db);
+          const valid = db.version >= 1 && hasAllScramjetStores(db);
           try {
             db.close();
           } catch {}
@@ -378,6 +420,8 @@ export async function ensureScramjetReady(): Promise<void> {
 }
 
 {
+  installPageScramjetIdbGuard();
+  healUltravioletIdb();
   const w = window as unknown as Record<string, unknown>;
   w["ensureScramjetReady"] = ensureScramjetReady;
   if (localStorage.getItem("backend") !== "ultraviolet") {

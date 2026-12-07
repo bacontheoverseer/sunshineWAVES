@@ -595,10 +595,20 @@ export class CloudSync {
     if (!("indexedDB" in window) || typeof indexedDB.databases !== "function") {
       return hashes;
     }
+    const IDB_HASH_SKIP = new Set([
+      "workbox-expiration",
+      "sunshine-device-db",
+      "$scramjet",
+      "__scramjet",
+      "__op",
+      "__uv",
+      "__baremux",
+      "$baremux",
+    ]);
     try {
       const dbs = await indexedDB.databases();
       for (const dbInfo of dbs) {
-        if (!dbInfo.name) continue;
+        if (!dbInfo.name || IDB_HASH_SKIP.has(dbInfo.name)) continue;
         try {
           const db = await new Promise<IDBDatabase>((resolve, reject) => {
             const req = indexedDB.open(dbInfo.name!);

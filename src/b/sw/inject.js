@@ -1,4 +1,5 @@
 const SHARED_SCRIPT = `<script>(function(){var _cs=document.currentScript;if(_cs&&_cs.parentNode)_cs.parentNode.removeChild(_cs);
+  try{if(typeof IDBFactory!=='undefined'&&IDBFactory.prototype&&IDBFactory.prototype.open){var _o=IDBFactory.prototype.open;IDBFactory.prototype.open=function(n,v){if((n==='$scramjet'||n==='__op'||n==='__uv')&&v===1)return _o.call(this,n);return _o.apply(this,arguments)};}}catch(e){}
   var P='${MOCHI_PREFIX}',U='${UV_PREFIX}',S=${isScramjet||false},V=${isUltraviolet||false},K='q7Zx!9pL';
   var X=function(s){var o='';for(var i=0;i<s.length;i++)o+=String.fromCharCode(s.charCodeAt(i)^K.charCodeAt(i%K.length));return o;};
   var D=function(h){
