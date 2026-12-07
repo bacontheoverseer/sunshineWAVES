@@ -76,8 +76,123 @@ export default function ProfileCustomizerModal({
   onClose,
 }: ProfileCustomizerModalProps) {
   const [tab, setTab] = useState<
-    "profile" | "decoration" | "effect" | "nameplate" | "frame"
+    "profile" | "decoration" | "effect" | "nameplate" | "frame" | "standing" | "devices"
   >("profile");
+  const [standingData, setStandingData] = useState<{
+    score: number;
+    tier: string;
+    label: string;
+    color: string;
+    events: Array<{
+      id: string;
+      type: string;
+      delta: number;
+      reason: string;
+      by: string;
+      createdAt: number;
+    }>;
+  } | null>(null);
+  const [standingLoading, setStandingLoading] = useState(false);
+  const [devicesList, setDevicesList] = useState<
+    Array<{
+      sessionId: string;
+      deviceName: string;
+      browser: string;
+      ip: string;
+      createdAt: number;
+      lastSeenAt: number;
+      isCurrent: boolean;
+    }>
+  >([]);
+  const [devicesLoading, setDevicesLoading] = useState(false);
+  const [signingOutId, setSigningOutId] = useState<string | null>(null);
+  const [accountNotice, setAccountNotice] = useState<string>("");
+
+  const getAccountAuthHeaders = (): Record<string, string> => {
+    const h: Record<string, string> = { "Content-Type": "application/json" };
+    try {
+      const t = localStorage.getItem("auth_token") || localStorage.getItem("cloudsync_token") || "";
+      if (t) {
+        h.Authorization = `Bearer ${t}`;
+        h["x-cloudsync-token"] = t;
+      }
+    } catch {}
+    return h;
+  };
+
+  const loadAccountStanding = async () => {
+    setStandingLoading(true);
+    try {
+      const res = await fetch("/api/account/standing", {
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: getAccountAuthHeaders(),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && data.standing) {
+        setStandingData(data.standing);
+      }
+    } catch {}
+    setStandingLoading(false);
+  };
+
+  const loadAccountDevices = async () => {
+    setDevicesLoading(true);
+    try {
+      const res = await fetch("/api/account/devices", {
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: getAccountAuthHeaders(),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && Array.isArray(data.devices)) {
+        setDevicesList(data.devices);
+      }
+    } catch {}
+    setDevicesLoading(false);
+  };
+
+  const handleSignOutDevice = async (sessionId?: string, allOther = false) => {
+    setSigningOutId(allOther ? "__all_other__" : sessionId || "");
+    setAccountNotice("");
+    try {
+      const res = await fetch("/api/account/devices/signout", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: getAccountAuthHeaders(),
+        body: JSON.stringify(allOther ? { allOther: true } : { sessionId }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        if (data.signedOutCurrent) {
+          try {
+            localStorage.removeItem("auth_token");
+            localStorage.removeItem("auth_user");
+          } catch {}
+          window.dispatchEvent(new CustomEvent("cloudsync-auth-changed", { detail: null }));
+          onClose();
+          return;
+        }
+        setAccountNotice(
+          allOther
+            ? `signed out ${data.revokedCount || 0} other device(s)`
+            : "device signed out",
+        );
+        await loadAccountDevices();
+      } else {
+        setAccountNotice(data?.error || "could not sign out device");
+      }
+    } catch {
+      setAccountNotice("connection error signing out device");
+    } finally {
+      setSigningOutId(null);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === "standing") void loadAccountStanding();
+    if (tab === "devices") void loadAccountDevices();
+  }, [tab]);
   const [profileSub, setProfileSub] = useState<
     "identity" | "avatar" | "banner" | "theme"
   >("identity");
@@ -390,28 +505,115 @@ export default function ProfileCustomizerModal({
         <div class="chat-customizer-body">
           {/* LEFT: CONTROLS */}
           <div class="chat-customizer-controls">
-            <div class="chat-customizer-tabs">
-              {(
-                [
-                  ["profile", "profile"],
-                  ["decoration", "decoration"],
-                  ["effect", "effect"],
-                  ["nameplate", "nameplate"],
-                  ["frame", "frame"],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  class={`chat-customizer-tab ${tab === id ? "active" : ""}`}
-                  onClick={() => {
-                    setTab(id);
-                    setGifPickerFor(null);
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+                padding: "10px",
+                borderRadius: "12px",
+                background: "rgba(255, 255, 255, 0.03)",
+                border: "1px solid rgba(255, 255, 255, 0.08)",
+                marginBottom: "8px",
+              }}
+            >
+              <div>
+                <div
+                  style={{
+                    fontSize: "10px",
+                    fontWeight: 700,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    color: "var(--color-sublabel)",
+                    marginBottom: "6px",
                   }}
                 >
-                  {label}
-                </button>
-              ))}
+                  customize profile
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                  {(
+                    [
+                      ["profile", "profile", "fa-user-pen"],
+                      ["decoration", "decoration", "fa-wand-magic-sparkles"],
+                      ["effect", "effect", "fa-bolt"],
+                      ["nameplate", "nameplate", "fa-id-badge"],
+                      ["frame", "frame", "fa-border-all"],
+                    ] as const
+                  ).map(([id, label, icon]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      class={`chat-customizer-tab ${tab === id ? "active" : ""}`}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        padding: "6px 11px",
+                        borderRadius: "9px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                      }}
+                      onClick={() => {
+                        setTab(id);
+                        setGifPickerFor(null);
+                      }}
+                    >
+                      <i class={`fa-solid ${icon}`} style={{ fontSize: "11px" }} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div
+                style={{
+                  borderTop: "1px solid rgba(255, 255, 255, 0.07)",
+                  paddingTop: "8px",
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: "10px",
+                    fontWeight: 700,
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    color: "var(--color-sublabel)",
+                    marginBottom: "6px",
+                  }}
+                >
+                  account &amp; security
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                  {(
+                    [
+                      ["standing", "account standing", "fa-shield-halved"],
+                      ["devices", "logged-in devices", "fa-laptop"],
+                    ] as const
+                  ).map(([id, label, icon]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      class={`chat-customizer-tab ${tab === id ? "active" : ""}`}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        padding: "6px 11px",
+                        borderRadius: "9px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                      }}
+                      onClick={() => {
+                        setTab(id);
+                        setGifPickerFor(null);
+                      }}
+                    >
+                      <i class={`fa-solid ${icon}`} style={{ fontSize: "11px" }} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {tab === "profile" && (
@@ -439,7 +641,324 @@ export default function ProfileCustomizerModal({
               </div>
             )}
 
-            {tab !== "profile" && (
+            {tab === "standing" && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                {standingLoading && !standingData ? (
+                  <div style={{ fontSize: "12.5px", color: "var(--color-sublabel)", padding: "12px 0" }}>
+                    loading account standing...
+                  </div>
+                ) : (
+                  (() => {
+                    const st = standingData || {
+                      score: 100,
+                      tier: "very_good",
+                      label: "very good",
+                      color: "#4ade80",
+                      events: [],
+                    };
+                    const tiers = [
+                      { id: "very_bad", label: "very bad", color: "#f87171" },
+                      { id: "bad", label: "bad", color: "#fb923c" },
+                      { id: "decent", label: "decent", color: "#facc15" },
+                      { id: "good", label: "good", color: "#22d3ee" },
+                      { id: "very_good", label: "very good", color: "#4ade80" },
+                    ];
+                    return (
+                      <>
+                        <div
+                          style={{
+                            padding: "14px 16px",
+                            borderRadius: "12px",
+                            background: "rgba(255, 255, 255, 0.04)",
+                            border: `1px solid ${st.color}55`,
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
+                            <div>
+                              <div style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
+                                current account standing
+                              </div>
+                              <div
+                                style={{
+                                  fontSize: "20px",
+                                  fontWeight: 800,
+                                  color: st.color,
+                                  textTransform: "lowercase",
+                                  marginTop: "2px",
+                                }}
+                              >
+                                {st.label}
+                              </div>
+                            </div>
+                            <div
+                              style={{
+                                fontSize: "16px",
+                                fontWeight: 800,
+                                color: st.color,
+                                padding: "6px 12px",
+                                borderRadius: "999px",
+                                background: `${st.color}1a`,
+                                border: `1px solid ${st.color}55`,
+                              }}
+                            >
+                              {st.score} / 100
+                            </div>
+                          </div>
+
+                          <div
+                            style={{
+                              height: "8px",
+                              borderRadius: "999px",
+                              background: "rgba(255,255,255,0.08)",
+                              overflow: "hidden",
+                              marginTop: "12px",
+                            }}
+                          >
+                            <div
+                              style={{
+                                width: `${st.score}%`,
+                                height: "100%",
+                                background: st.color,
+                                transition: "width 0.3s ease",
+                              }}
+                            />
+                          </div>
+
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              gap: "4px",
+                              marginTop: "8px",
+                              fontSize: "10px",
+                            }}
+                          >
+                            {tiers.map((t) => (
+                              <span
+                                key={t.id}
+                                style={{
+                                  color: t.id === st.tier ? t.color : "var(--color-sublabel)",
+                                  fontWeight: t.id === st.tier ? 800 : 500,
+                                }}
+                              >
+                                {t.label}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div style={{ fontSize: "11.5px", color: "var(--color-sublabel)", lineHeight: 1.45 }}>
+                          mod warnings deduct <strong>-15 pts</strong> and chat mutes deduct{" "}
+                          <strong>-25 pts</strong> (-35 pts for long/permanent mutes). keep your account in{" "}
+                          <strong style={{ color: "#4ade80" }}>very good</strong> standing!
+                        </div>
+
+                        <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                          <div style={{ fontSize: "11px", fontWeight: 700, color: "var(--text-primary)" }}>
+                            recent standing history
+                          </div>
+                          {st.events.length === 0 ? (
+                            <div
+                              style={{
+                                padding: "12px",
+                                borderRadius: "10px",
+                                background: "rgba(74, 222, 128, 0.08)",
+                                border: "1px solid rgba(74, 222, 128, 0.25)",
+                                color: "#bbf7d0",
+                                fontSize: "12px",
+                              }}
+                            >
+                              <i class="fa-solid fa-circle-check" style={{ marginRight: "6px" }} />
+                              clean record — no warnings or mutes!
+                            </div>
+                          ) : (
+                            st.events.map((ev) => (
+                              <div
+                                key={ev.id}
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                                  gap: "8px",
+                                  padding: "9px 11px",
+                                  borderRadius: "10px",
+                                  background: "rgba(255,255,255,0.04)",
+                                  border: "1px solid rgba(255,255,255,0.08)",
+                                  fontSize: "12px",
+                                }}
+                              >
+                                <div>
+                                  <strong style={{ color: "#fca5a5" }}>
+                                    {ev.type} ({ev.delta} pts)
+                                  </strong>
+                                  <div style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
+                                    {ev.reason || "moderation action"} · by @{ev.by} ·{" "}
+                                    {new Date(ev.createdAt).toLocaleDateString()}
+                                  </div>
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()
+                )}
+              </div>
+            )}
+
+            {tab === "devices" && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                  <div style={{ fontSize: "12px", color: "var(--color-sublabel)" }}>
+                    devices currently signed into <strong>@{username}</strong>
+                  </div>
+                  {devicesList.some((d) => !d.isCurrent) && (
+                    <button
+                      type="button"
+                      disabled={signingOutId !== null}
+                      onClick={() => void handleSignOutDevice(undefined, true)}
+                      style={{
+                        padding: "5px 10px",
+                        borderRadius: "8px",
+                        border: "1px solid rgba(248, 113, 113, 0.45)",
+                        background: "rgba(239, 68, 68, 0.16)",
+                        color: "#fecaca",
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      sign out all other devices
+                    </button>
+                  )}
+                </div>
+
+                {accountNotice && (
+                  <div
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: "8px",
+                      background: "rgba(56, 189, 248, 0.14)",
+                      border: "1px solid rgba(56, 189, 248, 0.35)",
+                      color: "#bae6fd",
+                      fontSize: "11.5px",
+                    }}
+                  >
+                    {accountNotice}
+                  </div>
+                )}
+
+                {devicesLoading && devicesList.length === 0 ? (
+                  <div style={{ fontSize: "12.5px", color: "var(--color-sublabel)", padding: "12px 0" }}>
+                    loading logged-in devices...
+                  </div>
+                ) : devicesList.length === 0 ? (
+                  <div style={{ fontSize: "12px", color: "var(--color-sublabel)" }}>
+                    no active device sessions recorded yet.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                    {devicesList.map((dev) => {
+                      const lower = dev.deviceName.toLowerCase();
+                      const devIcon = lower.includes("ipad")
+                        ? "fa-tablet-screen-button"
+                        : lower.includes("iphone") || lower.includes("android") || lower.includes("samsung") || lower.includes("pixel")
+                          ? "fa-mobile-screen-button"
+                          : lower.includes("chromebook") || lower.includes("mac") || lower.includes("lenovo")
+                            ? "fa-laptop"
+                            : "fa-desktop";
+                      return (
+                        <div
+                          key={dev.sessionId}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: "10px",
+                            padding: "10px 12px",
+                            borderRadius: "10px",
+                            background: dev.isCurrent
+                              ? "rgba(56, 189, 248, 0.1)"
+                              : "rgba(255, 255, 255, 0.04)",
+                            border: dev.isCurrent
+                              ? "1px solid rgba(56, 189, 248, 0.4)"
+                              : "1px solid rgba(255, 255, 255, 0.09)",
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
+                            <div
+                              style={{
+                                width: "34px",
+                                height: "34px",
+                                borderRadius: "9px",
+                                background: "rgba(255,255,255,0.06)",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                color: dev.isCurrent ? "#38bdf8" : "#cbd5e1",
+                                flexShrink: 0,
+                              }}
+                            >
+                              <i class={`fa-solid ${devIcon}`} />
+                            </div>
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                <strong style={{ fontSize: "13px", color: "var(--text-primary)" }}>
+                                  {dev.deviceName}
+                                </strong>
+                                <span style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
+                                  · {dev.browser}
+                                </span>
+                                {dev.isCurrent && (
+                                  <span
+                                    style={{
+                                      fontSize: "9.5px",
+                                      padding: "1px 6px",
+                                      borderRadius: "999px",
+                                      background: "rgba(74, 222, 128, 0.18)",
+                                      color: "#86efac",
+                                      fontWeight: 700,
+                                    }}
+                                  >
+                                    this device
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ fontSize: "11px", color: "var(--color-sublabel)", marginTop: "2px" }}>
+                                ip: <code style={{ color: "#e2e8f0" }}>{dev.ip}</code> · active{" "}
+                                {new Date(dev.lastSeenAt).toLocaleString()}
+                              </div>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={signingOutId !== null}
+                            onClick={() => void handleSignOutDevice(dev.sessionId, false)}
+                            style={{
+                              padding: "6px 10px",
+                              borderRadius: "8px",
+                              border: "1px solid rgba(248, 113, 113, 0.4)",
+                              background: "rgba(239, 68, 68, 0.14)",
+                              color: "#fecaca",
+                              fontSize: "11.5px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                              flexShrink: 0,
+                            }}
+                          >
+                            {signingOutId === dev.sessionId ? "signing out..." : "sign out"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab !== "profile" && tab !== "standing" && tab !== "devices" && (
               <CollectiblePickerPanel
                 kind={tab}
                 custom={custom}

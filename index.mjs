@@ -5560,22 +5560,205 @@ function kickBannedUserSessions(usernameOrLower, reason = "Your account has been
   return kicked;
 }
 
+const ACCOUNT_STANDING_KV_KEY = "account_standing_v1";
+const USER_DEVICE_SESSIONS_KV_KEY = "user_device_sessions_v1";
+const REVOKED_AUTH_TOKENS_KV_KEY = "revoked_auth_tokens_v1";
+
+const accountStandingMap = new Map(); // usernameLower -> { points: number, events: Array<{ id, type, delta, reason, by, createdAt }> }
+const userDeviceSessionsMap = new Map(); // usernameLower -> Array<{ sessionId, tokenHash, deviceName, browser, ip, createdAt, lastSeenAt }>
+const revokedAuthTokensSet = new Set(); // Set<tokenHash>
+const deviceTouchThrottle = new Map(); // tokenHash -> lastTouchMs
+let accountMetaLoaded = false;
+
+function ensureAccountMetaLoaded() {
+  if (accountMetaLoaded) return;
+  accountMetaLoaded = true;
+  try {
+    const savedStanding = kvGetJson(ACCOUNT_STANDING_KV_KEY, null);
+    if (savedStanding && typeof savedStanding === "object") {
+      for (const [k, v] of Object.entries(savedStanding)) {
+        if (v && typeof v === "object") accountStandingMap.set(k.toLowerCase(), v);
+      }
+    }
+    const savedSessions = kvGetJson(USER_DEVICE_SESSIONS_KV_KEY, null);
+    if (savedSessions && typeof savedSessions === "object") {
+      for (const [k, v] of Object.entries(savedSessions)) {
+        if (Array.isArray(v)) userDeviceSessionsMap.set(k.toLowerCase(), v);
+      }
+    }
+    const savedRevoked = kvGetJson(REVOKED_AUTH_TOKENS_KV_KEY, null);
+    if (Array.isArray(savedRevoked)) {
+      for (const h of savedRevoked) {
+        if (typeof h === "string" && h) revokedAuthTokensSet.add(h);
+      }
+    }
+  } catch {}
+}
+
+function persistAccountStanding() {
+  const obj = {};
+  for (const [k, v] of accountStandingMap.entries()) obj[k] = v;
+  localKvSetJson(ACCOUNT_STANDING_KV_KEY, obj);
+  scheduleSupabaseKvSync(ACCOUNT_STANDING_KV_KEY, obj);
+}
+
+function persistUserDeviceSessions() {
+  const obj = {};
+  for (const [k, v] of userDeviceSessionsMap.entries()) obj[k] = v;
+  localKvSetJson(USER_DEVICE_SESSIONS_KV_KEY, obj);
+  scheduleSupabaseKvSync(USER_DEVICE_SESSIONS_KV_KEY, obj);
+}
+
+function persistRevokedAuthTokens() {
+  const arr = Array.from(revokedAuthTokensSet).slice(-1500);
+  localKvSetJson(REVOKED_AUTH_TOKENS_KV_KEY, arr);
+  scheduleSupabaseKvSync(REVOKED_AUTH_TOKENS_KV_KEY, arr);
+}
+
+function hashSessionToken(token) {
+  if (!token || typeof token !== "string") return "";
+  return crypto.createHash("sha256").update(token).digest("hex").slice(0, 24);
+}
+
+function parseFriendlyDeviceInfo(req) {
+  const ua = String(req?.headers?.["user-agent"] || "");
+  const chModel = String(req?.headers?.["sec-ch-ua-model"] || "").replace(/"/g, "").trim();
+  const chPlatform = String(req?.headers?.["sec-ch-ua-platform"] || "").replace(/"/g, "").trim();
+
+  let browser = "Browser";
+  if (/Edg\//i.test(ua)) browser = "Edge";
+  else if (/OPR\/|Opera/i.test(ua)) browser = "Opera";
+  else if (/Firefox\//i.test(ua)) browser = "Firefox";
+  else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browser = "Chrome";
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = "Safari";
+
+  let deviceName = "Unknown Device";
+  if (/\bCrOS\b/i.test(ua) || /chrome\s*os/i.test(chPlatform)) {
+    deviceName = chModel ? `Chromebook (${chModel})` : "Chromebook";
+  } else if (/iPad/i.test(ua)) {
+    deviceName = "iPad";
+  } else if (/iPhone/i.test(ua)) {
+    deviceName = "iPhone";
+  } else if (/Macintosh|Mac OS X/i.test(ua)) {
+    deviceName = "Mac / MacBook";
+  } else if (/Lenovo|ThinkPad/i.test(ua) || /Lenovo|ThinkPad/i.test(chModel)) {
+    deviceName = chModel || "Lenovo PC";
+  } else if (/SM-[A-Z0-9]+|Samsung/i.test(ua) || /Samsung|SM-/i.test(chModel)) {
+    deviceName = chModel ? `Samsung (${chModel})` : "Samsung Galaxy";
+  } else if (/Pixel/i.test(ua) || /Pixel/i.test(chModel)) {
+    deviceName = chModel || "Google Pixel";
+  } else if (/Android/i.test(ua)) {
+    deviceName = chModel ? `Android (${chModel})` : "Android Device";
+  } else if (/Windows/i.test(ua)) {
+    deviceName = chModel ? `Windows (${chModel})` : "Windows PC";
+  } else if (/Linux/i.test(ua)) {
+    deviceName = "Linux PC";
+  }
+
+  const ip = getClientIpSimple(req, req?.socket);
+  return { deviceName, browser, ip: ip || "unknown" };
+}
+
+function touchUserDeviceSession(username, tokenHash, req) {
+  if (!username || !tokenHash) return;
+  ensureAccountMetaLoaded();
+  const now = Date.now();
+  const lastTouch = deviceTouchThrottle.get(tokenHash) || 0;
+  if (now - lastTouch < 60 * 1000) return;
+  deviceTouchThrottle.set(tokenHash, now);
+
+  const key = String(username).trim().toLowerCase();
+  const { deviceName, browser, ip } = parseFriendlyDeviceInfo(req);
+  const list = userDeviceSessionsMap.get(key) || [];
+  const existing = list.find((s) => s.tokenHash === tokenHash);
+  if (existing) {
+    existing.deviceName = deviceName;
+    existing.browser = browser;
+    existing.ip = ip;
+    existing.lastSeenAt = now;
+  } else {
+    list.unshift({
+      sessionId: `dev_${tokenHash.slice(0, 12)}`,
+      tokenHash,
+      deviceName,
+      browser,
+      ip,
+      createdAt: now,
+      lastSeenAt: now,
+    });
+  }
+  const pruned = list
+    .filter((s) => !revokedAuthTokensSet.has(s.tokenHash))
+    .slice(0, 12);
+  userDeviceSessionsMap.set(key, pruned);
+  persistUserDeviceSessions();
+}
+
+function getStandingTierInfo(score) {
+  const s = Math.max(0, Math.min(100, Math.round(Number(score) || 0)));
+  if (s >= 85) return { score: s, tier: "very_good", label: "very good", color: "#4ade80" };
+  if (s >= 65) return { score: s, tier: "good", label: "good", color: "#22d3ee" };
+  if (s >= 45) return { score: s, tier: "decent", label: "decent", color: "#facc15" };
+  if (s >= 20) return { score: s, tier: "bad", label: "bad", color: "#fb923c" };
+  return { score: s, tier: "very_bad", label: "very bad", color: "#f87171" };
+}
+
+function getUserStandingRecord(usernameLower) {
+  ensureAccountMetaLoaded();
+  const key = String(usernameLower || "").trim().toLowerCase();
+  const rec = accountStandingMap.get(key);
+  const points = rec && typeof rec.points === "number" ? Math.max(0, Math.min(100, rec.points)) : 100;
+  const events = Array.isArray(rec?.events) ? rec.events : [];
+  return {
+    ...getStandingTierInfo(points),
+    events: events.slice(0, 30),
+  };
+}
+
+function applyAccountStandingPenalty(username, { type, delta, reason, by }) {
+  const key = String(username || "").trim().toLowerCase();
+  if (!key || OWNER_USERNAMES.has(key)) return;
+  ensureAccountMetaLoaded();
+  const prev = accountStandingMap.get(key) || { points: 100, events: [] };
+  const nextPoints = Math.max(0, Math.min(100, (Number(prev.points) ?? 100) + Number(delta || 0)));
+  const evt = {
+    id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    type: String(type || "warning"),
+    delta: Number(delta || 0),
+    reason: String(reason || "").trim().slice(0, 140),
+    by: String(by || "staff"),
+    createdAt: Date.now(),
+  };
+  accountStandingMap.set(key, {
+    points: nextPoints,
+    events: [evt, ...(Array.isArray(prev.events) ? prev.events : [])].slice(0, 40),
+  });
+  persistAccountStanding();
+}
+
 async function getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt = false } = {}) {
+  ensureAccountMetaLoaded();
   const cookieToken = req.cookies?.token;
   const headerToken = req.headers["x-cloudsync-token"] ||
     (req.headers.authorization?.startsWith("Bearer ")
       ? req.headers.authorization.slice(7).trim()
       : null);
   const queryToken = typeof req.query?.token === "string" ? req.query.token.trim() : null;
-  const candidateClaims = [
-    verifyCloudSyncJwt(headerToken),
-    verifyCloudSyncJwt(cookieToken),
-    verifyCloudSyncJwt(queryToken),
-  ].filter((c) => c && c.id && c.username && !String(c.typ || "").startsWith("oxium_"));
+  const candidateEntries = [headerToken, cookieToken, queryToken]
+    .filter((t) => typeof t === "string" && t.trim().length > 0)
+    .map((raw) => ({ raw, tokenHash: hashSessionToken(raw), claims: verifyCloudSyncJwt(raw) }))
+    .filter(
+      (item) =>
+        item.claims &&
+        item.claims.id &&
+        item.claims.username &&
+        !String(item.claims.typ || "").startsWith("oxium_") &&
+        !revokedAuthTokensSet.has(item.tokenHash)
+    );
 
-  if (candidateClaims.length === 0) return null;
+  if (candidateEntries.length === 0) return null;
 
-  for (const claims of candidateClaims) {
+  for (const { claims, tokenHash } of candidateEntries) {
     const claimsUsername = String(claims.username).trim();
     const claimsLower = claimsUsername.toLowerCase();
     if (!claimsUsername || isReservedSystemUsername(claimsUsername)) continue;
@@ -5589,8 +5772,9 @@ async function getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt = false }
         row = await dbFindUserByUsername(claimsUsername);
       }
       if (!row) {
-        const authedFallback = { id: Number(claims.id), username: claimsUsername, tokenVersion: Number(claims.v || 1) };
+        const authedFallback = { id: Number(claims.id), username: claimsUsername, tokenVersion: Number(claims.v || 1), tokenHash };
         upsertUserInCaches(authedFallback);
+        touchUserDeviceSession(authedFallback.username, tokenHash, req);
         return authedFallback;
       }
       if (String(row.username).toLowerCase() !== claimsLower) {
@@ -5599,18 +5783,116 @@ async function getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt = false }
       if (row.id === Number(claims.id) && Number(row.token_version || 1) !== Number(claims.v || 1)) {
         continue;
       }
-      const authed = { id: Number(row.id), username: String(row.username), tokenVersion: Number(row.token_version || 1) };
+      const authed = { id: Number(row.id), username: String(row.username), tokenVersion: Number(row.token_version || 1), tokenHash };
       upsertUserInCaches(authed);
+      touchUserDeviceSession(authed.username, tokenHash, req);
       return authed;
     } catch {
       // Transient Supabase / DB connectivity blip should not silently strip verified auth
-      const authedFallback = { id: Number(claims.id), username: claimsUsername, tokenVersion: Number(claims.v || 1) };
+      const authedFallback = { id: Number(claims.id), username: claimsUsername, tokenVersion: Number(claims.v || 1), tokenHash };
       upsertUserInCaches(authedFallback);
+      touchUserDeviceSession(authedFallback.username, tokenHash, req);
       return authedFallback;
     }
   }
   return null;
 }
+
+app.get("/api/account/standing", async (req, res) => {
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser) {
+      return res.status(401).json({ success: false, error: "Sign in required" });
+    }
+    const standing = getUserStandingRecord(authUser.username);
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    res.json({ success: true, standing });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get("/api/account/devices", async (req, res) => {
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser) {
+      return res.status(401).json({ success: false, error: "Sign in required" });
+    }
+    ensureAccountMetaLoaded();
+    const key = authUser.username.toLowerCase();
+    const list = (userDeviceSessionsMap.get(key) || []).filter(
+      (s) => !revokedAuthTokensSet.has(s.tokenHash)
+    );
+    const devices = list.map((s) => ({
+      sessionId: s.sessionId,
+      deviceName: s.deviceName,
+      browser: s.browser,
+      ip: s.ip,
+      createdAt: s.createdAt,
+      lastSeenAt: s.lastSeenAt,
+      isCurrent: Boolean(authUser.tokenHash && s.tokenHash === authUser.tokenHash),
+    }));
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    res.json({ success: true, devices });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/account/devices/signout", async (req, res) => {
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser) {
+      return res.status(401).json({ success: false, error: "Sign in required" });
+    }
+    ensureAccountMetaLoaded();
+    const key = authUser.username.toLowerCase();
+    const sessionId = String(req.body?.sessionId || "").trim();
+    const allOther = Boolean(req.body?.allOther);
+    const list = userDeviceSessionsMap.get(key) || [];
+    const revokedHashes = [];
+
+    const remaining = [];
+    for (const s of list) {
+      const isCurrent = Boolean(authUser.tokenHash && s.tokenHash === authUser.tokenHash);
+      const shouldRevoke = allOther ? !isCurrent : s.sessionId === sessionId;
+      if (shouldRevoke) {
+        revokedAuthTokensSet.add(s.tokenHash);
+        revokedHashes.push(s.tokenHash);
+      } else {
+        remaining.push(s);
+      }
+    }
+
+    userDeviceSessionsMap.set(key, remaining);
+    persistUserDeviceSessions();
+    if (revokedHashes.length > 0) {
+      persistRevokedAuthTokens();
+      for (const client of liveClients.values()) {
+        const u = String(client?.verifiedUsername || client?.username || "").trim().toLowerCase();
+        if (u === key) {
+          try {
+            client.res.write(
+              `data: ${JSON.stringify({
+                type: "session:revoked",
+                username: authUser.username,
+                revokedHashes,
+              })}\n\n`
+            );
+          } catch {}
+        }
+      }
+    }
+
+    res.json({
+      success: true,
+      revokedCount: revokedHashes.length,
+      signedOutCurrent: Boolean(authUser.tokenHash && revokedHashes.includes(authUser.tokenHash)),
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
 
 // --- Native CloudSync Auth & Sync Endpoints (/api/auth/* & /api/sync/*) ---
 app.get("/api/auth/turnstile-config", (_req, res) => {
@@ -13205,6 +13487,15 @@ app.post("/api/chat/mod/timeout", async (req, res) => {
       chatTimeouts.set(targetKey, entry);
     }
     persistChatTimeouts();
+    if (durationMinutes !== 0) {
+      const penalty = durationMinutes < 0 || durationMinutes >= 1440 ? -35 : -25;
+      applyAccountStandingPenalty(targetUsername, {
+        type: "mute",
+        delta: penalty,
+        reason: reason || (durationMinutes < 0 ? "permanent mute" : `muted ${durationMinutes}m`),
+        by: actor.username || "staff",
+      });
+    }
 
     const durationLabel =
       durationMinutes === 0
@@ -13331,6 +13622,14 @@ app.post("/api/chat/mod/notes", async (req, res) => {
     const nextList = [entry, ...existing].slice(0, MAX_NOTES_PER_USER);
     staffUserNotes.set(key, nextList);
     persistStaffUserNotes();
+    if (category === "warning") {
+      applyAccountStandingPenalty(canonicalTarget, {
+        type: "warning",
+        delta: -15,
+        reason: noteText.slice(0, 120),
+        by: actor.username || "staff",
+      });
+    }
 
     recordStaffAction({
       action: "note_added",

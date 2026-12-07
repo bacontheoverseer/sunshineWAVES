@@ -1913,6 +1913,25 @@ function connectLiveEventSource(): void {
         window.dispatchEvent(new CustomEvent("sunshine-cloudplay-event", { detail: msg }));
       } else if (msg.type === "account:banned") {
         handleAccountBannedKick(String(msg.reason || "Your account has been banned."));
+      } else if (msg.type === "session:revoked" && Array.isArray(msg.revokedHashes)) {
+        void (async () => {
+          try {
+            const rawToken = localStorage.getItem("auth_token") || "";
+            if (!rawToken || !crypto?.subtle) return;
+            const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rawToken));
+            const hex = Array.from(new Uint8Array(digest))
+              .map((b) => b.toString(16).padStart(2, "0"))
+              .join("")
+              .slice(0, 24);
+            if ((msg.revokedHashes as string[]).includes(hex)) {
+              localStorage.removeItem("auth_token");
+              localStorage.removeItem("auth_user");
+              window.dispatchEvent(new CustomEvent("cloudsync-auth-changed", { detail: null }));
+              const w = window as unknown as { showToast?: (t: string, m: string) => void };
+              w.showToast?.("info", "this device was signed out from your account settings");
+            }
+          } catch {}
+        })();
       } else if (msg.type === "oxium:promo" && msg.promo) {
         showOxiumPromoToast(msg.promo);
       }
