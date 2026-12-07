@@ -47,6 +47,7 @@ import {
 } from "../core/profileCustomization.ts";
 import LastfmListeningCard from "./LastfmListeningCard.tsx";
 import ProfileCustomizerModal from "./ProfileCustomizerModal.tsx";
+import CustomizationHubModal from "./CustomizationHubModal.tsx";
 import StaffManagerModal, {
   STAFF_NOTE_CATEGORIES,
   type StaffActionLogRecord,
@@ -1703,6 +1704,7 @@ export default function ChatModal() {
   const fetchChatStateRef = useRef<((force?: boolean) => void) | null>(null);
   const [groupModalMode, setGroupModalMode] = useState<"create" | "members" | null>(null);
   const [showClansModal, setShowClansModal] = useState(false);
+  const [showCustomizationHub, setShowCustomizationHub] = useState(false);
   const [selfClan, setSelfClan] = useState<CookieClanSummary | null>(null);
   const [reactingMessageId, setReactingMessageId] = useState<string | null>(null);
   const [reactPickerMessageId, setReactPickerMessageId] = useState<string | null>(null);
@@ -6809,31 +6811,11 @@ export default function ChatModal() {
               <button
                 type="button"
                 class="chat-header-btn is-compact"
-                title="Site Themes — Change your Operation Cookie theme"
-                onClick={() => {
-                  setIsOpen(false);
-                  window.setTimeout(() => {
-                    document.dispatchEvent(new CustomEvent("openSettingsThemes"));
-                  }, 120);
-                }}
+                title="Customization Hub — Site Themes, Custom Theme Creator, Chat Profile & Cursors"
+                onClick={() => setShowCustomizationHub(true)}
               >
-                <i class="fa-solid fa-palette" style={{ color: "#f87171" }}></i>
-                <span>themes</span>
-              </button>
-
-              <button
-                type="button"
-                class="chat-header-btn is-compact"
-                title="Custom Cursors — Pick a custom pointer style"
-                onClick={() => {
-                  setIsOpen(false);
-                  window.setTimeout(() => {
-                    document.dispatchEvent(new CustomEvent("openSettingsCursors"));
-                  }, 120);
-                }}
-              >
-                <i class="fa-solid fa-arrow-pointer" style={{ color: "#38bdf8" }}></i>
-                <span>cursors</span>
+                <i class="fa-solid fa-wand-magic-sparkles" style={{ color: "#c084fc" }}></i>
+                <span>customize</span>
               </button>
 
               <button
@@ -9632,6 +9614,27 @@ export default function ChatModal() {
             }}
             onFallbackUpload={() => imageFileInputRef.current?.click()}
             onClose={() => setShowCameraModal(false)}
+          />
+        )}
+
+        {showCustomizationHub && (
+          <CustomizationHubModal
+            isOpen={showCustomizationHub}
+            onClose={() => setShowCustomizationHub(false)}
+            cloudUser={cloudUser}
+            onOpenChatProfile={() => void handleOpenCustomizer()}
+            onOpenCursors={() => {
+              setIsOpen(false);
+              window.setTimeout(() => {
+                document.dispatchEvent(new CustomEvent("openSettingsCursors"));
+              }, 120);
+            }}
+            onOpenSettingsAppearance={() => {
+              setIsOpen(false);
+              window.setTimeout(() => {
+                document.dispatchEvent(new CustomEvent("openSettingsThemes"));
+              }, 120);
+            }}
           />
         )}
 

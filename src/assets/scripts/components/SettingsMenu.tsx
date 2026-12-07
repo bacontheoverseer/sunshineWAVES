@@ -21,6 +21,11 @@ import {
   hasChristmasPerk,
   isChristmasSeason,
 } from "../core/christmasEvent.ts";
+import {
+  CustomSiteTheme,
+  injectCustomSiteThemeStyles,
+  loadCustomSiteThemes,
+} from "../core/customThemes.ts";
 
 interface SelectorProps {
   label: string;
@@ -131,6 +136,9 @@ export default function SettingsMenu() {
   });
   const [theme, setTheme] = useState(
     () => localStorage.getItem("theme") || "default",
+  );
+  const [customThemes, setCustomThemes] = useState<CustomSiteTheme[]>(() =>
+    loadCustomSiteThemes(),
   );
   const [siteCloaking, setSiteCloaking] = useState(() => {
     const v = localStorage.getItem("siteCloaking") || "coursera";
@@ -303,10 +311,16 @@ export default function SettingsMenu() {
       }, 120);
     };
     document.addEventListener("openSettingsThemes", onOpenThemes);
+    const onThemeSync = () => setTheme(localStorage.getItem("theme") || "default");
+    const onCustomThemesSync = () => setCustomThemes(loadCustomSiteThemes());
+    window.addEventListener("sunshine-theme-changed", onThemeSync);
+    window.addEventListener("sunshine-custom-themes-updated", onCustomThemesSync);
     return () => {
       document.removeEventListener("openSettingsLegal", onOpenLegal);
       document.removeEventListener("openSettingsCursors", onOpenCursors);
       document.removeEventListener("openSettingsThemes", onOpenThemes);
+      window.removeEventListener("sunshine-theme-changed", onThemeSync);
+      window.removeEventListener("sunshine-custom-themes-updated", onCustomThemesSync);
     };
   }, [isOpen, isClosing]);
 
@@ -517,6 +531,7 @@ export default function SettingsMenu() {
     ...(hasChristmasPerk("christmas_red_theme") || isChristmasSeason()
       ? [CHRISTMAS_RED_THEME_ID]
       : []),
+    ...customThemes.map((t) => t.id),
   ];
 
   const activeLegalSections = legalDoc === "privacy" ? PRIVACY_SECTIONS : TERMS_SECTIONS;
@@ -663,6 +678,9 @@ export default function SettingsMenu() {
                       document.dispatchEvent(new CustomEvent("openChristmasShop"));
                     }, 120);
                     return;
+                  }
+                  if (v.startsWith("custom:")) {
+                    injectCustomSiteThemeStyles();
                   }
                   handleSetting("theme", v, setTheme);
                 }}
