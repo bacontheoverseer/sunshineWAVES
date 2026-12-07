@@ -1631,7 +1631,7 @@ export default function AdminPanel() {
                                 method: "POST",
                                 headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
                                 body: JSON.stringify({
-                                  target: selectedTarget,
+                                  target: target === "all+blockability" ? "all" : target,
                                   username: coinUsernameOverride.trim().replace(/^@/, ""),
                                   amount: amt,
                                   reason: coinReason.trim() || "holiday admin gift",

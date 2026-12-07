@@ -1,8 +1,17 @@
+import { addCookieCoins } from "./cookieCoins.ts";
+
 export type ChristmasPerkId =
   | "snow_everywhere"
   | "christmas_red_theme"
   | "holiday_lights"
-  | "snow_click_sparkles";
+  | "snow_click_sparkles"
+  | "aurora_borealis"
+  | "frosty_vignette"
+  | "candy_cane_trail"
+  | "santa_sleigh_flyby"
+  | "gold_snowfall"
+  | "coin_bundle_small"
+  | "coin_bundle_large";
 
 export interface ChristmasPerkDef {
   id: ChristmasPerkId;
@@ -13,6 +22,7 @@ export interface ChristmasPerkDef {
   badge: string;
   toggleable?: boolean;
   isTheme?: boolean;
+  consumableCoins?: number;
 }
 
 export const CANDY_CANES_STORAGE_KEY = "candy_canes_balance_v1";
@@ -57,6 +67,69 @@ export const CHRISTMAS_PERKS: ChristmasPerkDef[] = [
     icon: "fa-wand-magic-sparkles",
     badge: "click fx",
     toggleable: true,
+  },
+  {
+    id: "aurora_borealis",
+    name: "northern lights glow",
+    description: "soft emerald, teal, and violet aurora waves shimmer gently across the top of your screen.",
+    price: 110,
+    icon: "fa-meteor",
+    badge: "ambient fx",
+    toggleable: true,
+  },
+  {
+    id: "frosty_vignette",
+    name: "frosted window border",
+    description: "delicate icy winter frost softly frames the edges of your screen.",
+    price: 70,
+    icon: "fa-icicles",
+    badge: "screen frame",
+    toggleable: true,
+  },
+  {
+    id: "candy_cane_trail",
+    name: "candy cane cursor trail",
+    description: "festive red, white, and gold sparkles gently trail behind your mouse pointer.",
+    price: 95,
+    icon: "fa-candy-cane",
+    badge: "cursor fx",
+    toggleable: true,
+  },
+  {
+    id: "santa_sleigh_flyby",
+    name: "santa's sleigh flyby",
+    description: "watch a glowing golden sleigh glide peacefully across the sky with stardust every ~40s.",
+    price: 140,
+    icon: "fa-sleigh",
+    badge: "rare ambient",
+    toggleable: true,
+  },
+  {
+    id: "gold_snowfall",
+    name: "golden starlight snow",
+    description: "adds shimmering gold & warm starlight flakes drifting softly across every page.",
+    price: 160,
+    icon: "fa-star",
+    badge: "luxury snow",
+    toggleable: true,
+  },
+  {
+    id: "coin_bundle_small",
+    name: "cookie coin stocking (+250)",
+    description: "trade candy canes for an instant +250 cookie coins (repeatable).",
+    price: 75,
+    icon: "fa-socks",
+    badge: "coin trade",
+    consumableCoins: 250,
+  },
+  {
+    id: "coin_bundle_large",
+    name: "santa's treasure sack (+1,000)",
+    description: "trade candy canes for a massive +1,000 cookie coins payout (repeatable).",
+    price: 250,
+    icon: "fa-sack-dollar",
+    badge: "best value",
+    consumableCoins: 1000,
   },
 ];
 
@@ -158,6 +231,17 @@ export function purchaseChristmasPerk(id: ChristmasPerkId): { ok: boolean; error
   }
   const perk = CHRISTMAS_PERKS.find((p) => p.id === id);
   if (!perk) return { ok: false, error: "unknown perk" };
+
+  // Repeatable coin exchange bundles
+  if (perk.consumableCoins && perk.consumableCoins > 0) {
+    if (!spendCandyCanes(perk.price)) {
+      return { ok: false, error: `need ${perk.price} candy canes (you have ${getCandyCanes()})` };
+    }
+    addCookieCoins(perk.consumableCoins, `traded ${perk.price} candy canes`);
+    window.dispatchEvent(new CustomEvent("christmas-perks-updated"));
+    return { ok: true };
+  }
+
   const owned = getOwnedChristmasPerks();
   if (owned.includes(id)) {
     return { ok: true };
@@ -213,11 +297,14 @@ export function awardChristmasGameLaunch(gameName: string): boolean {
   return true;
 }
 
-// --- Global Screen Effects: Falling Snow, Fairy Lights, Snowflake Clicks ---
+// --- Global Screen Effects: Falling Snow, Fairy Lights, Snowflake Clicks, Aurora, Frost, Trail, Sleigh ---
 let snowRafId: number | null = null;
 let snowResizeHandler: (() => void) | null = null;
+let snowGoldEnabled = false;
 let sparkleClickHandler: ((e: MouseEvent) => void) | null = null;
-let playWatcherStarted = false;
+let trailMoveHandler: ((e: MouseEvent) => void) | null = null;
+let trailLastAt = 0;
+let sleighIntervalId: number | null = null;
 
 function stopSnowfall(): void {
   if (snowRafId !== null) {
@@ -287,7 +374,10 @@ function startSnowfall(): void {
         if (f.x < -6) f.x = canvas.width + 6;
         ctx.beginPath();
         ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(240, 249, 255, ${f.alpha.toFixed(2)})`;
+        ctx.fillStyle =
+          snowGoldEnabled && f.phase % 1 > 0.45
+            ? `rgba(253, 224, 71, ${Math.min(1, f.alpha + 0.1).toFixed(2)})`
+            : `rgba(240, 249, 255, ${f.alpha.toFixed(2)})`;
         ctx.fill();
       }
     }
@@ -390,23 +480,173 @@ function syncSnowClickSparkles(enabled: boolean): void {
   document.addEventListener("click", sparkleClickHandler, true);
 }
 
+function syncAuroraBorealis(enabled: boolean): void {
+  const existing = document.getElementById("christmas-aurora-layer");
+  if (!enabled) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+  if (!document.getElementById("christmas-aurora-css")) {
+    const style = document.createElement("style");
+    style.id = "christmas-aurora-css";
+    style.textContent = `
+@keyframes xmasAuroraDrift {
+  0%, 100% { transform: translateX(-6%) scaleY(1); opacity: 0.42; }
+  50% { transform: translateX(6%) scaleY(1.18); opacity: 0.65; }
+}
+#christmas-aurora-layer {
+  position: fixed;
+  top: 0;
+  left: -10%;
+  right: -10%;
+  height: 190px;
+  pointer-events: none;
+  z-index: 99988;
+  background: radial-gradient(ellipse at 25% 0%, rgba(16, 185, 129, 0.32), transparent 62%),
+              radial-gradient(ellipse at 55% 0%, rgba(56, 189, 248, 0.28), transparent 60%),
+              radial-gradient(ellipse at 82% 0%, rgba(168, 85, 247, 0.28), transparent 62%);
+  filter: blur(26px);
+  animation: xmasAuroraDrift 11s ease-in-out infinite;
+}`;
+    document.head.appendChild(style);
+  }
+  const el = document.createElement("div");
+  el.id = "christmas-aurora-layer";
+  document.body.appendChild(el);
+}
+
+function syncFrostyVignette(enabled: boolean): void {
+  const existing = document.getElementById("christmas-frost-vignette");
+  if (!enabled) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+  const el = document.createElement("div");
+  el.id = "christmas-frost-vignette";
+  Object.assign(el.style, {
+    position: "fixed",
+    inset: "0",
+    pointerEvents: "none",
+    zIndex: "99989",
+    boxShadow:
+      "inset 0 0 68px rgba(186, 230, 253, 0.22), inset 0 0 18px rgba(224, 242, 254, 0.28)",
+    border: "2px solid rgba(186, 230, 253, 0.18)",
+  });
+  document.body.appendChild(el);
+}
+
+function syncCandyCaneTrail(enabled: boolean): void {
+  if (!enabled) {
+    if (trailMoveHandler) {
+      document.removeEventListener("pointermove", trailMoveHandler);
+      trailMoveHandler = null;
+    }
+    return;
+  }
+  if (trailMoveHandler) return;
+  const colors = ["#ef4444", "#ffffff", "#fbbf24", "#fca5a5"];
+  let colorIdx = 0;
+  trailMoveHandler = (e: MouseEvent) => {
+    const now = performance.now();
+    if (now - trailLastAt < 45) return;
+    trailLastAt = now;
+    const dot = document.createElement("span");
+    const c = colors[colorIdx++ % colors.length]!;
+    Object.assign(dot.style, {
+      position: "fixed",
+      left: `${e.clientX}px`,
+      top: `${e.clientY}px`,
+      width: "6px",
+      height: "6px",
+      borderRadius: "50%",
+      background: c,
+      boxShadow: `0 0 8px ${c}`,
+      pointerEvents: "none",
+      zIndex: "99994",
+      transform: "translate(-50%, -50%) scale(1)",
+      opacity: "0.9",
+      transition: "transform 0.48s ease-out, opacity 0.48s ease-out",
+    });
+    document.body.appendChild(dot);
+    requestAnimationFrame(() => {
+      dot.style.transform = `translate(calc(-50% + ${(Math.random() - 0.5) * 14}px), calc(-50% + ${8 + Math.random() * 10}px)) scale(0.2)`;
+      dot.style.opacity = "0";
+    });
+    window.setTimeout(() => dot.remove(), 500);
+  };
+  document.addEventListener("pointermove", trailMoveHandler, { passive: true });
+}
+
+function spawnSantaSleighOnce(): void {
+  if (typeof document === "undefined" || document.hidden) return;
+  const wrap = document.createElement("div");
+  const topPx = 46 + Math.floor(Math.random() * 75);
+  Object.assign(wrap.style, {
+    position: "fixed",
+    top: `${topPx}px`,
+    left: "-120px",
+    zIndex: "99993",
+    pointerEvents: "none",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    color: "#fde68a",
+    textShadow: "0 0 12px rgba(251, 191, 36, 0.85)",
+    fontSize: "18px",
+    opacity: "0.88",
+    transition: "transform 11s linear, opacity 1.5s ease",
+  });
+  wrap.innerHTML = `<i class="fa-solid fa-sparkles" style="font-size:11px;opacity:0.7"></i><i class="fa-solid fa-sleigh"></i>`;
+  document.body.appendChild(wrap);
+  requestAnimationFrame(() => {
+    wrap.style.transform = `translateX(${window.innerWidth + 260}px) translateY(${(Math.random() - 0.5) * 40}px)`;
+  });
+  window.setTimeout(() => wrap.remove(), 11400);
+}
+
+function syncSantaSleighFlyby(enabled: boolean): void {
+  if (!enabled) {
+    if (sleighIntervalId !== null) {
+      window.clearInterval(sleighIntervalId);
+      sleighIntervalId = null;
+    }
+    return;
+  }
+  if (sleighIntervalId !== null) return;
+  window.setTimeout(spawnSantaSleighOnce, 2500);
+  sleighIntervalId = window.setInterval(spawnSantaSleighOnce, 42000);
+}
+
 export function syncChristmasEffects(): void {
   if (typeof document === "undefined" || !document.body) return;
   if (!isChristmasSeason()) {
     stopSnowfall();
     syncHolidayLights(false);
     syncSnowClickSparkles(false);
+    syncAuroraBorealis(false);
+    syncFrostyVignette(false);
+    syncCandyCaneTrail(false);
+    syncSantaSleighFlyby(false);
     return;
   }
   const owned = new Set(getOwnedChristmasPerks());
   const active = getActiveChristmasPerks();
-  if (owned.has("snow_everywhere") && active.snow_everywhere !== false) {
+  const hasSnow = owned.has("snow_everywhere") && active.snow_everywhere !== false;
+  const hasGoldSnow = owned.has("gold_snowfall") && active.gold_snowfall !== false;
+  snowGoldEnabled = hasGoldSnow;
+  if (hasSnow || hasGoldSnow) {
     startSnowfall();
   } else {
     stopSnowfall();
   }
   syncHolidayLights(owned.has("holiday_lights") && active.holiday_lights !== false);
   syncSnowClickSparkles(owned.has("snow_click_sparkles") && active.snow_click_sparkles !== false);
+  syncAuroraBorealis(owned.has("aurora_borealis") && active.aurora_borealis !== false);
+  syncFrostyVignette(owned.has("frosty_vignette") && active.frosty_vignette !== false);
+  syncCandyCaneTrail(owned.has("candy_cane_trail") && active.candy_cane_trail !== false);
+  syncSantaSleighFlyby(owned.has("santa_sleigh_flyby") && active.santa_sleigh_flyby !== false);
 }
 
 export function initChristmasEvent(): void {

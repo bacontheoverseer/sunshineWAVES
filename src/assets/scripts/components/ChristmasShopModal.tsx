@@ -921,10 +921,13 @@ export default function ChristmasShopModal() {
             }}
           >
             {CHRISTMAS_PERKS.map((perk) => {
-              const isOwned = owned.includes(perk.id);
-              const isActive = perk.isTheme
-                ? currentTheme === CHRISTMAS_RED_THEME_ID
-                : isOwned && activeMap[perk.id] !== false;
+              const isConsumable = Boolean(perk.consumableCoins && perk.consumableCoins > 0);
+              const isOwned = !isConsumable && owned.includes(perk.id);
+              const isActive = isConsumable
+                ? false
+                : perk.isTheme
+                  ? currentTheme === CHRISTMAS_RED_THEME_ID
+                  : isOwned && activeMap[perk.id] !== false;
               return (
                 <div
                   key={perk.id}
@@ -995,7 +998,12 @@ export default function ChristmasShopModal() {
                           const res = purchaseChristmasPerk(perk.id);
                           if (res.ok) {
                             refresh();
-                            setStatusMsg({ text: `unlocked ${perk.name}!`, type: "ok" });
+                            setStatusMsg({
+                              text: isConsumable
+                                ? `claimed +${perk.consumableCoins?.toLocaleString()} cookie coins!`
+                                : `unlocked ${perk.name}!`,
+                              type: "ok",
+                            });
                           } else {
                             setStatusMsg({
                               text: res.error || "not enough candy canes",
