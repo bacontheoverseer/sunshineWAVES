@@ -234,15 +234,46 @@ function buildHtmlInjectPatches(upstreamUrlStr) {
 
 const HEAD_START_RE = /<head\b[^>]*>/i;
 
+function sanitizeNonHtmlProxyResponse(response) {
+  if (!response || !response.headers) return response;
+  const h = response.headers;
+  if (
+    !h.has("x-frame-options") &&
+    !h.has("cross-origin-embedder-policy") &&
+    !h.has("cross-origin-opener-policy") &&
+    !h.has("cross-origin-resource-policy") &&
+    !h.has("content-security-policy")
+  ) {
+    return response;
+  }
+  try {
+    const cleanHeaders = stripFrameBlockingHeaders(new Headers(h));
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: cleanHeaders,
+    });
+  } catch (e) {
+    return response;
+  }
+}
+
 async function patchHtml(response, upstreamUrlStr) {
+  if (!response) return response;
   const contentType = response.headers.get("content-type") || "";
-  if (!contentType.includes("text/html") || !response.body) return response;
+  if (!contentType.includes("text/html") || !response.body) {
+    return sanitizeNonHtmlProxyResponse(response);
+  }
   try {
     const lenHdr = response.headers.get("content-length");
-    if (lenHdr && parseInt(lenHdr, 10) > MAX_HTML_INJECT_BYTES) return response;
+    if (lenHdr && parseInt(lenHdr, 10) > MAX_HTML_INJECT_BYTES) {
+      return sanitizeNonHtmlProxyResponse(response);
+    }
     const clonedResponse = response.clone();
     const originalBody = await clonedResponse.text();
-    if (originalBody.length > MAX_HTML_INJECT_BYTES) return response;
+    if (originalBody.length > MAX_HTML_INJECT_BYTES) {
+      return sanitizeNonHtmlProxyResponse(response);
+    }
     const scripts = buildHtmlInjectPatches(upstreamUrlStr);
     let newBodyStr;
     const headMatch = HEAD_START_RE.exec(originalBody);

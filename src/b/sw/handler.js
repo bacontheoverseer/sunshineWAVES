@@ -32,7 +32,11 @@ self.addEventListener("activate", (event) => {
       } catch (e) {}
       try {
         if (self.registration.navigationPreload) {
-          await self.registration.navigationPreload.enable();
+          if (isScramjet || isUltraviolet) {
+            await self.registration.navigationPreload.disable();
+          } else {
+            await self.registration.navigationPreload.enable();
+          }
         }
       } catch (e) {}
       await self.clients.claim();

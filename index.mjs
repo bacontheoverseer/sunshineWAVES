@@ -391,19 +391,10 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use((req, res, next) => {
-  const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
-  const isTrustworthyOrigin =
-    req.secure ||
-    proto === "https" ||
-    req.hostname === "localhost" ||
-    req.hostname === "127.0.0.1";
-  if (isTrustworthyOrigin) {
-    if (!req.path.startsWith("/p/")) {
-      res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
-    }
-    res.setHeader("Cross-Origin-Embedder-Policy", "credentialless");
-  }
+app.use((_req, res, next) => {
+  // Do NOT set Cross-Origin-Embedder-Policy or Cross-Origin-Opener-Policy on top-level
+  // pages: COEP causes Chromium to abort Service Worker proxy iframes (/b/s/r/* and /b/u/r/*)
+  // with net::ERR_ABORTED whenever upstream responses lack a matching COEP header.
   res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
   next();
 });

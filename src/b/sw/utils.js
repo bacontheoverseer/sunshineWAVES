@@ -209,15 +209,27 @@ function faviconLike(candidate) {
   }
 }
 
+function stripFrameBlockingHeaders(headers) {
+  headers.delete("content-security-policy");
+  headers.delete("content-security-policy-report-only");
+  headers.delete("x-content-security-policy");
+  headers.delete("x-webkit-csp");
+  headers.delete("x-frame-options");
+  headers.delete("cross-origin-opener-policy");
+  headers.delete("cross-origin-opener-policy-report-only");
+  headers.delete("cross-origin-embedder-policy");
+  headers.delete("cross-origin-embedder-policy-report-only");
+  headers.delete("cross-origin-resource-policy");
+  headers.set("cross-origin-resource-policy", "cross-origin");
+  return headers;
+}
+
 function fixHtmlHeaders(source) {
   const headers = new Headers(source);
   headers.delete("content-encoding");
   headers.delete("content-length");
   headers.delete("transfer-encoding");
-  headers.delete("content-security-policy");
-  headers.delete("content-security-policy-report-only");
-  headers.delete("x-content-security-policy");
-  headers.delete("x-webkit-csp");
+  stripFrameBlockingHeaders(headers);
   const ct = (source.get("content-type") || "").trim();
   if (/text\/html/i.test(ct)) {
     if (!/charset=/i.test(ct)) {
