@@ -208,17 +208,31 @@
           return true;
         };
 
+        var ADSTERRA_SOCIAL_BAR_SRC = "https://bauval.org/14/a45af27fe849b80241ceca40be5e5a06";
+        var ADSTERRA_POPUNDER_SRC = "https://abscloud.org/1/1dd7cb0f3619d7fddfc8360493a269d6";
+
         var _acDepth = 0;
         var _wrappedListeners = new WeakMap();
+        var _adsInjected = false;
+
+        function isAdScriptUrl(rawSrc) {
+          if (!rawSrc) return false;
+          var src = String(rawSrc).toLowerCase();
+          return (
+            src.indexOf("bauval.org") !== -1 ||
+            src.indexOf("abscloud.org") !== -1 ||
+            src.indexOf("adsterra") !== -1
+          );
+        }
 
         function isAcCaller() {
           if (_acDepth > 0) return true;
           try {
             var cs = document.currentScript;
             if (cs) {
-              if (cs.id === "aclib" || cs.getAttribute("data-sunshine-ac") === "1") return true;
-              var src = (cs.getAttribute("src") || cs.src || "").toLowerCase();
-              if (src.indexOf("acscdn") !== -1 || src.indexOf("adcash") !== -1) return true;
+              if (cs.getAttribute("data-sunshine-ac") === "1") return true;
+              var src = cs.getAttribute("src") || cs.src || "";
+              if (isAdScriptUrl(src)) return true;
             }
           } catch (_e) {}
           return false;
@@ -227,6 +241,7 @@
         function withAcScope(fn) {
           if (typeof fn !== "function") return fn;
           return function () {
+            if (isAdFreePurchased()) return;
             _acDepth++;
             try {
               return fn.apply(this, arguments);
@@ -257,22 +272,21 @@
           touchstart: 1, touchend: 1, auxclick: 1, dblclick: 1, keydown: 1, keyup: 1,
         };
         EventTarget.prototype.addEventListener = function (type, listener, options) {
-          if (
-            typeof listener === "function" &&
-            GATED_EVENTS[String(type).toLowerCase()] &&
-            isAcCaller()
-          ) {
+          if (typeof listener === "function" && isAcCaller()) {
+            var isGated = Boolean(GATED_EVENTS[String(type).toLowerCase()]);
             var wrapped = _wrappedListeners.get(listener);
             if (!wrapped) {
-              wrapped = function (ev) {
-                if (!window.__isSunshineHomepage()) return;
-                _acDepth++;
-                try {
-                  return listener.call(this, ev);
-                } finally {
-                  _acDepth--;
-                }
-              };
+              wrapped = isGated
+                ? function (ev) {
+                    if (!window.__isSunshineHomepage()) return;
+                    _acDepth++;
+                    try {
+                      return listener.call(this, ev);
+                    } finally {
+                      _acDepth--;
+                    }
+                  }
+                : withAcScope(listener);
               _wrappedListeners.set(listener, wrapped);
             }
             return origAdd.call(this, type, wrapped, options);
@@ -302,14 +316,29 @@
           return origSetTimeout.apply(window, arguments);
         };
 
+        var origSetInterval = window.setInterval;
+        window.setInterval = function (fn, delay) {
+          if (typeof fn === "function" && isAcCaller()) {
+            var args = Array.prototype.slice.call(arguments, 2);
+            var scoped = withAcScope(function () {
+              return fn.apply(this, args);
+            });
+            return origSetInterval.call(window, scoped, delay);
+          }
+          return origSetInterval.apply(window, arguments);
+        };
+
         var origAppend = Node.prototype.appendChild;
         var origInsert = Node.prototype.insertBefore;
         function tagIfAdNode(node) {
           try {
             if (!node || node.nodeType !== 1) return;
-            if (isAcCaller()) {
-              if (node.tagName === "SCRIPT") {
+            var tag = node.tagName;
+            var nodeSrc = tag === "SCRIPT" ? (node.getAttribute("src") || node.src || "") : "";
+            if (isAcCaller() || (tag === "SCRIPT" && isAdScriptUrl(nodeSrc))) {
+              if (tag === "SCRIPT") {
                 node.setAttribute("data-sunshine-ac", "1");
+                node.setAttribute("data-cookieconsent", "ignore");
               } else if (node.classList) {
                 node.classList.add("sunshine-ad-node");
               }
@@ -324,36 +353,67 @@
           tagIfAdNode(node);
           return origInsert.call(this, node, ref);
         };
+        if (typeof Element !== "undefined" && Element.prototype) {
+          if (Element.prototype.append) {
+            var origElAppend = Element.prototype.append;
+            Element.prototype.append = function () {
+              for (var i = 0; i < arguments.length; i++) tagIfAdNode(arguments[i]);
+              return origElAppend.apply(this, arguments);
+            };
+          }
+          if (Element.prototype.prepend) {
+            var origElPrepend = Element.prototype.prepend;
+            Element.prototype.prepend = function () {
+              for (var i = 0; i < arguments.length; i++) tagIfAdNode(arguments[i]);
+              return origElPrepend.apply(this, arguments);
+            };
+          }
+          if (Element.prototype.insertAdjacentElement) {
+            var origInsertAdj = Element.prototype.insertAdjacentElement;
+            Element.prototype.insertAdjacentElement = function (pos, el) {
+              tagIfAdNode(el);
+              return origInsertAdj.call(this, pos, el);
+            };
+          }
+        }
 
-        window.__wrapSunshineAclib = function () {
+        window.__purgeSunshineAdNodes = function () {
           try {
-            if (window.aclib && typeof window.aclib.runAutoTag === "function" && !window.aclib.__sunshineWrapped) {
-              var origRun = window.aclib.runAutoTag;
-              window.aclib.runAutoTag = function () {
-                if (isAdFreePurchased()) return;
-                _acDepth++;
-                try {
-                  return origRun.apply(this, arguments);
-                } finally {
-                  _acDepth--;
-                }
-              };
-              window.aclib.__sunshineWrapped = true;
+            var nodes = document.querySelectorAll(".sunshine-ad-node");
+            for (var i = 0; i < nodes.length; i++) {
+              if (nodes[i] && nodes[i].parentNode) {
+                nodes[i].parentNode.removeChild(nodes[i]);
+              }
             }
           } catch (_e) {}
         };
+
+        window.__ensureSunshineAdsLoaded = function () {
+          if (_adsInjected || isAdFreePurchased()) return;
+          _adsInjected = true;
+          var urls = [ADSTERRA_SOCIAL_BAR_SRC, ADSTERRA_POPUNDER_SRC];
+          var target = document.head || document.documentElement;
+          if (!target) return;
+          _acDepth++;
+          try {
+            for (var i = 0; i < urls.length; i++) {
+              var s = document.createElement("script");
+              s.setAttribute("data-cfasync", "false");
+              s.setAttribute("data-cookieconsent", "ignore");
+              s.setAttribute("data-sunshine-ac", "1");
+              s.async = true;
+              s.src = urls[i];
+              origAppend.call(target, s);
+            }
+          } finally {
+            _acDepth--;
+          }
+        };
+
+        if (!isAdFreePurchased()) {
+          window.__ensureSunshineAdsLoaded();
+        }
       })();
-    </script>
-    <script id="aclib" type="text/javascript" src="//acscdn.com/script/aclib.js"></script>
-    <script type="text/javascript">
-      if (window.__wrapSunshineAclib) window.__wrapSunshineAclib();
-    </script>
-    <script type="text/javascript">
-      if (typeof aclib !== "undefined" && typeof aclib.runAutoTag === "function") {
-        aclib.runAutoTag({
-            zoneId: '6bua8jtxjw',
-        });
-      }
     </script>
   </head>
   <body>

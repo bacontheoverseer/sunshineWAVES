@@ -200,7 +200,17 @@ export function isAdFreeActive(): boolean {
 
 export function syncAdFreeDomClass(): void {
   try {
-    document.documentElement.classList.toggle("sunshine-ad-free", isAdFreeActive());
+    const adFree = isAdFreeActive();
+    document.documentElement.classList.toggle("sunshine-ad-free", adFree);
+    const w = window as unknown as {
+      __purgeSunshineAdNodes?: () => void;
+      __ensureSunshineAdsLoaded?: () => void;
+    };
+    if (adFree) {
+      w.__purgeSunshineAdNodes?.();
+    } else {
+      w.__ensureSunshineAdsLoaded?.();
+    }
   } catch {}
 }
 

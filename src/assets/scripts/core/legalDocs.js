@@ -142,7 +142,7 @@ export const PRIVACY_SECTIONS = [
   {
     title: "7. Cookies, Advertising Networks & Third Parties",
     body: [
-      "Operation Cookie uses essential authentication/session cookies (for CloudSync) and standard browser storage. While on non-ad-free homepage sessions, third-party advertising script providers (such as Adcash) and third-party CDNs (such as Google Fonts or Font Awesome) may receive standard browser request headers (IP address, user-agent) and use cookies or scripts subject to their own independent privacy policies.",
+      "Operation Cookie uses essential authentication/session cookies (for CloudSync) and standard browser storage. While on non-ad-free homepage sessions, third-party advertising script providers (such as Adsterra) and third-party CDNs (such as Google Fonts or Font Awesome) may receive standard browser request headers (IP address, user-agent) and use cookies or scripts subject to their own independent privacy policies.",
       "Purchasing an Ad-Free pass or active Cookie Master membership prevents Operation Cookie's homepage ad script from running for your session, though external websites you visit via the proxy or third-party game hosts still operate under their own independent privacy policies and trackers.",
     ],
   },
