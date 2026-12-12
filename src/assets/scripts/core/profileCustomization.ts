@@ -79,7 +79,7 @@ export type MsgPillStyleId =
   | "sunset"
   | "cyber";
 
-export type ChatRole = "owner" | "mod" | "member";
+export type ChatRole = "owner" | "mod" | "ai" | "member";
 
 export interface LastfmTrackInfo {
   name: string;

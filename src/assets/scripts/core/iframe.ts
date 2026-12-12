@@ -49,9 +49,10 @@ declare global {
 
 let loadingTimeout: ReturnType<typeof setTimeout> | null = null;
 
-const IFRAME_LOAD_TIMEOUT_MS = 18000;
-const SCRAMJET_UV_FALLBACK_TIMEOUT_MS = 12000;
-const CLOUD_GAMING_LOAD_TIMEOUT_MS = 30000;
+const IFRAME_LOAD_TIMEOUT_MS = 22000;
+const GAME_LOAD_TIMEOUT_MS = 35000;
+const SCRAMJET_UV_FALLBACK_TIMEOUT_MS = 14000;
+const CLOUD_GAMING_LOAD_TIMEOUT_MS = 35000;
 const CLOUD_GAMING_HOST_PATTERNS = [
   /easyfun\.gg/i,
   /now\.gg/i,
@@ -177,12 +178,12 @@ function isFrameLookingStuckOrLoading(doc: Document): { stuckCandidate: boolean;
   const loadingTextMatch =
     text.length < 180 &&
     /\b(loading|please wait|initializing|downloading|fetching|unpacking|preparing|starting|0%)\b/i.test(text);
-  const canvasSig = sampleCanvasSignature(doc);
-  const isBlankCanvas = canvasSig.includes(":0:");
-  const isBlankPage = !text && (!hasVisibleMedia || isBlankCanvas);
+  // WebGL canvases without preserveDrawingBuffer always read back transparent/0 on drawImage(),
+  // so any visible non-zero canvas/iframe/video/svg means the game is actively mounted and NOT stuck.
+  const isBlankPage = !text && !hasVisibleMedia;
 
-  const stuckCandidate = isBlankPage || loaderVisible || loadingTextMatch || isBlankCanvas;
-  const signature = `${text}|${loaderVisible ? loaderState : "nl"}|${canvasSig}|${body.children.length}`;
+  const stuckCandidate = isBlankPage || (!hasVisibleMedia && (loaderVisible || loadingTextMatch));
+  const signature = `${text}|${loaderVisible ? loaderState : "nl"}|${hasVisibleMedia ? "m" : "nm"}|${body.children.length}`;
   return { stuckCandidate, signature };
 }
 
@@ -561,6 +562,31 @@ function encodeUvFallbackUrl(scramjetUrl: string): string | null {
   }
 }
 
+function trySwitchMochiGameToProxyFallback(
+  iframe: HTMLIFrameElement,
+  mochiUrl: string,
+  reason: string,
+): boolean {
+  if (iframe.dataset.mochiProxyFallbackAttempted === "true") return false;
+  if (!isServiceWorkerSupportedContext()) return false;
+  try {
+    const parsed = new URL(mochiUrl, window.location.origin);
+    if (parsed.origin !== window.location.origin || !parsed.pathname.startsWith("/!!/")) {
+      return false;
+    }
+    const decoded = decodeUrl(mochiUrl);
+    if (!decoded || !/^https?:\/\//i.test(decoded)) return false;
+    console.warn(`[game] /!!/ failed (${reason}); falling back to Scramjet proxy:`, decoded);
+    iframe.dataset.mochiProxyFallbackAttempted = "true";
+    delete iframe.dataset.reloadCount;
+    delete iframe.dataset.lastReloadAt;
+    navigateIframeTo(iframe, `/b/s/r/${decoded}`, { isRecoveryRetry: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function trySwitchScramjetToUvFallback(
   iframe: HTMLIFrameElement,
   scramjetUrl: string,
@@ -842,6 +868,7 @@ export function navigateIframeTo(
     delete iframe.dataset.reloadCount;
     delete iframe.dataset.lastReloadAt;
     delete iframe.dataset.uvFallbackAttempted;
+    delete iframe.dataset.mochiProxyFallbackAttempted;
   }
   iframe.parentElement?.classList.remove("loaded");
 
@@ -882,11 +909,16 @@ export function navigateIframeTo(
       ? CLOUD_GAMING_LOAD_TIMEOUT_MS
       : isScramjetUrl && iframe.dataset.uvFallbackAttempted !== "true"
         ? SCRAMJET_UV_FALLBACK_TIMEOUT_MS
-        : IFRAME_LOAD_TIMEOUT_MS;
+        : isGameTarget
+          ? GAME_LOAD_TIMEOUT_MS
+          : IFRAME_LOAD_TIMEOUT_MS;
     iframeExt.__loadFailTimeout = window.setTimeout(() => {
       if (iframe.dataset.navSeq !== navSeq) return;
       if (iframe.parentElement?.classList.contains("loaded")) return;
       if (isScramjetUrl && trySwitchScramjetToUvFallback(iframe, url, "scramjet timeout")) {
+        return;
+      }
+      if (trySwitchMochiGameToProxyFallback(iframe, url, "mochi game timeout")) {
         return;
       }
       triggerCookieTimeoutFallback(iframe, isGameTarget, resolvedTabId);

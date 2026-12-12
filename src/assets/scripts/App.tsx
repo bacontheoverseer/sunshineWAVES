@@ -9,6 +9,7 @@ import TopBar from "./components/TopBar.tsx";
 import { isChromebookModeEnabled } from "./core/chromebookMode.ts";
 import { isChristmasSeason } from "./core/christmasEvent.ts";
 import ChristmasShopModal from "./components/ChristmasShopModal.tsx";
+import AiAssistantModal from "./components/AiAssistantModal.tsx";
 
 const loadGamesPage = () => import("./components/GamesPage.tsx");
 const loadAppsPage = () => import("./components/AppsPage.tsx");
@@ -187,6 +188,14 @@ export default function App() {
         window.setTimeout(() => document.dispatchEvent(new CustomEvent("toggleChatModal")), 35);
       });
     };
+    const onOpenChatDmAi = () => {
+      if (chatBootstrappedRef.current) return;
+      chatBootstrappedRef.current = true;
+      setMountChat(true);
+      void loadChatModal().then(() => {
+        window.setTimeout(() => document.dispatchEvent(new CustomEvent("openChatDmAi")), 45);
+      });
+    };
     const onToggleGameSpace = (e: Event) => {
       if (gameSpaceBootstrappedRef.current) return;
       gameSpaceBootstrappedRef.current = true;
@@ -239,6 +248,7 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("open-admin-panel", onOpenAdmin);
     document.addEventListener("toggleChatModal", onToggleChat);
+    document.addEventListener("openChatDmAi", onOpenChatDmAi);
     document.addEventListener("toggleGameSpaceModal", onToggleGameSpace);
     window.addEventListener("openHomepageDecorEditor", onOpenDecor);
     window.addEventListener("betaHomepageDecorationsUpdated", onBetaDecor);
@@ -282,6 +292,7 @@ export default function App() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("open-admin-panel", onOpenAdmin);
       document.removeEventListener("toggleChatModal", onToggleChat);
+      document.removeEventListener("openChatDmAi", onOpenChatDmAi);
       document.removeEventListener("toggleGameSpaceModal", onToggleGameSpace);
       window.removeEventListener("openHomepageDecorEditor", onOpenDecor);
       window.removeEventListener("betaHomepageDecorationsUpdated", onBetaDecor);
@@ -366,6 +377,7 @@ export default function App() {
         </Suspense>
       )}
       <div id="overlay" class="overlay" />
+      <AiAssistantModal />
       {isChristmasSeason() && <ChristmasShopModal />}
       {mountStreamWatcher && (
         <Suspense fallback={null}>

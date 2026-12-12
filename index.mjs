@@ -732,7 +732,7 @@ async function handleMochiFallback(req, res) {
       return { status: upstreamRes.status, contentType, body: null };
     }
 
-    const maxBytes = isCover ? 5 * 1024 * 1024 : 20 * 1024 * 1024;
+    const maxBytes = isCover ? 5 * 1024 * 1024 : 64 * 1024 * 1024;
     const body = await readLimitedResponseBuffer(upstreamRes, maxBytes);
     if (!body) {
       return { status: 502, jsonError: "upstream response too large" };
@@ -4528,6 +4528,7 @@ function getUserChatRole(username) {
   ensureChatMetaLoaded();
   const key = String(username || "").trim().toLowerCase();
   if (!key) return "member";
+  if (key === "cookieai") return "ai";
   if (OWNER_USERNAMES.has(key)) return "owner";
   if (staffModerators.has(key)) return "mod";
   return "member";
@@ -7130,6 +7131,31 @@ function getPresenceSnapshot() {
       isTimedOut: Boolean(timeoutEntry),
       timeoutUntil: timeoutEntry ? timeoutEntry.until : 0,
       createdAt: csRecord?.createdAt || null,
+    });
+  }
+
+  // Always include Cookie AI agentic chatbot as online in chat presence
+  if (!onlineUsers.some((u) => String(u.username || "").toLowerCase() === AI_BOT_USERNAME)) {
+    onlineUsers.unshift({
+      id: "ai_cookieai",
+      username: AI_BOT_USERNAME,
+      online: true,
+      isGuest: false,
+      isAiBot: true,
+      isIdle: false,
+      game: "agentic ai · openrouter/free",
+      isPlayingGame: false,
+      gameStartedAt: 0,
+      lastSeen: now,
+      bio: AI_BOT_BIO,
+      statusText: AI_BOT_STATUS,
+      customization: AI_BOT_CUSTOMIZATION,
+      role: "ai",
+      clan: null,
+      isGoat: false,
+      isTimedOut: false,
+      timeoutUntil: 0,
+      createdAt: "2026-01-01T00:00:00.000Z",
     });
   }
 
@@ -10768,6 +10794,261 @@ app.get(["/api/users", "/api/cloudsync/users"], async (req, res) => {
   return res.json(payload);
 });
 
+// --- Agentic Cookie AI (OpenRouter: openrouter/free) ---
+const OPENROUTER_API_KEY = String(process.env.OPENROUTER_API_KEY || "").trim();
+const OPENROUTER_MODEL = "openrouter/free";
+const AI_BOT_USERNAME = "cookieai";
+const AI_BOT_BIO =
+  "Your agentic Operation Cookie AI assistant powered by OpenRouter (openrouter/free). DM me anything or ask me to open sites, launch games, or customize your theme!";
+const AI_BOT_STATUS = "DM me anything · agentic AI";
+const AI_BOT_CUSTOMIZATION = {
+  displayName: "Cookie AI",
+  avatarEmoji: "✨",
+  avatarColor: "#06b6d4",
+  avatarSecondary: "#6366f1",
+  nameColor: "#38bdf8",
+  nameStyle: "gradient",
+  nameFont: "default",
+  cardTheme: "cyber",
+};
+
+const aiRateLimitMap = new Map(); // key -> number[] timestamps
+function checkAiRateLimit(key) {
+  const now = Date.now();
+  const windowMs = 60 * 1000;
+  const maxPerMin = 16;
+  const arr = (aiRateLimitMap.get(key) || []).filter((t) => now - t < windowMs);
+  if (arr.length >= maxPerMin) return false;
+  arr.push(now);
+  aiRateLimitMap.set(key, arr);
+  return true;
+}
+
+function buildCookieAiSystemPrompt(username, context = {}) {
+  const theme = context?.theme ? String(context.theme) : "default";
+  const coins = Number.isFinite(Number(context?.coins)) ? Number(context.coins) : null;
+  return [
+    "You are Cookie AI, the friendly, concise, agentic AI assistant built into Operation Cookie (a fast web proxy, games hub, chatroom, and game studio).",
+    username ? `You are chatting with @${username}.` : "You are chatting with an Operation Cookie visitor.",
+    `Current user context: site theme="${theme}"${coins !== null ? `, cookie coins=${coins}` : ""}.`,
+    "You can help with homework, coding, gaming tips, Operation Cookie features (Scramjet/Ultraviolet proxy, Games, Apps, Cookie Coins, Cookie Clans, Game Studio, Custom Themes, Christmas Candy Canes, CloudSync, Account Standing & Devices), AND you can take real actions inside Operation Cookie!",
+    "When the user asks you to OPEN, LAUNCH, NAVIGATE, or CHANGE something in Operation Cookie, append one or more action directives at the end of your reply using this exact syntax:",
+    "  [[ACTION:open_url|https://example.com]]  (opens a URL or search query in the Operation Cookie proxy browser)",
+    "  [[ACTION:open_games|optional search query]]  (opens the Games library)",
+    "  [[ACTION:open_apps|]]  (opens the Apps library)",
+    "  [[ACTION:open_shop|]]  (opens the Cookie Shop)",
+    "  [[ACTION:open_studio|]]  (opens the Game Studio)",
+    "  [[ACTION:open_chat|]]  (opens Global Chat)",
+    "  [[ACTION:open_settings|appearance]]  (opens Settings; arg can be appearance, themes, cursors, or preferences)",
+    "  [[ACTION:set_theme|dracula]]  (switches site theme: default, catppuccin, nord, rose pine, gruvbox, dracula, synthwave, tokyo night, everforest, kanagawa, solarized, sakura)",
+    "  [[ACTION:toggle_dark_mode|on]]  (or off)",
+    "  [[ACTION:open_christmas_shop|]]  (opens the seasonal Christmas Candy Shop)",
+    "Only emit [[ACTION:...]] when the user actually wants you to perform an action. Keep replies concise, helpful, and friendly.",
+  ].join("\n");
+}
+
+function parseAiActionDirectives(rawText) {
+  const actions = [];
+  const allowed = new Set([
+    "open_url",
+    "open_games",
+    "open_apps",
+    "open_shop",
+    "open_studio",
+    "open_chat",
+    "open_settings",
+    "set_theme",
+    "toggle_dark_mode",
+    "open_christmas_shop",
+  ]);
+  const cleaned = String(rawText || "")
+    .replace(/\[\[ACTION:([a-z0-9_]+)\|([^\]]*)\]\]/gi, (_m, rawType, rawArg) => {
+      const type = String(rawType || "").trim().toLowerCase();
+      const arg = String(rawArg || "").trim().slice(0, 300);
+      if (allowed.has(type) && actions.length < 4) {
+        actions.push({ type, arg });
+      }
+      return "";
+    })
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return { reply: cleaned || "done!", actions };
+}
+
+async function callOpenRouterAgentic({ messages, username = "", context = {} }) {
+  if (!OPENROUTER_API_KEY) {
+    throw new Error("OpenRouter API key is not configured");
+  }
+  const cleanMessages = (Array.isArray(messages) ? messages : [])
+    .slice(-14)
+    .map((m) => ({
+      role: m?.role === "assistant" ? "assistant" : "user",
+      content: String(m?.content || "").trim().slice(0, 2000),
+    }))
+    .filter((m) => m.content.length > 0);
+
+  if (cleanMessages.length === 0) {
+    throw new Error("Message cannot be empty");
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 35000);
+  try {
+    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${OPENROUTER_API_KEY}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://operationcookie.org",
+        "X-Title": "Operation Cookie",
+      },
+      body: JSON.stringify({
+        model: OPENROUTER_MODEL,
+        messages: [
+          { role: "system", content: buildCookieAiSystemPrompt(username, context) },
+          ...cleanMessages,
+        ],
+        max_tokens: 700,
+        temperature: 0.7,
+      }),
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errMsg = data?.error?.message || data?.error || `OpenRouter HTTP ${res.status}`;
+      throw new Error(String(errMsg));
+    }
+    const rawContent =
+      data?.choices?.[0]?.message?.content ||
+      data?.choices?.[0]?.text ||
+      "";
+    const parsed = parseAiActionDirectives(rawContent);
+    return {
+      reply: parsed.reply,
+      actions: parsed.actions,
+      model: data?.model || OPENROUTER_MODEL,
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+app.post("/api/ai/chat", async (req, res) => {
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req).catch(() => null);
+    const clientIp = getClientIpSimple(req, req.socket);
+    const rateKey = authUser?.username?.toLowerCase() || clientIp || "anon";
+    if (!checkAiRateLimit(rateKey)) {
+      return res.status(429).json({
+        success: false,
+        error: "Slow down a bit! Cookie AI is rate-limited to 16 messages per minute.",
+      });
+    }
+    const { messages, context } = req.body || {};
+    const result = await callOpenRouterAgentic({
+      messages,
+      username: authUser?.username || String(context?.username || "").trim(),
+      context: context && typeof context === "object" ? context : {},
+    });
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    res.json({
+      success: true,
+      reply: result.reply,
+      actions: result.actions,
+      model: result.model,
+    });
+  } catch (err) {
+    res.status(502).json({
+      success: false,
+      error: err?.message || "Cookie AI failed to respond",
+    });
+  }
+});
+
+async function triggerAiBotDmReply(channel, senderUsername) {
+  try {
+    const dmMessages = chatHistory
+      .filter((m) => m && m.channel === channel && typeof m.text === "string" && m.text.trim())
+      .slice(-10)
+      .map((m) => ({
+        role: String(m.author || "").toLowerCase() === AI_BOT_USERNAME ? "assistant" : "user",
+        content: m.text,
+      }));
+    if (dmMessages.length === 0) return;
+
+    // Broadcast typing indicator from cookieai
+    broadcastChatPayload(channel, {
+      type: "chat-event",
+      event: "TYPING",
+      channel,
+      username: AI_BOT_USERNAME,
+      isTyping: true,
+      at: Date.now(),
+    });
+
+    const result = await callOpenRouterAgentic({
+      messages: dmMessages,
+      username: senderUsername,
+      context: { channel },
+    });
+
+    const aiMsg = {
+      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      channel,
+      author: AI_BOT_USERNAME,
+      role: "ai",
+      clan: null,
+      customization: AI_BOT_CUSTOMIZATION,
+      text: result.reply.slice(0, 2000),
+      aiActions: Array.isArray(result.actions) && result.actions.length > 0 ? result.actions : undefined,
+      aiModel: result.model,
+      timestamp: Date.now(),
+    };
+
+    chatHistory.push(aiMsg);
+    persistChatHistory();
+    broadcastChatPayload(channel, {
+      type: "chat-event",
+      event: "TYPING",
+      channel,
+      username: AI_BOT_USERNAME,
+      isTyping: false,
+      at: Date.now(),
+    });
+    broadcastChatPayload(channel, {
+      type: "chat-event",
+      event: "NEW_MESSAGE",
+      message: aiMsg,
+    });
+  } catch (err) {
+    broadcastChatPayload(channel, {
+      type: "chat-event",
+      event: "TYPING",
+      channel,
+      username: AI_BOT_USERNAME,
+      isTyping: false,
+      at: Date.now(),
+    });
+    const errMsg = {
+      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      channel,
+      author: AI_BOT_USERNAME,
+      role: "ai",
+      clan: null,
+      customization: AI_BOT_CUSTOMIZATION,
+      text: `sorry, i hit a quick snag talking to openrouter (${String(err?.message || "try again in a moment").slice(0, 120)}).`,
+      timestamp: Date.now(),
+    };
+    chatHistory.push(errMsg);
+    persistChatHistory();
+    broadcastChatPayload(channel, {
+      type: "chat-event",
+      event: "NEW_MESSAGE",
+      message: errMsg,
+    });
+  }
+}
+
 app.get("/api/chat/user-profile", async (req, res) => {
   await ensureChatMetaReadyAsync();
   const actor = await getModActor(req);
@@ -10777,6 +11058,24 @@ app.get("/api/chat/user-profile", async (req, res) => {
   }
 
   const key = rawTarget.toLowerCase();
+  if (key === AI_BOT_USERNAME) {
+    return res.json({
+      success: true,
+      exists: true,
+      profile: {
+        id: 0,
+        username: AI_BOT_USERNAME,
+        role: "ai",
+        online: true,
+        isAiBot: true,
+        game: "agentic ai · openrouter/free",
+        bio: AI_BOT_BIO,
+        statusText: AI_BOT_STATUS,
+        customization: AI_BOT_CUSTOMIZATION,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+    });
+  }
   const { csMap, user: csUser } = await ensureCloudSyncUserInMap(rawTarget);
 
   // Cross-check against CloudSync database
@@ -12275,6 +12574,16 @@ app.post("/api/chat/send", async (req, res) => {
     };
 
     broadcastChatPayload(sanitizedMsg.channel, eventPayload);
+
+    // If the user DM'd Cookie AI, generate an agentic OpenRouter reply asynchronously
+    if (
+      typeof sanitizedMsg.channel === "string" &&
+      sanitizedMsg.channel.startsWith("dm:") &&
+      sanitizedMsg.author.toLowerCase() !== AI_BOT_USERNAME &&
+      sanitizedMsg.channel.toLowerCase().split(":").slice(1).includes(AI_BOT_USERNAME)
+    ) {
+      void triggerAiBotDmReply(sanitizedMsg.channel, sanitizedMsg.author);
+    }
 
     res.json({ success: true, message: sanitizedMsg });
   } catch (err) {

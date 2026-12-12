@@ -284,6 +284,26 @@ export default function TopBar() {
         </a>
         <a
           href="#"
+          id="ai-assistant-btn"
+          class="text-icon-btn"
+          title="Cookie AI — Agentic AI Chatbot (openrouter/free)"
+          style={{
+            fontSize: "13px",
+            padding: "10px 14px",
+            borderColor: "rgba(56, 189, 248, 0.42)",
+            background: "rgba(6, 182, 212, 0.14)",
+            color: "#bae6fd",
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            document.dispatchEvent(new CustomEvent("toggleAiAssistant"));
+          }}
+        >
+          <i class="fa-solid fa-robot" style={{ color: "#38bdf8" }}></i>
+          <span>ai</span>
+        </a>
+        <a
+          href="#"
           id="shop-btn"
           class="text-icon-btn"
           title={`Cookie Shop — ${coins.toLocaleString()} Cookie Coins`}

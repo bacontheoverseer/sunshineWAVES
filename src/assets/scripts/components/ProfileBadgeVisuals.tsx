@@ -85,6 +85,34 @@ export function UserAvatar({
 }
 
 export function RoleBadge({ role }: { role?: ChatRole | undefined }) {
+  if (role === "ai") {
+    return (
+      <span
+        class="chat-role-badge ai"
+        title="Cookie AI — Agentic AI Assistant (openrouter/free)"
+        aria-label="AI"
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "3px",
+          padding: "1px 6px",
+          borderRadius: "999px",
+          fontSize: "9.5px",
+          fontWeight: 800,
+          letterSpacing: "0.05em",
+          textTransform: "uppercase",
+          background: "linear-gradient(135deg, rgba(6,182,212,0.28), rgba(99,102,241,0.34))",
+          border: "1px solid rgba(56,189,248,0.55)",
+          color: "#7dd3fc",
+          lineHeight: 1.3,
+          verticalAlign: "middle",
+        }}
+      >
+        <i class="fa-solid fa-robot" style={{ fontSize: "8.5px" }} />
+        <span>AI</span>
+      </span>
+    );
+  }
   if (role === "owner") {
     return (
       <span class="chat-role-badge owner icon-only" title="Site Owner" aria-label="Site Owner">

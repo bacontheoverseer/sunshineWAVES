@@ -48,6 +48,11 @@ import {
 import LastfmListeningCard from "./LastfmListeningCard.tsx";
 import ProfileCustomizerModal from "./ProfileCustomizerModal.tsx";
 import CustomizationHubModal from "./CustomizationHubModal.tsx";
+import {
+  describeAiAction,
+  executeAiAction,
+  type AiAgentAction,
+} from "../core/aiAgent.ts";
 import StaffManagerModal, {
   STAFF_NOTE_CATEGORIES,
   type StaffActionLogRecord,
@@ -125,6 +130,7 @@ interface ChatMessage {
   clan?: ClanBadgeInfo | null;
   customization?: ProfileCustomization | null;
   text: string;
+  aiActions?: AiAgentAction[];
   gift?: ChatGiftPayload | null;
   partnerCard?: ChatPartnerCardPayload | null;
   stickerUrl?: string;
@@ -1106,6 +1112,39 @@ const ChatMessageRow = memo(function ChatMessageRow({
                 </div>
               );
             })()
+          )}
+          {Array.isArray(msg.aiActions) && msg.aiActions.length > 0 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "6px" }}>
+              {msg.aiActions.map((act, idx) => (
+                <button
+                  key={`${msg.id}_act_${idx}`}
+                  type="button"
+                  onClick={() => {
+                    const res = executeAiAction(act);
+                    if (res.ok && act.type !== "set_theme" && act.type !== "toggle_dark_mode" && act.type !== "open_chat") {
+                      document.dispatchEvent(new CustomEvent("closeChatModal"));
+                    }
+                    window.showToast?.(res.ok ? "success" : "error", res.ok ? `ai action: ${res.label}` : `couldn't run ${res.label}`, "robot");
+                  }}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
+                    padding: "4px 10px",
+                    borderRadius: "999px",
+                    border: "1px solid rgba(56, 189, 248, 0.45)",
+                    background: "rgba(6, 182, 212, 0.14)",
+                    color: "#7dd3fc",
+                    fontSize: "11px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  <i class="fa-solid fa-wand-magic-sparkles" style={{ fontSize: "10px" }}></i>
+                  <span>{describeAiAction(act)}</span>
+                </button>
+              ))}
+            </div>
           )}
           {msg.gift && (
             <div class={`chat-gift-card${msg.gift.type === "cookie_master" ? " is-master" : ""}`}>
@@ -3512,6 +3551,10 @@ export default function ChatModal() {
       setIsOpen(true);
       handleOpenCustomizer();
     };
+    const onOpenDmAiEvt = () => {
+      setIsOpen(true);
+      openDirectMessage("cookieai");
+    };
 
     const onSseChat = (e: Event) => {
       const detail = (e as CustomEvent).detail;
@@ -3824,6 +3867,7 @@ export default function ChatModal() {
     document.addEventListener("toggleChatModal", handleToggle);
     document.addEventListener("closeChatModal", handleClose);
     window.addEventListener("openProfileCustomizer", onOpenCustomizerEvt);
+    document.addEventListener("openChatDmAi", onOpenDmAiEvt);
     window.addEventListener("sunshine-chat-event", onSseChat);
     window.addEventListener("sunshine-voice-event", onSseVoice);
     window.addEventListener("sunshine-presence-event", onSsePresence);
@@ -3868,6 +3912,7 @@ export default function ChatModal() {
       document.removeEventListener("toggleChatModal", handleToggle);
       document.removeEventListener("closeChatModal", handleClose);
       window.removeEventListener("openProfileCustomizer", onOpenCustomizerEvt);
+      document.removeEventListener("openChatDmAi", onOpenDmAiEvt);
       window.removeEventListener("sunshine-chat-event", onSseChat);
       window.removeEventListener("sunshine-voice-event", onSseVoice);
       window.removeEventListener("sunshine-presence-event", onSsePresence);
@@ -6467,6 +6512,23 @@ export default function ChatModal() {
                     onInput={(e) => setNewDmTarget((e.target as HTMLInputElement).value)}
                   />
                 </form>
+              )}
+
+              {!collapsedCategories["dms"] && (
+                <div class="chat-dm-row-wrap">
+                  <button
+                    type="button"
+                    class={`chat-channel-item ${activeChannel === makeDmChannelId(cloudUser || "guest", "cookieai") ? "active" : ""}`}
+                    onClick={() => openDirectMessage("cookieai")}
+                    title="DM Cookie AI — Agentic AI Chatbot (openrouter/free)"
+                  >
+                    <div class="chat-channel-item-left">
+                      <i class="fa-solid fa-robot chat-channel-prefix" style={{ color: "#38bdf8" }}></i>
+                      <span class="chat-channel-name">cookie ai</span>
+                      <RoleBadge role="ai" />
+                    </div>
+                  </button>
+                </div>
               )}
 
               {!collapsedCategories["dms"] &&
