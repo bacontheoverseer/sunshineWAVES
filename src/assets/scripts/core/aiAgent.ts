@@ -24,7 +24,7 @@ export function describeAiAction(action: AiAgentAction): string {
     case "open_shop":
       return "open cookie shop";
     case "open_studio":
-      return "open game studio";
+      return "open creative studio";
     case "open_chat":
       return "open chatroom";
     case "open_settings":

@@ -14615,6 +14615,165 @@ app.get("/api/studio/games/:id/play.html", async (req, res) => {
   res.send(found.customHtmlContent);
 });
 
+// ==================== CREATIVE STUDIO: SEPARATE MUSIC STUDIOS & TRACKS ====================
+const MUSIC_TRACKS_KV_KEY = "music_tracks_v1";
+const MUSIC_STUDIOS_KV_KEY = "music_studios_v1";
+
+function loadMusicTracksServer() {
+  const arr = kvGetJson(MUSIC_TRACKS_KV_KEY, []);
+  return Array.isArray(arr) ? arr : [];
+}
+
+function loadMusicStudiosServer() {
+  const arr = kvGetJson(MUSIC_STUDIOS_KV_KEY, []);
+  return Array.isArray(arr) ? arr : [];
+}
+
+app.get("/api/music/studios", async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.json({ success: true, studios: loadMusicStudiosServer() });
+});
+
+app.post("/api/music/studios", async (req, res) => {
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req).catch(() => null);
+    const body = req.body || {};
+    const owner = authUser?.username || String(body.owner || "").trim().slice(0, 40);
+    const name = String(body.name || "").trim().slice(0, 60);
+    const description = String(body.description || "").trim().slice(0, 200);
+    const color = /^#[0-9a-fA-F]{6}$/.test(String(body.color || "")) ? String(body.color) : "#a855f7";
+    if (!owner || !name) {
+      return res.status(400).json({ success: false, error: "Music studio name and owner required" });
+    }
+    const modCheck = await moderateTextWithOpenAI(`${name} ${description}`);
+    if (modCheck.blocked) {
+      return res.status(400).json({ success: false, error: modCheck.reason || "Blocked by moderation" });
+    }
+    const studios = loadMusicStudiosServer();
+    const existingIdx = studios.findIndex(
+      (s) => s && (s.id === body.id || String(s.owner || "").toLowerCase() === owner.toLowerCase()),
+    );
+    const nowIso = new Date().toISOString();
+    const studio = {
+      id: existingIdx >= 0 ? studios[existingIdx].id : `mstudio_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      owner: existingIdx >= 0 ? studios[existingIdx].owner : owner,
+      description,
+      color,
+      members: existingIdx >= 0 ? Array.from(new Set([...(studios[existingIdx].members || []), owner])) : [owner],
+      createdAt: existingIdx >= 0 ? studios[existingIdx].createdAt : nowIso,
+    };
+    if (existingIdx >= 0) studios[existingIdx] = studio;
+    else studios.unshift(studio);
+    await flushKvKeyToSqliteAndSupabaseAsync(MUSIC_STUDIOS_KV_KEY, studios.slice(0, 500), {
+      awaitRemote: true,
+      timeoutMs: 15000,
+    });
+    res.json({ success: true, studio, studios: studios.slice(0, 500) });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to save music studio" });
+  }
+});
+
+app.get("/api/music/tracks", async (_req, res) => {
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.json({ success: true, tracks: loadMusicTracksServer() });
+});
+
+app.post("/api/music/tracks", async (req, res) => {
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req).catch(() => null);
+    const track = req.body?.track || req.body || {};
+    const title = String(track.title || "").trim().slice(0, 80);
+    const description = String(track.description || "").trim().slice(0, 220);
+    const genre = String(track.genre || "Electronic").trim().slice(0, 32);
+    const author = authUser?.username || String(track.author || "").trim().slice(0, 40);
+    if (!title || !author || !track.pattern || !Array.isArray(track.pattern.channels)) {
+      return res.status(400).json({ success: false, error: "Track title, author, and synth pattern are required" });
+    }
+    const modCheck = await moderateTextWithOpenAI(`${title} ${description}`);
+    if (modCheck.blocked) {
+      return res.status(400).json({ success: false, error: modCheck.reason || "Blocked by moderation" });
+    }
+    const tracks = loadMusicTracksServer();
+    const id = String(track.id || "").trim() || `mtrack_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const existingIdx = tracks.findIndex((t) => t && t.id === id);
+    const entry = {
+      id,
+      title,
+      description,
+      genre,
+      author: existingIdx >= 0 ? tracks[existingIdx].author : author,
+      studioId: String(track.studioId || "solo_music"),
+      studioName: String(track.studioName || `${author} Records`).slice(0, 60),
+      studioColor: /^#[0-9a-fA-F]{6}$/.test(String(track.studioColor || "")) ? String(track.studioColor) : "#a855f7",
+      bpm: Math.max(40, Math.min(240, Number(track.pattern.bpm) || 120)),
+      pattern: track.pattern,
+      likes: existingIdx >= 0 ? Number(tracks[existingIdx].likes) || 0 : 0,
+      likedBy: existingIdx >= 0 && Array.isArray(tracks[existingIdx].likedBy) ? tracks[existingIdx].likedBy : [],
+      plays: existingIdx >= 0 ? Number(tracks[existingIdx].plays) || 0 : 0,
+      createdAt: existingIdx >= 0 ? tracks[existingIdx].createdAt : new Date().toISOString(),
+    };
+    if (existingIdx >= 0) tracks[existingIdx] = entry;
+    else tracks.unshift(entry);
+    const trimmed = tracks.slice(0, 400);
+    await flushKvKeyToSqliteAndSupabaseAsync(MUSIC_TRACKS_KV_KEY, trimmed, {
+      awaitRemote: true,
+      timeoutMs: 15000,
+    });
+    res.json({ success: true, track: entry, tracks: trimmed });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to publish track" });
+  }
+});
+
+app.post("/api/music/tracks/:id/stat", async (req, res) => {
+  try {
+    const id = String(req.params.id || "").trim();
+    const field = String(req.body?.field || "").trim();
+    const username = String(req.body?.username || "").trim().toLowerCase();
+    const tracks = loadMusicTracksServer();
+    const found = tracks.find((t) => t && t.id === id);
+    if (!found) return res.status(404).json({ success: false, error: "Track not found" });
+    if (field === "play") {
+      found.plays = (Number(found.plays) || 0) + 1;
+    } else if (field === "like") {
+      found.likedBy = Array.isArray(found.likedBy) ? found.likedBy : [];
+      if (username && found.likedBy.includes(username)) {
+        found.likedBy = found.likedBy.filter((u) => u !== username);
+        found.likes = Math.max(0, (Number(found.likes) || 0) - 1);
+      } else {
+        if (username) found.likedBy.push(username);
+        found.likes = (Number(found.likes) || 0) + 1;
+      }
+    }
+    await flushKvKeyToSqliteAndSupabaseAsync(MUSIC_TRACKS_KV_KEY, tracks, { awaitRemote: false });
+    res.json({ success: true, track: found });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to update track stat" });
+  }
+});
+
+app.delete("/api/music/tracks/:id", async (req, res) => {
+  try {
+    const actor = await getModActor(req);
+    const id = String(req.params.id || "").trim();
+    const tracks = loadMusicTracksServer();
+    const idx = tracks.findIndex((t) => t && t.id === id);
+    if (idx === -1) return res.status(404).json({ success: false, error: "Track not found" });
+    const target = tracks[idx];
+    const isAuthor = actor.usernameLower && String(target.author || "").toLowerCase() === actor.usernameLower;
+    if (!actor.isMod && !isAuthor) {
+      return res.status(403).json({ success: false, error: "Only the track author or staff can delete this track" });
+    }
+    tracks.splice(idx, 1);
+    await flushKvKeyToSqliteAndSupabaseAsync(MUSIC_TRACKS_KV_KEY, tracks, { awaitRemote: true, timeoutMs: 15000 });
+    res.json({ success: true, deletedId: id });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to delete track" });
+  }
+});
+
 // --- CloudSync Player Progress & Telemetry Tracking per Studio Game ---
 const studioCloudProgress = new Map(); // gameId -> Map<usernameLower, ProgressRecord>
 const MAX_PROGRESS_GAMES = 120;

@@ -276,11 +276,11 @@ export default function TopBar() {
           href="#"
           id="studio-btn"
           class="text-icon-btn"
-          title="Game Studio — Play & Create Community Games"
+          title="Creative Studio — 2D & 3D Games, Scripting & Synth Music DAW"
           style={{ fontSize: "13px", padding: "10px 14px" }}
         >
           <i class="fa-solid fa-cubes"></i>
-          <span>game studio</span>
+          <span>creative studio</span>
         </a>
         <a
           href="#"

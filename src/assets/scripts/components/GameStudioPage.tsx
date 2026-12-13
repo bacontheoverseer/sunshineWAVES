@@ -1,5 +1,8 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "preact/hooks";
 import { showHomeView, store } from "../state/store.ts";
+import { buildStudio3DStandaloneHtml } from "../studio3d/standaloneHtml.ts";
+import type { S3Scene } from "../studio3d/schema.ts";
+import { MusicStudioTab } from "./MusicStudioTab.tsx";
 import { moderateChatMessage } from "../core/contentFilter.ts";
 import { awardGamePassXp } from "../core/gamePass.ts";
 import {
@@ -33,6 +36,7 @@ import {
   type StudioGameProject,
   VIEWPORT_COLS,
   VIEWPORT_ROWS,
+  SCRIPT2D_SNIPPETS,
   TILE_SIZE,
   WORLD_SIZE_PRESETS,
   ENGINE_MODES,
@@ -412,9 +416,19 @@ function formatCommentTimeAgo(ts: number): string {
 export default function GameStudioPage() {
   const [visible, setVisible] = useState(false);
   const [active, setActive] = useState(false);
-  const [subTab, setSubTab] = useState<"community" | "mystudio" | "play" | "editor" | "htmlupload">(
-    "community"
-  );
+  const [subTab, setSubTab] = useState<
+    "community" | "mystudio" | "play" | "editor" | "studio3d" | "music" | "htmlupload"
+  >("community");
+  const [editing3DScene, setEditing3DScene] = useState<S3Scene | null>(null);
+  const [Studio3DComp, setStudio3DComp] = useState<any>(null);
+
+  useEffect(() => {
+    if (subTab === "studio3d" && !Studio3DComp) {
+      import("../studio3d/Studio3DEditor.tsx").then((mod) => {
+        setStudio3DComp(() => mod.Studio3DEditor);
+      });
+    }
+  }, [subTab, Studio3DComp]);
   const chromebookMode = useChromebookMode();
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
@@ -580,7 +594,7 @@ export default function GameStudioPage() {
   const [selectedBrush, setSelectedBrush] = useState<number>(1);
   const [brushCategory, setBrushCategory] = useState<BrushCategory>("all");
   const [paintTool, setPaintTool] = useState<PaintToolMode>("brush");
-  const [inspectorTab, setInspectorTab] = useState<"hero" | "rules" | "world" | "publish">("hero");
+  const [inspectorTab, setInspectorTab] = useState<"hero" | "rules" | "scripts" | "world" | "publish">("hero");
   const [undoCount, setUndoCount] = useState(0);
   const [redoCount, setRedoCount] = useState(0);
   const undoStackRef = useRef<number[][][]>([]);
@@ -2619,11 +2633,42 @@ export default function GameStudioPage() {
         sim.camX += (targetCamX - sim.camX) * 0.14;
         sim.camY += (targetCamY - sim.camY) * 0.14;
 
-        // Optional legacy per-frame hook
+        // Execute 2D Custom Script (supports both modern `game.*` API and legacy `(ctx, state, player)`)
         if (cfg.customScript && cfg.customScript.trim() && !isForeignProjectRef.current) {
           try {
-            const fn = new Function("ctx", "state", "player", cfg.customScript);
-            fn(ctx, sim, pl);
+            const gameShim = {
+              onStart(fn: () => void) { if (sim.tick === 1) fn(); },
+              onTick(fn: (dt: number, t: number) => void) { fn(1 / 60, sim.tick / 60); },
+              onCoin() {},
+              onJump() {},
+              onDamage() {},
+              onKey() {},
+              announce(text: string) { sim.bannerText = String(text || ""); sim.bannerFrames = 90; },
+              spawnParticles() {},
+              log(...args: unknown[]) { console.log("[2D Script]", ...args); },
+              player: {
+                get x() { return pl.x; },
+                get y() { return pl.y; },
+                get hp() { return pl.hp; },
+                setPos(x: number, y: number) { pl.x = Number(x) || 0; pl.y = Number(y) || 0; },
+                setVel(vx: number, vy: number) { pl.vx = Number(vx) || 0; pl.vy = Number(vy) || 0; },
+                heal(n = 1) { pl.hp = Math.min((cfg.maxHp || 3) + 5, pl.hp + n); },
+                shield(frames = 120) { pl.invulnFrames = Math.max(pl.invulnFrames || 0, frames); },
+                overdrive(frames = 180) { pl.overdriveFrames = Math.max(pl.overdriveFrames || 0, frames); },
+              },
+              world: {
+                get score() { return sim.score; },
+                addScore(n = 10) { sim.score += n; },
+                setGravity(scale = 1) { sim.gravityScale = Math.max(0.1, Math.min(3, scale)); },
+                flipGravity() { sim.gravityDir *= -1; },
+                openDoors() { sim.doorsForcedOpen = true; sim.switchesOn = true; },
+                win() { sim.status = "won"; },
+                spawnCoin(x: number, y: number) { sim.coins.push({ x, y, w: 16, h: 16, collected: false }); },
+                spawnEnemy() {},
+              },
+            };
+            const fn = new Function("ctx", "state", "player", "game", "api", cfg.customScript);
+            fn(ctx, sim, pl, gameShim, gameShim);
           } catch {}
         }
       }
@@ -4325,6 +4370,12 @@ export default function GameStudioPage() {
         setIsPlaying(false);
         setSubTab("play");
         return;
+      } else if (g.studio3dScene) {
+        setPlayingCustomHtmlGame(null);
+        setPlayingProject(null);
+        setEditing3DScene(g.studio3dScene as S3Scene);
+        setSubTab("studio3d");
+        return;
       } else {
         setPlayingCustomHtmlGame(null);
         setPlayingProject(null);
@@ -4676,7 +4727,7 @@ export default function GameStudioPage() {
       <div class="studio-topbar">
         <div class="studio-brand">
           <i class={`fa-solid ${userStudio.icon}`} style={{ color: userStudio.color }}></i>
-          <span>game studio · {userStudio.name}</span>
+          <span>creative studio · {userStudio.name}</span>
           <span
             style={{
               fontSize: "10.5px",
@@ -4746,7 +4797,35 @@ export default function GameStudioPage() {
             }}
           >
             <i class="fa-solid fa-hammer"></i>
-            <span>no-code 2d / 3d engine</span>
+            <span>2d engine + scripts</span>
+          </button>
+
+          <button
+            type="button"
+            class={`studio-tab-btn ${subTab === "studio3d" ? "active" : ""}`}
+            onClick={() => {
+              setIsPlaying(false);
+              setPlayingCustomHtmlGame(null);
+              setPlayingProject(null);
+              setSubTab("studio3d");
+            }}
+          >
+            <i class="fa-solid fa-cubes" style={{ color: "#38bdf8" }}></i>
+            <span>3d studio</span>
+          </button>
+
+          <button
+            type="button"
+            class={`studio-tab-btn ${subTab === "music" ? "active" : ""}`}
+            onClick={() => {
+              setIsPlaying(false);
+              setPlayingCustomHtmlGame(null);
+              setPlayingProject(null);
+              setSubTab("music");
+            }}
+          >
+            <i class="fa-solid fa-sliders" style={{ color: "#c084fc" }}></i>
+            <span>music studio</span>
           </button>
 
           <button
@@ -6646,6 +6725,7 @@ export default function GameStudioPage() {
                     [
                       { id: "hero", label: "hero & gear", icon: "fa-bolt" },
                       { id: "rules", label: "rules", icon: "fa-diagram-project" },
+                      { id: "scripts", label: "scripts", icon: "fa-code" },
                       { id: "world", label: "fx & theme", icon: "fa-palette" },
                       { id: "publish", label: "publish", icon: "fa-rocket" },
                     ] as const
@@ -7144,6 +7224,58 @@ export default function GameStudioPage() {
                   </>
                 )}
 
+                {/* INSPECTOR TAB 2.5: 2D JAVASCRIPT SCRIPTING */}
+                {inspectorTab === "scripts" && (
+                  <>
+                    <div class="studio-brush-hint">
+                      <i class="fa-solid fa-code" style={{ color: "#38bdf8" }}></i>
+                      <span>
+                        Write JavaScript using <code>game.onStart</code>, <code>game.onTick</code>,{" "}
+                        <code>game.onCoin</code>, <code>game.onJump</code>, <code>game.onKey</code>,{" "}
+                        <code>game.player</code> &amp; <code>game.world</code>.
+                      </span>
+                    </div>
+
+                    <div class="studio-field">
+                      <label>2D Game Script (JavaScript)</label>
+                      <textarea
+                        class="studio-input"
+                        spellCheck={false}
+                        style={{
+                          minHeight: "170px",
+                          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                          fontSize: "11.5px",
+                          color: "#7dd3fc",
+                          resize: "vertical",
+                        }}
+                        placeholder={`// Example:\ngame.onCoin(() => {\n  game.player.overdrive(180);\n  game.announce("SPEED BOOST!");\n});`}
+                        value={customScript}
+                        onInput={(e) => setCustomScript(e.currentTarget.value)}
+                      />
+                    </div>
+
+                    <div class="studio-field">
+                      <label>1-Click Script Snippets</label>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "5px" }}>
+                        {SCRIPT2D_SNIPPETS.map((sn) => (
+                          <button
+                            key={sn.label}
+                            type="button"
+                            class="studio-tool-btn"
+                            title={sn.desc}
+                            style={{ fontSize: "11px", padding: "4px 8px" }}
+                            onClick={() =>
+                              setCustomScript((prev) => (prev.trim() ? `${prev}\n\n${sn.code}` : sn.code))
+                            }
+                          >
+                            + {sn.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+
                 {/* INSPECTOR TAB 4: PUBLISH & STANDALONE EXPORT */}
                 {inspectorTab === "publish" && (
                   <>
@@ -7211,6 +7343,62 @@ export default function GameStudioPage() {
           )}
         </>
       )}
+      {/* TAB: ROBLOX-STYLE 3D STUDIO */}
+      {subTab === "studio3d" && (
+        <div style={{ padding: "8px 0" }}>
+          {Studio3DComp ? (
+            <Studio3DComp
+              activeStudioName={userStudio.name}
+              initialScene={editing3DScene}
+              onPublish3DGame={async (scene: S3Scene, gameTitle: string, gameDesc: string) => {
+                const html = buildStudio3DStandaloneHtml(scene);
+                const project: StudioGameProject = {
+                  id: `game3d_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  title: gameTitle,
+                  description: gameDesc || "3D world built in Operation Cookie 3D Studio",
+                  author: getActiveAuthor(),
+                  studioId: userStudio.id,
+                  studioName: userStudio.name,
+                  studioColor: userStudio.color,
+                  mode: "custom_html",
+                  grid: [],
+                  gravity: 0.5,
+                  jumpForce: 10,
+                  moveSpeed: 5,
+                  playerColor: scene.settings.charColor || "#38bdf8",
+                  bgColor: scene.settings.skyColor || "#0b1120",
+                  wallColor: "#38bdf8",
+                  customScript: scene.settings.script || "",
+                  isCustomHtml: true,
+                  customHtmlContent: html,
+                  studio3dScene: scene,
+                  likes: 0,
+                  plays: 0,
+                  createdAt: new Date().toISOString(),
+                };
+                const saved = await publishStudioGameToServer(project);
+                if (!saved) throw new Error("Failed to save 3D game to server");
+                mergePublishedGame(saved);
+                addCookieCoins(50, `published 3D game (${gameTitle})`);
+                setCoins(getCookieCoins());
+              }}
+            />
+          ) : (
+            <div style={{ padding: 40, textAlign: "center", color: "#94a3b8" }}>
+              <i class="fa-solid fa-spinner fa-spin" style={{ fontSize: 22, color: "#38bdf8" }} />
+              <div style={{ marginTop: 8 }}>Loading 3D Studio (Three.js)...</div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB: SEPARATE FL-STUDIO-STYLE MUSIC STUDIO & RECORD LABELS */}
+      {subTab === "music" && (
+        <div style={{ padding: "8px 0" }}>
+          <MusicStudioTab username={getActiveAuthor()} />
+        </div>
+      )}
+
     </section>
   );
 }

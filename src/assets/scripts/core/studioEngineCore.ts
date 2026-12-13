@@ -123,6 +123,7 @@ export interface StudioGameProject {
   customScript: string;
   isCustomHtml?: boolean;
   customHtmlContent?: string;
+  studio3dScene?: any;
   likes: number;
   likedBy?: string[];
   plays: number;
@@ -132,6 +133,34 @@ export interface StudioGameProject {
 export const VIEWPORT_COLS = 20;
 export const VIEWPORT_ROWS = 12;
 export const TILE_SIZE = 34; // 680 x 408 viewport canvas
+
+export const SCRIPT2D_SNIPPETS: Array<{ label: string; desc: string; code: string }> = [
+  {
+    label: "Coin Speed Boost",
+    desc: "Boost score & speed + particles whenever you collect a coin",
+    code: `game.onCoin(() => {\n  game.player.overdrive(180);\n  game.world.addScore(15);\n  game.announce("SPEED SURGE!");\n});`,
+  },
+  {
+    label: "Moon Gravity Key (G)",
+    desc: "Press G to toggle low gravity",
+    code: `let low = false;\ngame.onKey("KeyG", () => {\n  low = !low;\n  game.world.setGravity(low ? 0.4 : 1);\n  game.announce(low ? "Moon Gravity ON" : "Normal Gravity");\n});`,
+  },
+  {
+    label: "Super Jump Burst",
+    desc: "Spawn sparkle particles & extra lift on every jump",
+    code: `game.onJump(() => {\n  game.spawnParticles(game.player.x + 11, game.player.y + 22, "#38bdf8", 10);\n});`,
+  },
+  {
+    label: "Auto-Heal Shield",
+    desc: "Grant extra invulnerability when damaged",
+    code: `game.onDamage(() => {\n  game.player.shield(150);\n  game.announce("Shield activated!");\n});`,
+  },
+  {
+    label: "Spawn Coin Rain",
+    desc: "Press C to spawn bonus coins above the player",
+    code: `game.onKey("KeyC", () => {\n  game.world.spawnCoin(game.player.x + 40, Math.max(40, game.player.y - 60));\n  game.announce("+1 Bonus Coin!");\n});`,
+  },
+];
 
 export const WORLD_SIZE_PRESETS: Record<
   WorldSizePreset,
@@ -1239,10 +1268,69 @@ function reset(idx, carry) {
   }
   const lim = (levels[curLvl].timeLimitSec || P.timeLimitSec || 45);
   timerFrames = lim * 60;
-  player = { x: sx, y: sy, vx: 0, vy: 0, w: 22, h: 22, angle: 0, facing: 1, grounded: false, jumps: P.enableDoubleJump ? 2 : 1, jLock: false, dashCd: 0, dashF: 0, shootCd: 0, hp: P.maxHp || 3, invuln: 0, overF: 0, tpCd: 0, fuel: 100, cpX: sx, cpY: sy };
+  player = { x: sx, y: sy, vx: 0, vy: 0, w: 22, h: 22, angle: 0, facing: 1, grounded: false, coyote: 0, jumpBuf: 0, jumps: P.enableDoubleJump ? 2 : 1, jLock: false, dashCd: 0, dashF: 0, shootCd: 0, hp: P.maxHp || 3, invuln: 0, overF: 0, tpCd: 0, fuel: 100, cpX: sx, cpY: sy };
   banner = levels[curLvl].name || ("level " + (curLvl + 1)); bannerFrames = 90;
   runRules("on_start");
+  for (const fn of scriptHooks.start) { try { fn(); } catch {} }
 }
+
+let particles = [];
+function spawnParticles(x, y, color, count) {
+  for (let i = 0; i < (count || 8); i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 1 + Math.random() * 3.8;
+    particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 1, life: 18 + Math.random() * 18, color: color || "#38bdf8", size: 2 + Math.random() * 3 });
+  }
+}
+
+const scriptHooks = { start: [], tick: [], coin: [], jump: [], damage: [], keys: {} };
+const scriptApi = {
+  onStart(fn) { if (typeof fn === "function") scriptHooks.start.push(fn); },
+  onTick(fn) { if (typeof fn === "function") scriptHooks.tick.push(fn); },
+  onCoin(fn) { if (typeof fn === "function") scriptHooks.coin.push(fn); },
+  onJump(fn) { if (typeof fn === "function") scriptHooks.jump.push(fn); },
+  onDamage(fn) { if (typeof fn === "function") scriptHooks.damage.push(fn); },
+  onKey(code, fn) { if (typeof fn === "function") { scriptHooks.keys[code] = scriptHooks.keys[code] || []; scriptHooks.keys[code].push(fn); } },
+  announce(text) { banner = String(text || ""); bannerFrames = 120; },
+  spawnParticles,
+  log(...args) { try { console.log("[2D Script]", ...args); } catch {} },
+  player: {
+    get x() { return player.x; },
+    get y() { return player.y; },
+    get hp() { return player.hp; },
+    setPos(x, y) { player.x = Number(x) || 0; player.y = Number(y) || 0; },
+    setVel(vx, vy) { player.vx = Number(vx) || 0; player.vy = Number(vy) || 0; },
+    heal(n) { player.hp = Math.min((P.maxHp || 3) + 5, player.hp + (Number(n) || 1)); },
+    shield(frames) { player.invuln = Math.max(player.invuln, Number(frames) || 120); },
+    overdrive(frames) { player.overF = Math.max(player.overF, Number(frames) || 180); },
+  },
+  world: {
+    get score() { return score; },
+    addScore(n) { score += Number(n) || 0; },
+    setGravity(scale) { gravScale = Math.max(0.1, Math.min(3, Number(scale) || 1)); },
+    flipGravity() { gravDir *= -1; },
+    openDoors() { doorsForcedOpen = true; switchesOn = true; },
+    win() { advanceOrWin(); },
+    spawnCoin(x, y) { coins.push({ x: Number(x) || player.x, y: Number(y) || player.y, w: 16, h: 16, taken: false }); },
+    spawnEnemy(x, y) { enemies.push({ x: Number(x) || player.x + 120, y: Number(y) || player.y, baseY: Number(y) || player.y, w: 24, h: 24, vx: 1.8, hp: 1, maxHp: 1, kind: 5, cd: 60, alive: true }); },
+  },
+};
+
+if (P.customScript && String(P.customScript).trim()) {
+  try {
+    const fn = new Function("game", "api", String(P.customScript));
+    fn(scriptApi, scriptApi);
+  } catch (err) {
+    banner = "Script error: " + (err && err.message ? err.message : err);
+    bannerFrames = 200;
+  }
+}
+window.addEventListener("keydown", (e) => {
+  const list = scriptHooks.keys[e.code];
+  if (list && state === "playing") {
+    for (const fn of list) { try { fn(); } catch {} }
+  }
+});
 
 function runRules(trig) {
   const rules = Array.isArray(P.rules) ? P.rules : [];
@@ -1283,6 +1371,8 @@ function advanceOrWin() {
 function hurtPlayer() {
   if (player.invuln > 0) return;
   player.hp--;
+  spawnParticles(player.x + 11, player.y + 11, "#ef4444", 12);
+  for (const fn of scriptHooks.damage) { try { fn(); } catch {} }
   if (player.hp === 1) runRules("on_low_hp");
   if (player.hp <= 0) state = "lost";
   else { player.invuln = 65; player.x = player.cpX; player.y = player.cpY; player.vx = 0; player.vy = 0; }
@@ -1372,8 +1462,14 @@ function loop() {
         const targetVx = (right ? spd : 0) - (left ? spd : 0);
         player.vx = player.dashF > 0 ? player.facing * spd * 2.5 : targetVx;
         if (player.dashF > 0) player.dashF--;
-        if (up && !player.jLock && player.jumps > 0) {
-          player.vy = -P.jumpForce * gravDir; player.grounded = false; player.jumps--; player.jLock = true;
+        if (player.grounded) player.coyote = 6; else if (player.coyote > 0) player.coyote--;
+        if (up && !player.jLock) player.jumpBuf = 6; else if (player.jumpBuf > 0) player.jumpBuf--;
+        if (player.jumpBuf > 0 && (player.jumps > 0 || player.coyote > 0)) {
+          player.vy = -P.jumpForce * gravDir; player.grounded = false; player.coyote = 0; player.jumpBuf = 0;
+          if (player.jumps > 0) player.jumps--;
+          player.jLock = true;
+          spawnParticles(player.x + 11, player.y + player.h, "#cbd5e1", 5);
+          for (const fn of scriptHooks.jump) { try { fn(); } catch {} }
         } else if (P.enableJetpack && up && player.fuel > 0) {
           player.vy -= 0.85 * gravDir; player.fuel = Math.max(0, player.fuel - 1.5);
         }
@@ -1479,6 +1575,8 @@ function loop() {
 
     for (const co of coins) if (!co.taken && overlap(player, co)) {
       co.taken = true; score += 10;
+      spawnParticles(co.x + 8, co.y + 8, "#facc15", 8);
+      for (const fn of scriptHooks.coin) { try { fn(); } catch {} }
       if (score >= 50) runRules("on_score_50");
       if (score >= 150) runRules("on_score_150");
       if (coins.every(x => x.taken)) { runRules("on_all_coins"); if (winCond === "all_coins") advanceOrWin(); }
@@ -1569,6 +1667,9 @@ function loop() {
       timerFrames--;
       if (timerFrames <= 0) advanceOrWin();
     }
+    for (const pt of particles) { pt.x += pt.vx; pt.y += pt.vy; pt.vy += 0.08; pt.life--; }
+    particles = particles.filter(pt => pt.life > 0);
+    for (const fn of scriptHooks.tick) { try { fn(1 / 60, tick / 60); } catch {} }
   }
 
   camX += (Math.max(0, Math.min(COLS*T - VW, player.x - VW/2)) - camX) * 0.14;
@@ -1634,6 +1735,8 @@ function loop() {
     ctx.fillStyle = "#38bdf8"; for (const b of bullets) ctx.fillRect(b.x, b.y, b.w, b.h);
     ctx.fillStyle = "#fb7185"; for (const eb of eBullets) { ctx.beginPath(); ctx.arc(eb.x+4, eb.y+4, 5, 0, Math.PI*2); ctx.fill(); }
     if (player.invuln % 4 < 2) { ctx.fillStyle = P.playerColor || "#22c55e"; ctx.fillRect(player.x, player.y, player.w, player.h); }
+    for (const pt of particles) { ctx.globalAlpha = Math.max(0, pt.life / 36); ctx.fillStyle = pt.color; ctx.fillRect(pt.x, pt.y, pt.size, pt.size); }
+    ctx.globalAlpha = 1;
     ctx.restore();
   }
 
