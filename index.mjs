@@ -14069,6 +14069,68 @@ app.post("/api/chat/mod/delete-message", async (req, res) => {
   }
 });
 
+app.post("/api/chat/mod/bulk-delete-messages", async (req, res) => {
+  ensureChatMetaLoaded();
+  try {
+    const actor = await getModActor(req);
+    if (!actor.isMod) {
+      return res.status(403).json({ success: false, error: "Only staff moderators/admins can bulk-delete messages" });
+    }
+    const rawIds = Array.isArray(req.body?.messageIds) ? req.body.messageIds : [];
+    const targetIds = new Set(
+      rawIds
+        .map((id) => String(id || "").trim())
+        .filter(Boolean)
+        .slice(0, 150),
+    );
+    if (targetIds.size === 0) {
+      return res.status(400).json({ success: false, error: "No message IDs provided" });
+    }
+    const channelHint = String(req.body?.channel || "").trim();
+    const deletedIds = [];
+    const touchedChannels = new Set();
+
+    for (let i = chatHistory.length - 1; i >= 0; i--) {
+      const m = chatHistory[i];
+      if (!m || !targetIds.has(String(m.id || ""))) continue;
+      // Protect private DMs/groups unless owner/admin secret or author
+      const isPrivate = m.channel?.startsWith("dm:") || m.channel?.startsWith("group:");
+      const isAuthor =
+        actor.usernameLower && String(m.author || "").trim().toLowerCase() === actor.usernameLower;
+      if (isPrivate && !isAuthor && !actor.isOwner && !actor.hasAdminSecret) continue;
+      deletedIds.push(String(m.id));
+      deletedChatMessageIds.add(String(m.id));
+      if (m.channel) touchedChannels.add(m.channel);
+      chatHistory.splice(i, 1);
+    }
+
+    if (deletedIds.length > 0) {
+      persistChatHistory();
+      recordStaffAction({
+        action: "bulk_delete_messages",
+        actor,
+        targetUsername: "",
+        channel: channelHint || Array.from(touchedChannels)[0] || "",
+        details: `Bulk-deleted ${deletedIds.length} message(s)`,
+      });
+      const channelsToNotify = touchedChannels.size > 0 ? Array.from(touchedChannels) : [channelHint];
+      for (const ch of channelsToNotify) {
+        broadcastChatPayload(ch || "", {
+          type: "chat-event",
+          event: "MESSAGES_BULK_DELETED",
+          messageIds: deletedIds,
+          channel: ch || "",
+          by: actor.username || "staff",
+        });
+      }
+    }
+
+    res.json({ success: true, deletedIds, deletedCount: deletedIds.length });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err?.message || "Failed to bulk-delete messages" });
+  }
+});
+
 app.post("/api/chat/mod/clear-channel", async (req, res) => {
   ensureChatMetaLoaded();
   try {

@@ -3569,6 +3569,9 @@ export default function ChatModal() {
       const evtKind = detail.event || detail.type;
       if (evtKind === "MESSAGE_DELETED" && detail.messageId) {
         filterMessagesLocally((m) => m.id !== detail.messageId);
+      } else if (evtKind === "MESSAGES_BULK_DELETED" && Array.isArray(detail.messageIds)) {
+        const idSet = new Set(detail.messageIds.map((x: unknown) => String(x)));
+        filterMessagesLocally((m) => !idSet.has(m.id));
       } else if (evtKind === "MESSAGE_EDITED" && detail.messageId) {
         updateMessageLocally(detail.messageId, (m) => ({
           ...m,
@@ -4648,6 +4651,61 @@ export default function ChatModal() {
       setIsSending(false);
     }
   };
+
+  // Admin/Mod multi-select bulk message deletion state
+  const [selectDeleteMode, setSelectDeleteMode] = useState(false);
+  const [selectedDeleteIds, setSelectedDeleteIds] = useState<string[]>([]);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  useEffect(() => {
+    setSelectDeleteMode(false);
+    setSelectedDeleteIds([]);
+  }, [activeChannel]);
+
+  const toggleSelectDeleteId = useCallback((id: string) => {
+    setSelectedDeleteIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  }, []);
+
+  const handleBulkDeleteSelected = useCallback(async () => {
+    if (!cloudUser || selectedDeleteIds.length === 0 || bulkDeleting) return;
+    let token = "";
+    try {
+      token = localStorage.getItem("auth_token") || "";
+    } catch {}
+    if (!token) return;
+    setBulkDeleting(true);
+    try {
+      const res = await fetch("/api/chat/mod/bulk-delete-messages", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          messageIds: selectedDeleteIds,
+          channel: activeChannel,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        notifyToast(data?.error || "could not bulk-delete messages", "error");
+        return;
+      }
+      const deletedSet = new Set<string>(
+        Array.isArray(data.deletedIds) ? data.deletedIds.map(String) : selectedDeleteIds,
+      );
+      filterMessagesLocally((m) => !deletedSet.has(m.id));
+      setSelectedDeleteIds([]);
+      setSelectDeleteMode(false);
+      notifyToast(`deleted ${deletedSet.size} message${deletedSet.size === 1 ? "" : "s"}`, "success");
+    } catch {
+      notifyToast("failed to bulk-delete messages", "error");
+    } finally {
+      setBulkDeleting(false);
+    }
+  }, [cloudUser, selectedDeleteIds, bulkDeleting, activeChannel, filterMessagesLocally]);
 
   const handleDeleteMessage = useCallback(
     async (msg: ChatMessage) => {
@@ -6800,6 +6858,22 @@ export default function ChatModal() {
             </div>
 
             <div class="chat-main-header-actions">
+              {(selfRole === "owner" || selfRole === "mod") && (
+                <button
+                  type="button"
+                  class={`chat-header-btn is-compact ${selectDeleteMode ? "danger" : ""}`}
+                  title={selectDeleteMode ? "Exit select-to-delete mode" : "Select messages to bulk delete"}
+                  onClick={() => {
+                    setSelectDeleteMode((prev) => {
+                      if (prev) setSelectedDeleteIds([]);
+                      return !prev;
+                    });
+                  }}
+                >
+                  <i class="fa-solid fa-list-check"></i>
+                  <span>{selectDeleteMode ? `cancel (${selectedDeleteIds.length})` : "select"}</span>
+                </button>
+              )}
               {/* Primary contextual quick-actions (compact icons to keep header uncluttered) */}
               {activeChannelDef.isDm && currentDmPartner && (
                 <>
@@ -7375,9 +7449,55 @@ export default function ChatModal() {
                     }
                   : null;
                 const isEditingThis = editingMessageId === msg.id;
+                const isSelectedForDelete = selectDeleteMode && selectedDeleteIds.includes(msg.id);
 
                 return (
-                  <div key={msg.id} class="chat-msg-slot">
+                  <div
+                    key={msg.id}
+                    class="chat-msg-slot"
+                    style={
+                      selectDeleteMode
+                        ? {
+                            position: "relative",
+                            paddingLeft: "30px",
+                            borderRadius: "10px",
+                            cursor: "pointer",
+                            backgroundColor: isSelectedForDelete ? "rgba(239, 68, 68, 0.14)" : undefined,
+                            outline: isSelectedForDelete ? "1px solid rgba(239, 68, 68, 0.55)" : undefined,
+                          }
+                        : undefined
+                    }
+                    onClick={
+                      selectDeleteMode
+                        ? (e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            toggleSelectDeleteId(msg.id);
+                          }
+                        : undefined
+                    }
+                  >
+                    {selectDeleteMode && (
+                      <input
+                        type="checkbox"
+                        checked={isSelectedForDelete}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleSelectDeleteId(msg.id);
+                        }}
+                        aria-label="Select message to delete"
+                        style={{
+                          position: "absolute",
+                          left: "8px",
+                          top: "14px",
+                          width: "16px",
+                          height: "16px",
+                          accentColor: "#ef4444",
+                          cursor: "pointer",
+                          zIndex: 5,
+                        }}
+                      />
+                    )}
                     {showDayDivider && (
                       <div class="chat-date-divider" role="separator">
                         <span>{formatDayDividerLabel(msgTs)}</span>
@@ -7436,6 +7556,66 @@ export default function ChatModal() {
           </div>
 
           {/* Input Bar */}
+          {selectDeleteMode && (selfRole === "owner" || selfRole === "mod") && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "8px 14px",
+                background: "rgba(127, 29, 29, 0.35)",
+                borderTop: "1px solid rgba(239, 68, 68, 0.45)",
+                flexWrap: "wrap",
+              }}
+            >
+              <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#fecaca" }}>
+                <i class="fa-solid fa-trash-can" /> {selectedDeleteIds.length} message
+                {selectedDeleteIds.length === 1 ? "" : "s"} selected
+              </span>
+              <button
+                type="button"
+                class="chat-header-btn is-compact"
+                onClick={() => setSelectedDeleteIds(visibleMessages.map((m) => m.id))}
+              >
+                select all ({visibleMessages.length})
+              </button>
+              <button
+                type="button"
+                class="chat-header-btn is-compact"
+                onClick={() => setSelectedDeleteIds([])}
+              >
+                clear
+              </button>
+              <div style={{ flex: 1 }} />
+              <button
+                type="button"
+                disabled={bulkDeleting || selectedDeleteIds.length === 0}
+                onClick={() => void handleBulkDeleteSelected()}
+                style={{
+                  padding: "6px 14px",
+                  borderRadius: "8px",
+                  border: "none",
+                  background: selectedDeleteIds.length > 0 ? "#ef4444" : "#475569",
+                  color: "#fff",
+                  fontWeight: 800,
+                  fontSize: "12px",
+                  cursor: selectedDeleteIds.length > 0 ? "pointer" : "not-allowed",
+                }}
+              >
+                {bulkDeleting ? "deleting..." : `delete selected (${selectedDeleteIds.length})`}
+              </button>
+              <button
+                type="button"
+                class="chat-header-btn is-compact"
+                onClick={() => {
+                  setSelectDeleteMode(false);
+                  setSelectedDeleteIds([]);
+                }}
+              >
+                cancel
+              </button>
+            </div>
+          )}
           <div class="chat-input-container">
             {!cloudUser ? (
               <div class="chat-auth-locked">
