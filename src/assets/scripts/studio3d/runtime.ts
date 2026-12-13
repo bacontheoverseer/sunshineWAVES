@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { S3Object, S3Scene } from "./schema.ts";
 import { applyTransform, buildNode, createEnvironment, disposeScene, type BuiltNode } from "./render.ts";
+import { createLuaGlobals, transpileLuaToJs } from "../core/luaTranspiler.ts";
 
 export interface RuntimeOptions {
   /** Called with human-readable log lines (shown in the editor's Output panel). */
@@ -442,15 +443,21 @@ export function createGameRuntime(container: HTMLElement, scene3: S3Scene, opts:
     if (!src) return;
     try {
       const selfHandle = selfPart ? makePartHandle(selfPart) : null;
+      const jsCode = transpileLuaToJs(src);
+      const luaStd = createLuaGlobals((m) => log(`[Lua] ${m}`));
       const fn = new Function(
         "game",
         "part",
         "player",
-        `"use strict";\n${src}`,
+        "math",
+        "print",
+        "tostring",
+        "tonumber",
+        `"use strict";\n${jsCode}`,
       );
-      fn(scriptGameApi, selfHandle, playerApi);
+      fn(scriptGameApi, selfHandle, playerApi, luaStd.math, luaStd.print, luaStd.tostring, luaStd.tonumber);
     } catch (err) {
-      log(`Script error (${label}): ${(err as Error)?.message || err}`);
+      log(`Lua error (${label}): ${(err as Error)?.message || err}`);
     }
   }
 

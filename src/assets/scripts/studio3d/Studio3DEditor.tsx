@@ -407,25 +407,47 @@ export function Studio3DEditor({
       if (boxHelper.visible) boxHelper.update();
     });
 
-    // Camera orbit / pan / fly controls + raycast selection
+    // Camera orbit / free-look mouse turning / pan / fly controls + raycast selection
     let orbiting = false;
+    let freeLooking = false;
     let panning = false;
+    let leftDragCandidate = false;
     let pointerDownPos = { x: 0, y: 0 };
     let lastPos = { x: 0, y: 0 };
     const keys = new Set<string>();
     const raycaster = new THREE.Raycaster();
     const ndc = new THREE.Vector2();
 
+    const syncCameraPos = () => {
+      const cosP = Math.cos(state.camPitch);
+      camera.position.set(
+        state.camTarget.x + Math.sin(state.camYaw) * cosP * state.camDist,
+        state.camTarget.y + Math.sin(state.camPitch) * state.camDist,
+        state.camTarget.z + Math.cos(state.camYaw) * cosP * state.camDist,
+      );
+      camera.lookAt(state.camTarget);
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       if (state.draggingGizmo) return;
       pointerDownPos = { x: e.clientX, y: e.clientY };
       lastPos = { x: e.clientX, y: e.clientY };
-      if (e.button === 2 || (e.button === 0 && e.altKey)) {
-        orbiting = true;
+      if (e.button === 2) {
+        // Roblox Studio style: right-click drag turns camera in-place (free-look)
+        freeLooking = true;
         renderer.domElement.setPointerCapture(e.pointerId);
+        renderer.domElement.style.cursor = "grabbing";
       } else if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
         panning = true;
         renderer.domElement.setPointerCapture(e.pointerId);
+        renderer.domElement.style.cursor = "move";
+      } else if (e.button === 0 && e.altKey) {
+        orbiting = true;
+        renderer.domElement.setPointerCapture(e.pointerId);
+        renderer.domElement.style.cursor = "grabbing";
+      } else if (e.button === 0) {
+        // Left-click: short click selects parts, dragging turns/orbits the camera smoothly
+        leftDragCandidate = true;
       }
     };
 
@@ -433,7 +455,27 @@ export function Studio3DEditor({
       const dx = e.clientX - lastPos.x;
       const dy = e.clientY - lastPos.y;
       lastPos = { x: e.clientX, y: e.clientY };
-      if (orbiting) {
+
+      if (leftDragCandidate && !state.draggingGizmo) {
+        if (Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y) >= 6) {
+          leftDragCandidate = false;
+          orbiting = true;
+          renderer.domElement.style.cursor = "grabbing";
+        }
+      }
+
+      if (freeLooking) {
+        // Keep eye fixed while turning camera yaw/pitch (Roblox Studio right-drag)
+        const eye = camera.position.clone();
+        state.camYaw -= dx * 0.006;
+        state.camPitch = Math.max(-1.42, Math.min(1.42, state.camPitch - dy * 0.006));
+        const cosP = Math.cos(state.camPitch);
+        state.camTarget.set(
+          eye.x - Math.sin(state.camYaw) * cosP * state.camDist,
+          eye.y - Math.sin(state.camPitch) * state.camDist,
+          eye.z - Math.cos(state.camYaw) * cosP * state.camDist,
+        );
+      } else if (orbiting) {
         state.camYaw -= dx * 0.0065;
         state.camPitch = Math.max(-1.42, Math.min(1.42, state.camPitch + dy * 0.0065));
       } else if (panning) {
@@ -447,15 +489,18 @@ export function Studio3DEditor({
 
     const onPointerUp = (e: PointerEvent) => {
       const moved = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-      if (orbiting || panning) {
+      leftDragCandidate = false;
+      renderer.domElement.style.cursor = "default";
+      if (orbiting || panning || freeLooking) {
         orbiting = false;
         panning = false;
+        freeLooking = false;
         try {
           renderer.domElement.releasePointerCapture(e.pointerId);
         } catch {
           // ignore
         }
-        return;
+        if (moved >= 6) return;
       }
       if (e.button === 0 && moved < 6 && !state.draggingGizmo) {
         const rect = renderer.domElement.getBoundingClientRect();
@@ -566,13 +611,7 @@ export function Studio3DEditor({
         if (keys.has("q")) state.camTarget.y -= speed;
       }
 
-      const cosP = Math.cos(state.camPitch);
-      camera.position.set(
-        state.camTarget.x + Math.sin(state.camYaw) * cosP * state.camDist,
-        state.camTarget.y + Math.sin(state.camPitch) * state.camDist,
-        state.camTarget.z + Math.cos(state.camYaw) * cosP * state.camDist,
-      );
-      camera.lookAt(state.camTarget);
+      syncCameraPos();
       env.follow(state.camTarget, camera, 120);
       renderer.render(scene, camera);
     };
@@ -1105,10 +1144,10 @@ export function Studio3DEditor({
               lineHeight: 1.45,
             }}
           >
-            <div><b>Right-drag</b>: Orbit camera</div>
-            <div><b>WASD / QE</b>: Fly camera</div>
-            <div><b>Scroll</b>: Zoom · <b>F</b>: Focus</div>
-            <div><b>1-4</b>: Select/Move/Rot/Scale</div>
+            <div><b>Right-drag</b>: Turn / Free-Look</div>
+            <div><b>Left-drag</b>: Orbit · <b>Shift-drag</b>: Pan</div>
+            <div><b>WASD / QE</b>: Fly · <b>Scroll</b>: Zoom</div>
+            <div><b>1-4</b>: Select/Move/Rot/Scale · <b>F</b>: Focus</div>
           </div>
         </div>
 
@@ -1210,7 +1249,7 @@ export function Studio3DEditor({
                 <i className="fa-solid fa-sun" />
                 <span>Lighting &amp; World</span>
                 {sceneData.settings.script?.trim() ? (
-                  <span style={{ marginLeft: "auto", fontSize: 10, color: "#38bdf8" }}>JS</span>
+                  <span style={{ marginLeft: "auto", fontSize: 10, color: "#38bdf8" }}>LUA</span>
                 ) : null}
               </button>
               {sceneData.objects.map((o) => {
@@ -1244,7 +1283,7 @@ export function Studio3DEditor({
                     </span>
                     {o.script?.trim() ? (
                       <span style={{ fontSize: 9, background: "#0369a1", color: "#fff", padding: "1px 4px", borderRadius: 4 }}>
-                        JS
+                        LUA
                       </span>
                     ) : null}
                     {o.locked && <i className="fa-solid fa-lock" style={{ fontSize: 10, color: "#64748b" }} />}
@@ -1266,7 +1305,7 @@ export function Studio3DEditor({
             {(
               [
                 ["properties", "Properties"],
-                ["script", "Scripts"],
+                ["script", "Lua"],
                 ["world", "World"],
               ] as Array<[RightTab, string]>
             ).map(([id, label]) => (
@@ -1573,9 +1612,9 @@ export function Studio3DEditor({
                 </div>
 
                 <div style={{ fontSize: 10, color: "#94a3b8", lineHeight: 1.4 }}>
-                  API: <code>game.onStart(fn)</code>, <code>game.onTick((dt,t)=&gt;)</code>,{" "}
+                  <b>Lua API</b>: <code>game.onStart(fn)</code>, <code>game.onTick(fn)</code>,{" "}
                   <code>game.onTouch(name, fn)</code>, <code>game.getPart(name)</code>, <code>game.player</code>,{" "}
-                  <code>game.log(msg)</code>
+                  <code>print(msg)</code>, <code>math.*</code>
                   {scriptScope === "part" && selectedObj ? (
                     <>
                       , <code>part</code>
@@ -1598,8 +1637,8 @@ export function Studio3DEditor({
                   }}
                   placeholder={
                     scriptScope === "part" && selectedObj
-                      ? `// Script for ${selectedObj.name}\ngame.onTouch(part.name, (player) => {\n  player.toast("Touched " + part.name);\n});`
-                      : `// Global 3D Place Script\ngame.onStart(() => {\n  game.log("World loaded!");\n});`
+                      ? `-- Lua script for ${selectedObj.name}\ngame.onTouch(part.name, function(player)\n  player.toast("Touched " .. part.name)\nend)`
+                      : `-- Global 3D Lua Script\ngame.onStart(function()\n  print("World loaded!")\nend)`
                   }
                   spellCheck={false}
                   style={{

@@ -11058,7 +11058,13 @@ app.get("/api/chat/user-profile", async (req, res) => {
   }
 
   const key = rawTarget.toLowerCase();
-  if (key === AI_BOT_USERNAME) {
+  if (
+    key === AI_BOT_USERNAME ||
+    key === "cookie bot" ||
+    key === "cookiebot" ||
+    key === "cookie ai" ||
+    key === "cookie_ai"
+  ) {
     return res.json({
       success: true,
       exists: true,
@@ -12382,6 +12388,7 @@ app.post("/api/chat/send", async (req, res) => {
               error: `user "@${cleanPart}" does not exist in cloudsync`,
             });
           }
+          if (cleanPart === AI_BOT_USERNAME) continue;
           if (!initialMap.has(cleanPart)) {
             const { user: lookedUp } = await ensureCloudSyncUserInMap(cleanPart);
             if (!lookedUp) {

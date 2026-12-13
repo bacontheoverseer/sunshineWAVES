@@ -229,27 +229,27 @@ export const SCRIPT3D_SNIPPETS: Array<{ label: string; desc: string; code: strin
   {
     label: "Teleport Pad",
     desc: "Teleport player when touching a part named 'Portal'",
-    code: `game.onTouch("Portal", (player) => {\n  player.setPos(0, 22, 60);\n  player.toast("Teleported!");\n});`,
+    code: `-- Teleport player on touching 'Portal'\ngame.onTouch("Portal", function(player)\n  player.setPos(0, 22, 60)\n  player.toast("Teleported!")\nend)`,
   },
   {
     label: "Super Launch",
     desc: "Launch player sky-high on touching 'Booster'",
-    code: `game.onTouch("Booster", (player) => {\n  player.launch(130);\n  player.toast("BOOST!");\n});`,
+    code: `-- Launch player upward on touching 'Booster'\ngame.onTouch("Booster", function(player)\n  player.launch(130)\n  player.toast("BOOST!")\nend)`,
   },
   {
     label: "Color Disco",
-    desc: "Cycle a part's color every second",
-    code: `const colors = ["#ef4444", "#f59e0b", "#22c55e", "#38bdf8", "#a855f7"];\nlet last = -1;\ngame.onTick((dt, t) => {\n  const idx = Math.floor(t * 2) % colors.length;\n  if (idx !== last) {\n    last = idx;\n    game.getPart("Step 1")?.setColor(colors[idx]);\n  }\n});`,
+    desc: "Cycle a part's color smoothly in Lua",
+    code: `-- Cycle 'Step 1' through neon colors\nlocal colors = { "#ef4444", "#f59e0b", "#22c55e", "#38bdf8", "#a855f7" }\nlocal last = -1\ngame.onTick(function(dt, t)\n  local idx = math.floor(t * 2) % 5\n  if idx ~= last then\n    last = idx\n    local p = game.getPart("Step 1")\n    if p ~= nil then\n      p.setColor(colors[idx])\n    end\n  end\nend)`,
   },
   {
     label: "Moving Elevator",
     desc: "Smoothly move a part named 'Elevator' up and down",
-    code: `game.onTick((dt, t) => {\n  const el = game.getPart("Elevator");\n  if (el) el.setPos(el.x, 8 + Math.sin(t * 1.4) * 7, el.z);\n});`,
+    code: `-- Smooth vertical elevator\ngame.onTick(function(dt, t)\n  local el = game.getPart("Elevator")\n  if el ~= nil then\n    el.setPos(el.x, 8 + math.sin(t * 1.4) * 7, el.z)\n  end\nend)`,
   },
   {
     label: "Welcome Message",
-    desc: "Greet player on start and log to Output",
-    code: `game.onStart(() => {\n  game.log("3D script initialized!");\n  game.player.toast("Welcome! Reach the finish!");\n});`,
+    desc: "Greet player on start and print to Output",
+    code: `-- Runs once when Play Test starts\ngame.onStart(function()\n  print("Lua 3D script initialized!")\n  game.player.toast("Welcome! Reach the finish!")\nend)`,
   },
 ];
 

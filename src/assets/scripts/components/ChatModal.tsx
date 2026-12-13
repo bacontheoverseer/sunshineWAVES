@@ -2278,18 +2278,24 @@ export default function ChatModal() {
 
       // Verify target user exists in the CloudSync database before allowing DM
       let canonicalTarget = clean;
-      const foundInOnlineOrMeta =
-        serverOnlineUsers.find(
-          (u) =>
-            u.username.toLowerCase() === peerLower ||
-            u.customization?.displayName?.trim().toLowerCase() === peerLower
-        )?.username ||
-        serverOfflineUsers.find(
-          (u) =>
-            u.username.toLowerCase() === peerLower ||
-            u.customization?.displayName?.trim().toLowerCase() === peerLower
-        )?.username ||
-        registeredCloudSyncUsers.find((u) => u.toLowerCase() === peerLower);
+      const isAiBotTarget =
+        peerLower === "cookieai" ||
+        peerLower === "cookie bot" ||
+        peerLower === "cookiebot" ||
+        peerLower === "cookie ai";
+      const foundInOnlineOrMeta = isAiBotTarget
+        ? "cookieai"
+        : serverOnlineUsers.find(
+            (u) =>
+              u.username.toLowerCase() === peerLower ||
+              u.customization?.displayName?.trim().toLowerCase() === peerLower
+          )?.username ||
+          serverOfflineUsers.find(
+            (u) =>
+              u.username.toLowerCase() === peerLower ||
+              u.customization?.displayName?.trim().toLowerCase() === peerLower
+          )?.username ||
+          registeredCloudSyncUsers.find((u) => u.toLowerCase() === peerLower);
 
       if (foundInOnlineOrMeta) {
         canonicalTarget = foundInOnlineOrMeta;

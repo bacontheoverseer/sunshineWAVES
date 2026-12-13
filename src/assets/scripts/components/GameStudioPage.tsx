@@ -3,6 +3,7 @@ import { showHomeView, store } from "../state/store.ts";
 import { buildStudio3DStandaloneHtml } from "../studio3d/standaloneHtml.ts";
 import type { S3Scene } from "../studio3d/schema.ts";
 import { MusicStudioTab } from "./MusicStudioTab.tsx";
+import { createLuaGlobals, transpileLuaToJs } from "../core/luaTranspiler.ts";
 import { moderateChatMessage } from "../core/contentFilter.ts";
 import { awardGamePassXp } from "../core/gamePass.ts";
 import {
@@ -2633,7 +2634,7 @@ export default function GameStudioPage() {
         sim.camX += (targetCamX - sim.camX) * 0.14;
         sim.camY += (targetCamY - sim.camY) * 0.14;
 
-        // Execute 2D Custom Script (supports both modern `game.*` API and legacy `(ctx, state, player)`)
+        // Execute 2D Lua Script (transpiled to JS, with Roblox-style `game.*`, `math.*`, `print()`)
         if (cfg.customScript && cfg.customScript.trim() && !isForeignProjectRef.current) {
           try {
             const gameShim = {
@@ -2645,7 +2646,7 @@ export default function GameStudioPage() {
               onKey() {},
               announce(text: string) { sim.bannerText = String(text || ""); sim.bannerFrames = 90; },
               spawnParticles() {},
-              log(...args: unknown[]) { console.log("[2D Script]", ...args); },
+              log(...args: unknown[]) { console.log("[2D Lua]", ...args); },
               player: {
                 get x() { return pl.x; },
                 get y() { return pl.y; },
@@ -2667,8 +2668,31 @@ export default function GameStudioPage() {
                 spawnEnemy() {},
               },
             };
-            const fn = new Function("ctx", "state", "player", "game", "api", cfg.customScript);
-            fn(ctx, sim, pl, gameShim, gameShim);
+            const jsCode = transpileLuaToJs(cfg.customScript);
+            const luaStd = createLuaGlobals((m) => gameShim.log(m));
+            const fn = new Function(
+              "ctx",
+              "state",
+              "player",
+              "game",
+              "api",
+              "math",
+              "print",
+              "tostring",
+              "tonumber",
+              jsCode
+            );
+            fn(
+              ctx,
+              sim,
+              pl,
+              gameShim,
+              gameShim,
+              luaStd.math,
+              luaStd.print,
+              luaStd.tostring,
+              luaStd.tonumber
+            );
           } catch {}
         }
       }
@@ -4724,36 +4748,77 @@ export default function GameStudioPage() {
       aria-hidden={!visible}
     >
       {/* Studio Topbar */}
-      <div class="studio-topbar">
-        <div class="studio-brand">
-          <i class={`fa-solid ${userStudio.icon}`} style={{ color: userStudio.color }}></i>
-          <span>creative studio · {userStudio.name}</span>
-          <span
-            style={{
-              fontSize: "10.5px",
-              padding: "2px 8px",
-              borderRadius: "10px",
-              backgroundColor: cloudSyncInfo.isCloudSynced
-                ? "rgba(34, 197, 94, 0.16)"
-                : "var(--bg-surface-4)",
-              color: cloudSyncInfo.isCloudSynced ? "#4ade80" : "var(--color-sublabel)",
-              border: `1px solid ${
-                cloudSyncInfo.isCloudSynced ? "rgba(74,222,128,0.4)" : "var(--bg-surface-10)"
-              }`,
-            }}
-            title="CloudSync Player Progression & Level Tracking"
-          >
-            <i class="fa-solid fa-cloud"></i>{" "}
-            {cloudSyncInfo.isCloudSynced
-              ? `cloudsync: @${cloudSyncInfo.username}`
-              : `local: @${cloudSyncInfo.username}`}
-          </span>
+      <div class="studio-topbar" style={{ gap: "10px", padding: "12px 16px" }}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "10px",
+            width: "100%",
+          }}
+        >
+          <div class="studio-brand" style={{ gap: "8px" }}>
+            <i class={`fa-solid ${userStudio.icon}`} style={{ color: userStudio.color }}></i>
+            <span>creative studio · {userStudio.name}</span>
+            <span
+              style={{
+                fontSize: "10.5px",
+                padding: "2px 8px",
+                borderRadius: "10px",
+                backgroundColor: cloudSyncInfo.isCloudSynced
+                  ? "rgba(34, 197, 94, 0.16)"
+                  : "var(--bg-surface-4)",
+                color: cloudSyncInfo.isCloudSynced ? "#4ade80" : "var(--color-sublabel)",
+                border: `1px solid ${
+                  cloudSyncInfo.isCloudSynced ? "rgba(74,222,128,0.4)" : "var(--bg-surface-10)"
+                }`,
+              }}
+              title="CloudSync Player Progression & Level Tracking"
+            >
+              <i class="fa-solid fa-cloud"></i>{" "}
+              {cloudSyncInfo.isCloudSynced
+                ? `@${cloudSyncInfo.username}`
+                : `local: @${cloudSyncInfo.username}`}
+            </span>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              class={`studio-tab-btn ${subTab === "htmlupload" ? "active" : ""}`}
+              style={{ padding: "5px 10px", fontSize: "11.5px", whiteSpace: "nowrap" }}
+              title="Upload a custom standalone index.html game (1,000 coins)"
+              onClick={() => {
+                setIsPlaying(false);
+                setPlayingCustomHtmlGame(null);
+                setPlayingProject(null);
+                setSubTab("htmlupload");
+              }}
+            >
+              <i class="fa-solid fa-file-code"></i>
+              <span>upload html</span>
+            </button>
+
+            <button
+              type="button"
+              class="studio-tab-btn"
+              style={{ padding: "5px 10px", fontSize: "11.5px", whiteSpace: "nowrap" }}
+              onClick={() => openLeaderboardOrSpace(title || "creative studio", "cloudplay")}
+              title="CloudPlay — Host or Join a 2-Player Co-op Party"
+            >
+              <i class="fa-solid fa-tower-broadcast" style={{ color: "#4ade80" }}></i>
+              <span>cloudplay</span>
+            </button>
+          </div>
         </div>
 
-        <div class="studio-tabs">
+        <div class="studio-tabs" style={{ gap: "8px", flexWrap: "wrap" }}>
           <button
             type="button"
             class={`studio-tab-btn ${subTab === "community" ? "active" : ""}`}
+            style={{ whiteSpace: "nowrap", padding: "7px 14px" }}
             onClick={() => {
               setIsPlaying(false);
               setPlayingCustomHtmlGame(null);
@@ -4762,12 +4827,13 @@ export default function GameStudioPage() {
             }}
           >
             <i class="fa-solid fa-earth-americas"></i>
-            <span>discover games ({communityGames.length})</span>
+            <span>discover ({communityGames.length})</span>
           </button>
 
           <button
             type="button"
             class={`studio-tab-btn ${subTab === "mystudio" ? "active" : ""}`}
+            style={{ whiteSpace: "nowrap", padding: "7px 14px" }}
             onClick={() => {
               setIsPlaying(false);
               setPlayingCustomHtmlGame(null);
@@ -4776,7 +4842,7 @@ export default function GameStudioPage() {
             }}
           >
             <i class="fa-solid fa-building-user"></i>
-            <span>my studios ({myStudios.length})</span>
+            <span>studios ({myStudios.length})</span>
             {pendingStudioInvites.length > 0 ? (
               <span class="chat-unread-badge">{pendingStudioInvites.length} invite</span>
             ) : (
@@ -4789,6 +4855,7 @@ export default function GameStudioPage() {
           <button
             type="button"
             class={`studio-tab-btn ${subTab === "editor" ? "active" : ""}`}
+            style={{ whiteSpace: "nowrap", padding: "7px 14px" }}
             onClick={() => {
               setIsPlaying(false);
               setPlayingCustomHtmlGame(null);
@@ -4797,12 +4864,13 @@ export default function GameStudioPage() {
             }}
           >
             <i class="fa-solid fa-hammer"></i>
-            <span>2d engine + scripts</span>
+            <span>2d studio</span>
           </button>
 
           <button
             type="button"
             class={`studio-tab-btn ${subTab === "studio3d" ? "active" : ""}`}
+            style={{ whiteSpace: "nowrap", padding: "7px 14px" }}
             onClick={() => {
               setIsPlaying(false);
               setPlayingCustomHtmlGame(null);
@@ -4817,6 +4885,7 @@ export default function GameStudioPage() {
           <button
             type="button"
             class={`studio-tab-btn ${subTab === "music" ? "active" : ""}`}
+            style={{ whiteSpace: "nowrap", padding: "7px 14px" }}
             onClick={() => {
               setIsPlaying(false);
               setPlayingCustomHtmlGame(null);
@@ -4826,45 +4895,6 @@ export default function GameStudioPage() {
           >
             <i class="fa-solid fa-sliders" style={{ color: "#c084fc" }}></i>
             <span>music studio</span>
-          </button>
-
-          <button
-            type="button"
-            class={`studio-tab-btn ${subTab === "htmlupload" ? "active" : ""}`}
-            onClick={() => {
-              setIsPlaying(false);
-              setPlayingCustomHtmlGame(null);
-              setPlayingProject(null);
-              setSubTab("htmlupload");
-            }}
-          >
-            <i class="fa-solid fa-file-code"></i>
-            <span>
-              upload index.html (1,000 <i class="fa-solid fa-cookie-bite"></i>)
-            </span>
-          </button>
-
-          <button
-            type="button"
-            class="studio-tab-btn"
-            onClick={() => openLeaderboardOrSpace(title || "game studio", "cloudplay")}
-            title="CloudPlay — Host or Join a 2-Player Co-op Party"
-          >
-            <i class="fa-solid fa-tower-broadcast" style={{ color: "#4ade80" }}></i>
-            <span>cloudplay (2p)</span>
-          </button>
-
-          <button
-            type="button"
-            class="studio-tab-btn"
-            onClick={() => {
-              hide();
-              (window as any).showShopMenu?.();
-            }}
-            title={`Open Cookie Shop (${coins.toLocaleString()} Cookie Coins)`}
-          >
-            <i class="fa-solid fa-cookie-bite"></i>
-            <span>{formatCookieCoins(coins)} coins</span>
           </button>
         </div>
       </div>
@@ -6725,7 +6755,7 @@ export default function GameStudioPage() {
                     [
                       { id: "hero", label: "hero & gear", icon: "fa-bolt" },
                       { id: "rules", label: "rules", icon: "fa-diagram-project" },
-                      { id: "scripts", label: "scripts", icon: "fa-code" },
+                      { id: "scripts", label: "lua", icon: "fa-code" },
                       { id: "world", label: "fx & theme", icon: "fa-palette" },
                       { id: "publish", label: "publish", icon: "fa-rocket" },
                     ] as const
@@ -7224,20 +7254,20 @@ export default function GameStudioPage() {
                   </>
                 )}
 
-                {/* INSPECTOR TAB 2.5: 2D JAVASCRIPT SCRIPTING */}
+                {/* INSPECTOR TAB 2.5: 2D LUA SCRIPTING */}
                 {inspectorTab === "scripts" && (
                   <>
                     <div class="studio-brush-hint">
                       <i class="fa-solid fa-code" style={{ color: "#38bdf8" }}></i>
                       <span>
-                        Write JavaScript using <code>game.onStart</code>, <code>game.onTick</code>,{" "}
+                        Write <b>Lua</b> using <code>game.onStart</code>, <code>game.onTick</code>,{" "}
                         <code>game.onCoin</code>, <code>game.onJump</code>, <code>game.onKey</code>,{" "}
-                        <code>game.player</code> &amp; <code>game.world</code>.
+                        <code>game.player</code>, <code>game.world</code> &amp; <code>math.*</code>.
                       </span>
                     </div>
 
                     <div class="studio-field">
-                      <label>2D Game Script (JavaScript)</label>
+                      <label>2D Game Script (Lua)</label>
                       <textarea
                         class="studio-input"
                         spellCheck={false}
@@ -7248,7 +7278,7 @@ export default function GameStudioPage() {
                           color: "#7dd3fc",
                           resize: "vertical",
                         }}
-                        placeholder={`// Example:\ngame.onCoin(() => {\n  game.player.overdrive(180);\n  game.announce("SPEED BOOST!");\n});`}
+                        placeholder={`-- Example Lua script:\ngame.onCoin(function()\n  game.player.overdrive(180)\n  game.announce("SPEED BOOST!")\nend)`}
                         value={customScript}
                         onInput={(e) => setCustomScript(e.currentTarget.value)}
                       />

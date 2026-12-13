@@ -1,3 +1,5 @@
+import { INLINE_LUA_TRANSPILER_JS } from "./luaTranspiler.ts";
+
 // Advanced No-Code 2D & 3D Game Engine Core for Operation Cookie Game Studio
 // 100% backward-compatible with legacy 20x12 StudioGameProject entries.
 
@@ -137,28 +139,28 @@ export const TILE_SIZE = 34; // 680 x 408 viewport canvas
 export const SCRIPT2D_SNIPPETS: Array<{ label: string; desc: string; code: string }> = [
   {
     label: "Coin Speed Boost",
-    desc: "Boost score & speed + particles whenever you collect a coin",
-    code: `game.onCoin(() => {\n  game.player.overdrive(180);\n  game.world.addScore(15);\n  game.announce("SPEED SURGE!");\n});`,
+    desc: "Boost score & speed whenever you collect a coin",
+    code: `-- Speed boost on coin pickup\ngame.onCoin(function()\n  game.player.overdrive(180)\n  game.world.addScore(15)\n  game.announce("SPEED SURGE!")\nend)`,
   },
   {
-    label: "Moon Gravity Key (G)",
+    label: "Moon Gravity (G)",
     desc: "Press G to toggle low gravity",
-    code: `let low = false;\ngame.onKey("KeyG", () => {\n  low = !low;\n  game.world.setGravity(low ? 0.4 : 1);\n  game.announce(low ? "Moon Gravity ON" : "Normal Gravity");\n});`,
+    code: `-- Toggle low gravity with G key\nlocal low = false\ngame.onKey("KeyG", function()\n  low = not low\n  if low then\n    game.world.setGravity(0.4)\n    game.announce("Moon Gravity ON")\n  else\n    game.world.setGravity(1)\n    game.announce("Normal Gravity")\n  end\nend)`,
   },
   {
-    label: "Super Jump Burst",
-    desc: "Spawn sparkle particles & extra lift on every jump",
-    code: `game.onJump(() => {\n  game.spawnParticles(game.player.x + 11, game.player.y + 22, "#38bdf8", 10);\n});`,
+    label: "Jump Sparkles",
+    desc: "Spawn sparkle particles on every jump",
+    code: `-- Particle burst when jumping\ngame.onJump(function()\n  game.spawnParticles(game.player.x + 11, game.player.y + 22, "#38bdf8", 10)\nend)`,
   },
   {
     label: "Auto-Heal Shield",
     desc: "Grant extra invulnerability when damaged",
-    code: `game.onDamage(() => {\n  game.player.shield(150);\n  game.announce("Shield activated!");\n});`,
+    code: `-- Shield when hit\ngame.onDamage(function()\n  game.player.shield(150)\n  game.announce("Shield activated!")\nend)`,
   },
   {
-    label: "Spawn Coin Rain",
+    label: "Spawn Coin (C)",
     desc: "Press C to spawn bonus coins above the player",
-    code: `game.onKey("KeyC", () => {\n  game.world.spawnCoin(game.player.x + 40, Math.max(40, game.player.y - 60));\n  game.announce("+1 Bonus Coin!");\n});`,
+    code: `-- Press C to drop a bonus coin\ngame.onKey("KeyC", function()\n  game.world.spawnCoin(game.player.x + 40, math.max(40, game.player.y - 60))\n  game.announce("+1 Bonus Coin!")\nend)`,
   },
 ];
 
@@ -1316,12 +1318,14 @@ const scriptApi = {
   },
 };
 
+${INLINE_LUA_TRANSPILER_JS}
 if (P.customScript && String(P.customScript).trim()) {
   try {
-    const fn = new Function("game", "api", String(P.customScript));
-    fn(scriptApi, scriptApi);
+    const jsCode = transpileLua(String(P.customScript));
+    const fn = new Function("game", "api", "math", "print", "tostring", "tonumber", jsCode);
+    fn(scriptApi, scriptApi, luaMath, (...a) => scriptApi.log(...a), (v) => String(v), (v) => Number(v));
   } catch (err) {
-    banner = "Script error: " + (err && err.message ? err.message : err);
+    banner = "Lua error: " + (err && err.message ? err.message : err);
     bannerFrames = 200;
   }
 }
