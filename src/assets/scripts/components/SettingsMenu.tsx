@@ -1104,6 +1104,17 @@ export default function SettingsMenu() {
           <div class={`tab-content${activeTab === "about" ? " active" : ""}`}>
             <div class="settings-item">
               <label>credits</label>
+              <p>
+                <a
+                  href="https://github.com/enniuu"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: "inherit", textDecoration: "underline" }}
+                >
+                  enniuu (github)
+                </a>{" "}
+                - original code
+              </p>
               <p>selenite - game source</p>
               <p>gn-math - game source</p>
               <p>velara - game source</p>
