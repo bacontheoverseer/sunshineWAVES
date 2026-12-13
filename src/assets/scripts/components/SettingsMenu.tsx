@@ -1106,12 +1106,12 @@ export default function SettingsMenu() {
               <label>credits</label>
               <p>
                 <a
-                  href="https://github.com/enniuu"
+                  href="https://github.com/selenesia/lyra"
                   target="_blank"
                   rel="noopener noreferrer"
                   style={{ color: "inherit", textDecoration: "underline" }}
                 >
-                  enniuu (github)
+                  selenesia / lyra (github)
                 </a>{" "}
                 - original code
               </p>
