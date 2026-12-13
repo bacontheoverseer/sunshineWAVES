@@ -48,6 +48,10 @@ export function describeAiAction(action: AiAgentAction): string {
       return "load Lua script into 2D studio";
     case "write_3d_lua":
       return "load Lua script into 3D studio";
+    case "build_2d_game":
+      return a ? `build 2D game "${a.split("::")[0]}"` : "build a 2D game in studio";
+    case "build_3d_game":
+      return a ? `build 3D game "${a.split("::")[0]}"` : "build a 3D game in studio";
     case "open_chat":
       return "open chatroom";
     case "open_dm":
@@ -242,6 +246,16 @@ export function executeAiAction(action: AiAgentAction): AiActionExecutionResult 
 
       case "write_3d_lua": {
         openStudioAndSwitch("studio3d", { luaScript3d: a });
+        return { action, label, ok: true };
+      }
+
+      case "build_2d_game": {
+        openStudioAndSwitch("editor", { build2dSpec: a || "Cookie AI Adventure::platformer::neon" });
+        return { action, label, ok: true };
+      }
+
+      case "build_3d_game": {
+        openStudioAndSwitch("studio3d", { build3dSpec: a || "Cookie AI Obby::obby::neon" });
         return { action, label, ok: true };
       }
 

@@ -10852,6 +10852,8 @@ function buildCookieAiSystemPrompt(username, context = {}) {
     "  [[ACTION:open_music_studio|]]  (open FL-style Synth Music Studio DAW)",
     "  [[ACTION:write_2d_lua|-- lua code here]]  (inject a Lua script directly into 2D Studio)",
     "  [[ACTION:write_3d_lua|-- lua code here]]  (inject a Lua script directly into 3D Studio)",
+    "  [[ACTION:build_3d_game|Title::style(obby|tower|island|arena)::theme(neon|lava|ice|space|forest|candy)]]  (generate a complete playable 3D game & open it in 3D Studio!)",
+    "  [[ACTION:build_2d_game|Title::mode(platformer|shooter|topdown|survivor|gravrunner|flappy)::theme(neon|lava|ice|space|forest|candy)]]  (generate a complete playable 2D game & open it in 2D Studio!)",
     "  [[ACTION:open_chat|]]  (open Chatroom)",
     "  [[ACTION:open_dm|username]]  (open a DM with a user)",
     "  [[ACTION:open_profile|profile|decoration|effect|nameplate|frame|standing|devices]]  (open Profile Settings)",
@@ -10885,6 +10887,8 @@ const ALLOWED_AI_ACTIONS = new Set([
   "open_music_studio",
   "write_2d_lua",
   "write_3d_lua",
+  "build_2d_game",
+  "build_3d_game",
   "open_chat",
   "open_dm",
   "open_profile",
@@ -10914,10 +10918,16 @@ function inferFallbackActionsFromPrompt(userPrompt) {
   }
   // Only fire fallback actions on direct imperative commands at the start of the message
   const isDirectCommand =
-    /^(?:please\s+|can you\s+|could you\s+)?(open|go to|launch|switch|change|set|turn|toggle|pause|resume|mute|unmute|close|start)\b/.test(
+    /^(?:please\s+|can you\s+|could you\s+)?(open|go to|launch|switch|change|set|turn|toggle|pause|resume|mute|unmute|close|start|make|build|create|generate)\b/.test(
       low,
     );
   if (!isDirectCommand) return out;
+
+  if (/\b(make|build|create|generate)\b/.test(low) && /\b(game|obby|tower|parkour|shooter|platformer|dungeon)\b/.test(low)) {
+    const is3d = /\b(3d|obby|tower|island|parkour)\b/.test(low) && !/\b2d\b/.test(low);
+    out.push({ type: is3d ? "build_3d_game" : "build_2d_game", arg: q.slice(0, 120) });
+    return out;
+  }
 
   const urlMatch = q.match(/https?:\/\/[^\s]+/i) || q.match(/\b([a-z0-9-]+\.(?:com|org|net|io|gg|tv|edu|gov)(?:\/[^\s]*)?)\b/i);
   if (urlMatch && /\b(open|go to|browse|visit|load)\b/.test(low)) {

@@ -4,6 +4,7 @@ import { buildStudio3DStandaloneHtml } from "../studio3d/standaloneHtml.ts";
 import type { S3Scene } from "../studio3d/schema.ts";
 import { MusicStudioTab } from "./MusicStudioTab.tsx";
 import { createLuaGlobals, transpileLuaToJs } from "../core/luaTranspiler.ts";
+import { generateAi2DGame, generateAi3DGame } from "../studio3d/aiGameBuilder.ts";
 import { moderateChatMessage } from "../core/contentFilter.ts";
 import { awardGamePassXp } from "../core/gamePass.ts";
 import {
@@ -458,6 +459,48 @@ export default function GameStudioPage() {
             localStorage.setItem("opcookie_studio3d_draft_v1", JSON.stringify(parsed));
             setEditing3DScene({ ...parsed });
           }
+        } catch {}
+      }
+      if (typeof detail.build3dSpec === "string" && detail.build3dSpec.trim()) {
+        try {
+          const scene = generateAi3DGame(detail.build3dSpec);
+          localStorage.setItem("opcookie_studio3d_draft_v1", JSON.stringify(scene));
+          setEditing3DScene(scene);
+          setSubTab("studio3d");
+        } catch {}
+      }
+      if (typeof detail.build2dSpec === "string" && detail.build2dSpec.trim()) {
+        try {
+          const g2 = generateAi2DGame(detail.build2dSpec);
+          setTitle(g2.title);
+          setDescription(g2.description);
+          setMode(g2.mode);
+          setLevels([
+            {
+              id: "lvl_ai_1",
+              name: "level 1",
+              worldSize: "room",
+              grid: g2.grid,
+              bgColor: g2.bgColor,
+              wallColor: g2.wallColor,
+              weather: g2.weather,
+            },
+          ]);
+          setActiveLevelIdx(0);
+          setBgColor(g2.bgColor);
+          setWallColor(g2.wallColor);
+          setPlayerColor(g2.playerColor);
+          setWeather(g2.weather);
+          setWeaponType(g2.weaponType);
+          setGravity(g2.gravity);
+          setJumpForce(g2.jumpForce);
+          setMoveSpeed(g2.moveSpeed);
+          setEnableDoubleJump(g2.enableDoubleJump);
+          setEnableWallJump(g2.enableWallJump);
+          setEnableDash(g2.enableDash);
+          setCustomScript(g2.customScript);
+          setIsPlaying(false);
+          setSubTab("editor");
         } catch {}
       }
     };
