@@ -7459,11 +7459,15 @@ export default function ChatModal() {
                       selectDeleteMode
                         ? {
                             position: "relative",
-                            paddingLeft: "30px",
                             borderRadius: "10px",
                             cursor: "pointer",
-                            backgroundColor: isSelectedForDelete ? "rgba(239, 68, 68, 0.14)" : undefined,
-                            outline: isSelectedForDelete ? "1px solid rgba(239, 68, 68, 0.55)" : undefined,
+                            padding: "2px 6px",
+                            backgroundColor: isSelectedForDelete
+                              ? "rgba(239, 68, 68, 0.18)"
+                              : "rgba(255, 255, 255, 0.02)",
+                            outline: isSelectedForDelete
+                              ? "1.5px solid rgba(239, 68, 68, 0.75)"
+                              : "1px dashed rgba(148, 163, 184, 0.25)",
                           }
                         : undefined
                     }
@@ -7477,33 +7481,60 @@ export default function ChatModal() {
                         : undefined
                     }
                   >
-                    {selectDeleteMode && (
-                      <input
-                        type="checkbox"
-                        checked={isSelectedForDelete}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleSelectDeleteId(msg.id);
-                        }}
-                        aria-label="Select message to delete"
-                        style={{
-                          position: "absolute",
-                          left: "8px",
-                          top: "14px",
-                          width: "16px",
-                          height: "16px",
-                          accentColor: "#ef4444",
-                          cursor: "pointer",
-                          zIndex: 5,
-                        }}
-                      />
-                    )}
                     {showDayDivider && (
                       <div class="chat-date-divider" role="separator">
                         <span>{formatDayDividerLabel(msgTs)}</span>
                       </div>
                     )}
-                    <ChatMessageRow
+                    <div
+                      style={
+                        selectDeleteMode
+                          ? { display: "flex", alignItems: "flex-start", gap: "10px", width: "100%" }
+                          : undefined
+                      }
+                    >
+                      {selectDeleteMode && (
+                        <button
+                          type="button"
+                          role="checkbox"
+                          aria-checked={isSelectedForDelete}
+                          aria-label="Select message to delete"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            toggleSelectDeleteId(msg.id);
+                          }}
+                          style={{
+                            width: "22px",
+                            height: "22px",
+                            minWidth: "22px",
+                            marginTop: "10px",
+                            borderRadius: "6px",
+                            border: isSelectedForDelete
+                              ? "2px solid #ef4444"
+                              : "2px solid rgba(226, 232, 240, 0.65)",
+                            backgroundColor: isSelectedForDelete ? "#ef4444" : "rgba(15, 23, 42, 0.85)",
+                            color: "#ffffff",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            cursor: "pointer",
+                            flexShrink: 0,
+                            fontSize: "12px",
+                            padding: 0,
+                          }}
+                        >
+                          {isSelectedForDelete && <i class="fa-solid fa-check" />}
+                        </button>
+                      )}
+                      <div
+                        style={
+                          selectDeleteMode
+                            ? { flex: 1, minWidth: 0, pointerEvents: "none" }
+                            : undefined
+                        }
+                      >
+                        <ChatMessageRow
                       msg={msg}
                       isGrouped={isGrouped}
                       isSelf={isSelf}
@@ -7548,6 +7579,8 @@ export default function ChatModal() {
                       onOpenImageLightbox={handleOpenImageLightbox}
                       onCloseChat={() => setIsOpen(false)}
                     />
+                      </div>
+                    </div>
                   </div>
                 );
               })
