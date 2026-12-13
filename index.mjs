@@ -11055,7 +11055,17 @@ app.post("/api/ai/chat", async (req, res) => {
   }
 });
 
+const aiPuppetChannels = new Set(); // dm channels currently puppeteered by an admin
+
+function makeAiDmChannelId(username) {
+  const clean = String(username || "").trim().toLowerCase();
+  if (!clean) return "";
+  return "dm:" + [clean, AI_BOT_USERNAME].sort().join(":");
+}
+
 async function triggerAiBotDmReply(channel, senderUsername) {
+  // If an admin has taken over Cookie AI for this DM channel, pause auto-LLM replies!
+  if (aiPuppetChannels.has(channel)) return;
   try {
     const dmMessages = chatHistory
       .filter((m) => m && m.channel === channel && typeof m.text === "string" && m.text.trim())
@@ -11138,6 +11148,147 @@ async function triggerAiBotDmReply(channel, senderUsername) {
     });
   }
 }
+
+// ==================== ADMIN AI PUPPET (REVERSE CHAT & REMOTE ACTIONS) ====================
+app.get("/api/admin/ai-puppet/threads", verifyAdmin, (_req, res) => {
+  const byUser = new Map();
+  for (const m of chatHistory) {
+    if (!m || typeof m.channel !== "string" || !m.channel.startsWith("dm:")) continue;
+    const parts = m.channel.slice(3).split(":");
+    if (!parts.includes(AI_BOT_USERNAME)) continue;
+    const other = parts.find((p) => p !== AI_BOT_USERNAME);
+    if (!other) continue;
+    const prev = byUser.get(other);
+    const ts = Number(m.timestamp) || 0;
+    if (!prev) {
+      byUser.set(other, {
+        username: other,
+        channel: m.channel,
+        lastText: String(m.text || "").slice(0, 100),
+        lastAuthor: String(m.author || ""),
+        lastAt: ts,
+        count: 1,
+        puppetActive: aiPuppetChannels.has(m.channel),
+      });
+    } else {
+      prev.count += 1;
+      if (ts >= prev.lastAt) {
+        prev.lastText = String(m.text || "").slice(0, 100);
+        prev.lastAuthor = String(m.author || "");
+        prev.lastAt = ts;
+      }
+    }
+  }
+  // Include any active puppeted channels that don't have messages yet
+  for (const ch of aiPuppetChannels) {
+    const parts = ch.slice(3).split(":");
+    const other = parts.find((p) => p !== AI_BOT_USERNAME);
+    if (other && !byUser.has(other)) {
+      byUser.set(other, {
+        username: other,
+        channel: ch,
+        lastText: "(manual takeover active)",
+        lastAuthor: AI_BOT_USERNAME,
+        lastAt: Date.now(),
+        count: 0,
+        puppetActive: true,
+      });
+    }
+  }
+  const threads = Array.from(byUser.values()).sort((a, b) => b.lastAt - a.lastAt);
+  res.json({ success: true, threads });
+});
+
+app.get("/api/admin/ai-puppet/messages", verifyAdmin, (req, res) => {
+  const target = String(req.query.username || "").trim().toLowerCase();
+  if (!target) return res.status(400).json({ success: false, error: "username required" });
+  const channel = makeAiDmChannelId(target);
+  const messages = chatHistory
+    .filter((m) => m && m.channel === channel)
+    .slice(-100);
+  res.json({
+    success: true,
+    username: target,
+    channel,
+    puppetActive: aiPuppetChannels.has(channel),
+    messages,
+  });
+});
+
+app.post("/api/admin/ai-puppet/toggle", verifyAdmin, (req, res) => {
+  const target = String(req.body?.username || "").trim().toLowerCase();
+  if (!target) return res.status(400).json({ success: false, error: "username required" });
+  const channel = makeAiDmChannelId(target);
+  const active = Boolean(req.body?.active);
+  if (active) aiPuppetChannels.add(channel);
+  else aiPuppetChannels.delete(channel);
+  res.json({ success: true, username: target, channel, puppetActive: aiPuppetChannels.has(channel) });
+});
+
+app.post("/api/admin/ai-puppet/send", verifyAdmin, (req, res) => {
+  const target = String(req.body?.username || "").trim().toLowerCase();
+  const text = String(req.body?.text || "").trim().slice(0, 2000);
+  const rawAction = req.body?.action && typeof req.body.action === "object" ? req.body.action : null;
+  if (!target) return res.status(400).json({ success: false, error: "username required" });
+  if (!text && !rawAction) {
+    return res.status(400).json({ success: false, error: "Provide a message or an action to execute" });
+  }
+
+  const channel = makeAiDmChannelId(target);
+  // Auto-enable takeover when sending as Cookie AI so the real LLM doesn't clash
+  aiPuppetChannels.add(channel);
+
+  const actionObj =
+    rawAction && rawAction.type
+      ? {
+          type: String(rawAction.type).trim().toLowerCase(),
+          arg: String(rawAction.arg || "").trim().slice(0, 1200),
+        }
+      : null;
+
+  let postedMsg = null;
+  if (text) {
+    postedMsg = {
+      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      channel,
+      author: AI_BOT_USERNAME,
+      role: "ai",
+      clan: null,
+      customization: AI_BOT_CUSTOMIZATION,
+      text,
+      aiActions: actionObj ? [actionObj] : undefined,
+      aiModel: "cookie-ai",
+      timestamp: Date.now(),
+    };
+    chatHistory.push(postedMsg);
+    persistChatHistory();
+    broadcastChatPayload(channel, {
+      type: "chat-event",
+      event: "NEW_MESSAGE",
+      message: postedMsg,
+    });
+  }
+
+  if (actionObj) {
+    broadcastToClients(
+      {
+        type: "ai-puppet-action",
+        targetUsername: target,
+        action: actionObj,
+        at: Date.now(),
+      },
+      "all",
+    );
+  }
+
+  res.json({
+    success: true,
+    channel,
+    puppetActive: true,
+    message: postedMsg,
+    executedAction: actionObj,
+  });
+});
 
 app.get("/api/chat/user-profile", async (req, res) => {
   await ensureChatMetaReadyAsync();

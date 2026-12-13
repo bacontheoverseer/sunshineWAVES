@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "preact/hooks";
+import { AdminAiPuppetTab } from "./AdminAiPuppetTab.tsx";
 import "../../css/admin.css";
 import { playAudioUrl, clearChaosEffects, normalizeSoundUrl } from "../core/liveClient";
 import { formatCookieCoins, parseCoinAmountInput } from "../core/cookieCoins";
@@ -69,7 +70,7 @@ export default function AdminPanel() {
   const [adminUsername, setAdminUsername] = useState("bacon");
   const [keyInput, setKeyInput] = useState("");
   const [authError, setAuthError] = useState("");
-  const [activeTab, setActiveTab] = useState<"soundboard" | "tts" | "pranks" | "coins" | "pricing" | "tools" | "users" | "staff" | "oxium" | "blockability">("soundboard");
+  const [activeTab, setActiveTab] = useState<"soundboard" | "tts" | "pranks" | "ai-puppet" | "coins" | "pricing" | "tools" | "users" | "staff" | "oxium" | "blockability">("soundboard");
   const [target, setTarget] = useState<string>("all");
   const [targetDropdownOpen, setTargetDropdownOpen] = useState(false);
   const [clients, setClients] = useState<ClientRecord[]>([]);
@@ -650,6 +651,7 @@ export default function AdminPanel() {
     { id: "soundboard" as const, icon: "fa-volume-high", label: "soundboard" },
     { id: "tts" as const, icon: "fa-microphone-lines", label: "voice of god" },
     { id: "pranks" as const, icon: "fa-masks-theater", label: "visual trolls" },
+    { id: "ai-puppet" as const, icon: "fa-robot", label: "ai puppet" },
     { id: "blockability" as const, icon: "fa-bolt", label: "blockability" },
     { id: "coins" as const, icon: "fa-coins", label: "cookie coins" },
     { id: "pricing" as const, icon: "fa-tags", label: "pricing & shop" },
@@ -1804,6 +1806,19 @@ export default function AdminPanel() {
                   <OxiumAdminTab
                     adminKey={adminKey}
                     notify={(type, msg) => toast(type === "error" ? "error" : "success", msg)}
+                  />
+                </div>
+              )}
+
+              {/* TAB: AI PUPPET (REVERSE CHAT AS COOKIE AI + EXECUTE ACTIONS) */}
+              {activeTab === "ai-puppet" && (
+                <div class="admin-section">
+                  <AdminAiPuppetTab
+                    adminKey={adminKey}
+                    onlineUsernames={Array.from(
+                      new Set(clients.map((c) => c.username).filter((u) => u && u.toLowerCase() !== "cookieai")),
+                    )}
+                    onNotify={(msg, type) => toast(type === "error" ? "error" : "success", msg)}
                   />
                 </div>
               )}

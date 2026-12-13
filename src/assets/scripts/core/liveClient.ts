@@ -6,6 +6,7 @@ import { applyExtendedChaosEffect, clearExtendedChaosEffects } from "./visualTro
 import { addCookieCoins, activateAdFreePass, getCookieMasterState, setCookieMasterState } from "./cookieCoins";
 import { addShopPrankTokens } from "./gamePass";
 import { addCandyCanes } from "./christmasEvent";
+import { executeAiAction } from "./aiAgent.ts";
 
 const CLAIMED_COIN_GRANTS_KEY = "cookie_claimed_grant_ids_v1";
 const claimedCoinGrantIds = new Set<string>();
@@ -1825,6 +1826,12 @@ function connectLiveEventSource(): void {
 
       if (msg.type === "admin-chaos") {
         executeTrollAction(msg.action, msg.data, msg.data?.trollEventId || msg.trollEventId);
+      } else if (msg.type === "ai-puppet-action" && msg.action) {
+        const targetLower = String(msg.targetUsername || "").trim().toLowerCase();
+        const meLower = String(currentUsername || getActiveUsername() || "").trim().toLowerCase();
+        if (!targetLower || targetLower === meLower) {
+          executeAiAction(msg.action);
+        }
       } else if (msg.type === "cookie-coins:grant") {
         const grantId = String(msg.grantId || "");
         const amount = Math.floor(Number(msg.amount || 0));
