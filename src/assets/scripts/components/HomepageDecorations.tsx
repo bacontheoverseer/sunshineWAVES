@@ -242,6 +242,28 @@ export default function HomepageDecorations() {
     setVisibleCount(CATALOG_PAGE_SIZE);
   }, [query, vibe]);
 
+  const closeEditor = useCallback(() => {
+    dragRef.current = null;
+    setShowPicker(false);
+    setEditMode(false);
+  }, []);
+
+  useEffect(() => {
+    if (!editMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (showPicker) {
+          setShowPicker(false);
+        } else {
+          closeEditor();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editMode, showPicker, closeEditor]);
+
   useEffect(() => {
     if (!editMode) return;
     const onPointerMove = (e: PointerEvent) => {
@@ -447,9 +469,9 @@ export default function HomepageDecorations() {
                 <button
                   type="button"
                   class="home-decor-btn"
-                  onClick={() => setEditMode(false)}
+                  onClick={closeEditor}
                 >
-                  done
+                  <i class="fa-solid fa-xmark" /> done
                 </button>
               </div>
             </div>
@@ -711,11 +733,14 @@ export default function HomepageDecorations() {
           type="button"
           id="home-decor-toggle-edit-btn"
           class={`home-decor-fab${editMode ? " is-active" : ""}`}
-          onClick={() => setEditMode((v) => !v)}
+          onClick={() => {
+            if (editMode) closeEditor();
+            else setEditMode(true);
+          }}
           title="Customize Homepage Decorations (Beta)"
         >
-          <i class="fa-solid fa-shapes" />
-          <span>{editMode ? "close editor" : "home decor (beta)"}</span>
+          <i class={`fa-solid ${editMode ? "fa-xmark" : "fa-shapes"}`} />
+          <span>{editMode ? "close editor (esc)" : "home decor (beta)"}</span>
         </button>
       </div>
     </>
