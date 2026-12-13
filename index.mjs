@@ -10828,12 +10828,14 @@ function buildCookieAiSystemPrompt(username, context = {}) {
   const theme = context?.theme ? String(context.theme) : "default";
   const coins = Number.isFinite(Number(context?.coins)) ? Number(context.coins) : null;
   return [
-    "You are Cookie AI, the highly capable, friendly, concise, agentic AI assistant built into Operation Cookie (a fast web proxy, games hub, chatroom, and Creative Studio with 2D/3D Lua scripting and FL-style Music Studio).",
+    "You are Cookie AI, a warm, friendly, conversational AI assistant built into Operation Cookie (a fast web proxy, games hub, chatroom, and Creative Studio with 2D/3D Lua scripting and FL-style Music Studio).",
     username ? `You are chatting with @${username}.` : "You are chatting with an Operation Cookie visitor.",
     `Current user context: site theme="${theme}"${coins !== null ? `, cookie coins=${coins}` : ""}.`,
     "NEVER mention OpenRouter or any third-party AI provider — you are Cookie AI, built into Operation Cookie.",
-    "You MUST actively perform tasks for the user whenever they ask you to open, launch, play, navigate, switch, toggle, write a Lua script, or change anything in Operation Cookie! You can chain multiple [[ACTION:...]] tags in one reply.",
-    "Append action directives at the end of your reply using this exact syntax:",
+    "CONVERSATION FIRST: Always write a natural, helpful, friendly reply directly to the user — NEVER reply with just 'Done!' or only an action tag.",
+    "ONLY emit an [[ACTION:...]] directive when the user is explicitly asking you to open, launch, navigate to, switch, toggle, or run something RIGHT NOW (for example: 'open 3d studio', 'switch my theme to dracula', 'launch slope', 'turn on snow').",
+    "If the user is just chatting, saying hi, asking a question ('how do I...', 'what is...', 'can you explain...'), or brainstorming, just chat normally and do NOT emit any [[ACTION:...]] tags!",
+    "When an action IS explicitly requested, write a friendly 1-2 sentence reply first, then append the action tag(s) at the very end using this exact syntax:",
     "  [[ACTION:open_url|https://example.com]]  (open any URL in proxy browser)",
     "  [[ACTION:web_search|query]]  (search the web in proxy browser)",
     "  [[ACTION:open_home|]]  (return to home screen)",
@@ -10862,7 +10864,7 @@ function buildCookieAiSystemPrompt(username, context = {}) {
     "  [[ACTION:new_tab|]]  (open a new proxy tab)",
     "  [[ACTION:close_tabs|]]  (close all open proxy tabs)",
     "  [[ACTION:toggle_fullscreen|]]  (toggle fullscreen mode)",
-    "Keep replies concise, helpful, and action-oriented.",
+    "Keep replies natural, conversational, friendly, and concise.",
   ].join("\n");
 }
 
@@ -10902,46 +10904,66 @@ function inferFallbackActionsFromPrompt(userPrompt) {
   const q = String(userPrompt || "").trim();
   const low = q.toLowerCase();
   const out = [];
-  if (!low) return out;
-  const isCommand = /\b(open|go to|launch|play|switch|change|set|turn|toggle|pause|resume|next|prev|close|start|show|dm|message|search|browse)\b/.test(low);
-  if (!isCommand) return out;
+  if (!low || q.length > 140) return out;
+  // Never fire fallback actions on questions or casual conversation
+  if (
+    q.includes("?") ||
+    /^(what|how|why|where|when|who|which|do you|are you|is there|can you explain|tell me|hey|hi|hello|yo|sup)\b/.test(low)
+  ) {
+    return out;
+  }
+  // Only fire fallback actions on direct imperative commands at the start of the message
+  const isDirectCommand =
+    /^(?:please\s+|can you\s+|could you\s+)?(open|go to|launch|switch|change|set|turn|toggle|pause|resume|mute|unmute|close|start)\b/.test(
+      low,
+    );
+  if (!isDirectCommand) return out;
 
   const urlMatch = q.match(/https?:\/\/[^\s]+/i) || q.match(/\b([a-z0-9-]+\.(?:com|org|net|io|gg|tv|edu|gov)(?:\/[^\s]*)?)\b/i);
   if (urlMatch && /\b(open|go to|browse|visit|load)\b/.test(low)) {
     const raw = urlMatch[0];
     out.push({ type: "open_url", arg: /^https?:\/\//i.test(raw) ? raw : `https://${raw}` });
   }
-  if (/\b3d\s*(studio|editor|game)\b/.test(low)) out.push({ type: "open_3d_studio", arg: "" });
-  else if (/\b(music\s*studio|daw|synth|beat\s*maker)\b/.test(low)) out.push({ type: "open_music_studio", arg: "" });
-  else if (/\b2d\s*(studio|editor|engine)\b/.test(low)) out.push({ type: "open_2d_studio", arg: "" });
+  if (/\b3d\s*(studio|editor)\b/.test(low)) out.push({ type: "open_3d_studio", arg: "" });
+  else if (/\b(music\s*studio|daw|synth\s*studio)\b/.test(low)) out.push({ type: "open_music_studio", arg: "" });
+  else if (/\b2d\s*(studio|editor)\b/.test(low)) out.push({ type: "open_2d_studio", arg: "" });
   else if (/\b(creative\s*studio|game\s*studio)\b/.test(low)) out.push({ type: "open_studio", arg: "community" });
   else if (/\b(candy\s*shop|christmas\s*shop|seasonal\s*shop)\b/.test(low)) out.push({ type: "open_christmas_shop", arg: "" });
   else if (/\b(cookie\s*master)\b/.test(low)) out.push({ type: "open_cookie_master", arg: "" });
-  else if (/\b(cookie\s*shop|\bshop\b)\b/.test(low)) out.push({ type: "open_shop", arg: "" });
+  else if (/\b(cookie\s*shop|open\s+(?:the\s+)?shop)\b/.test(low)) out.push({ type: "open_shop", arg: "" });
   else if (/\brandom\s+game\b/.test(low)) out.push({ type: "random_game", arg: "" });
   else if (/\b(games?\s*library|open\s+games)\b/.test(low)) out.push({ type: "open_games", arg: "" });
   else if (/\b(open\s+apps|apps?\s*library)\b/.test(low)) out.push({ type: "open_apps", arg: "" });
   else if (/\b(account\s*standing|logged.?in\s*devices|profile\s*settings|customize\s*profile)\b/.test(low)) {
     const tab = low.includes("standing") ? "standing" : low.includes("device") ? "devices" : "profile";
     out.push({ type: "open_profile", arg: tab });
-  } else if (/\b(open\s+settings|settings)\b/.test(low)) {
+  } else if (/\bopen\s+settings\b/.test(low)) {
     out.push({ type: "open_settings", arg: low.includes("theme") ? "themes" : low.includes("cursor") ? "cursors" : "appearance" });
-  } else if (/\b(clans?)\b/.test(low)) {
-    out.push({ type: "open_clans", arg: "" });
   }
 
   const themeMatch = low.match(/\btheme(?:\s+to)?\s+(default|catppuccin|nord|rose\s*pine|gruvbox|dracula|synthwave|tokyo\s*night|everforest|kanagawa|solarized|sakura|christmas)\b/);
   if (themeMatch) out.push({ type: "set_theme", arg: themeMatch[1] });
-  if (/\bsnow(?:fall)?\b/.test(low)) {
+  if (/\b(?:turn|toggle)\s+(?:on|off)?\s*snow(?:fall)?\b/.test(low)) {
     out.push({ type: "toggle_snow", arg: /\boff|stop|disable\b/.test(low) ? "off" : /\bon|start|enable\b/.test(low) ? "on" : "toggle" });
   }
   if (/\b(pause|stop|play|resume|mute|unmute)\s+(?:the\s+)?(?:piano\s+)?music\b/.test(low)) {
     out.push({ type: "music_control", arg: "toggle" });
   }
   if (/\bclose\s+all\s+tabs\b/.test(low)) out.push({ type: "close_tabs", arg: "" });
-  if (/\bnew\s+tab\b/.test(low)) out.push({ type: "new_tab", arg: "" });
-  if (/\bfullscreen\b/.test(low)) out.push({ type: "toggle_fullscreen", arg: "" });
-  return out.slice(0, 3);
+  if (/\bopen\s+(?:a\s+)?new\s+tab\b/.test(low)) out.push({ type: "new_tab", arg: "" });
+  if (/\btoggle\s+fullscreen\b/.test(low)) out.push({ type: "toggle_fullscreen", arg: "" });
+  return out.slice(0, 2);
+}
+
+function summarizeAiActionsFallback(actions) {
+  if (!actions || actions.length === 0) {
+    return "Hey! How can I help you today?";
+  }
+  const first = actions[0];
+  const label = String(first.type || "").replace(/_/g, " ");
+  return first.arg
+    ? `Sure thing! I went ahead and ran ${label} (${first.arg}) for you. Need anything else?`
+    : `Sure thing! I went ahead and opened that for you (${label}). Let me know what you need next!`;
 }
 
 function parseAiActionDirectives(rawText, lastUserPrompt = "") {
@@ -10961,7 +10983,7 @@ function parseAiActionDirectives(rawText, lastUserPrompt = "") {
   if (actions.length === 0 && lastUserPrompt) {
     actions.push(...inferFallbackActionsFromPrompt(lastUserPrompt));
   }
-  return { reply: cleaned || "Done!", actions };
+  return { reply: cleaned || summarizeAiActionsFallback(actions), actions };
 }
 
 async function callOpenRouterAgentic({ messages, username = "", context = {} }) {
