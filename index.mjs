@@ -7143,7 +7143,7 @@ function getPresenceSnapshot() {
       isGuest: false,
       isAiBot: true,
       isIdle: false,
-      game: "agentic ai · openrouter/free",
+      game: "cookie ai · agentic assistant",
       isPlayingGame: false,
       gameStartedAt: 0,
       lastSeen: now,
@@ -10799,7 +10799,7 @@ const OPENROUTER_API_KEY = String(process.env.OPENROUTER_API_KEY || "").trim();
 const OPENROUTER_MODEL = "openrouter/free";
 const AI_BOT_USERNAME = "cookieai";
 const AI_BOT_BIO =
-  "Your agentic Operation Cookie AI assistant powered by OpenRouter (openrouter/free). DM me anything or ask me to open sites, launch games, or customize your theme!";
+  "Your agentic Operation Cookie AI assistant. DM me anything or ask me to open sites, launch games, write 2D/3D Lua scripts, switch themes, or control Creative Studio!";
 const AI_BOT_STATUS = "DM me anything · agentic AI";
 const AI_BOT_CUSTOMIZATION = {
   displayName: "Cookie AI",
@@ -10828,56 +10828,145 @@ function buildCookieAiSystemPrompt(username, context = {}) {
   const theme = context?.theme ? String(context.theme) : "default";
   const coins = Number.isFinite(Number(context?.coins)) ? Number(context.coins) : null;
   return [
-    "You are Cookie AI, the friendly, concise, agentic AI assistant built into Operation Cookie (a fast web proxy, games hub, chatroom, and game studio).",
+    "You are Cookie AI, the highly capable, friendly, concise, agentic AI assistant built into Operation Cookie (a fast web proxy, games hub, chatroom, and Creative Studio with 2D/3D Lua scripting and FL-style Music Studio).",
     username ? `You are chatting with @${username}.` : "You are chatting with an Operation Cookie visitor.",
     `Current user context: site theme="${theme}"${coins !== null ? `, cookie coins=${coins}` : ""}.`,
-    "You can help with homework, coding, gaming tips, Operation Cookie features (Scramjet/Ultraviolet proxy, Games, Apps, Cookie Coins, Cookie Clans, Game Studio, Custom Themes, Christmas Candy Canes, CloudSync, Account Standing & Devices), AND you can take real actions inside Operation Cookie!",
-    "When the user asks you to OPEN, LAUNCH, NAVIGATE, or CHANGE something in Operation Cookie, append one or more action directives at the end of your reply using this exact syntax:",
-    "  [[ACTION:open_url|https://example.com]]  (opens a URL or search query in the Operation Cookie proxy browser)",
-    "  [[ACTION:open_games|optional search query]]  (opens the Games library)",
-    "  [[ACTION:open_apps|]]  (opens the Apps library)",
-    "  [[ACTION:open_shop|]]  (opens the Cookie Shop)",
-    "  [[ACTION:open_studio|]]  (opens the Game Studio)",
-    "  [[ACTION:open_chat|]]  (opens Global Chat)",
-    "  [[ACTION:open_settings|appearance]]  (opens Settings; arg can be appearance, themes, cursors, or preferences)",
-    "  [[ACTION:set_theme|dracula]]  (switches site theme: default, catppuccin, nord, rose pine, gruvbox, dracula, synthwave, tokyo night, everforest, kanagawa, solarized, sakura)",
-    "  [[ACTION:toggle_dark_mode|on]]  (or off)",
-    "  [[ACTION:open_christmas_shop|]]  (opens the seasonal Christmas Candy Shop)",
-    "Only emit [[ACTION:...]] when the user actually wants you to perform an action. Keep replies concise, helpful, and friendly.",
+    "NEVER mention OpenRouter or any third-party AI provider — you are Cookie AI, built into Operation Cookie.",
+    "You MUST actively perform tasks for the user whenever they ask you to open, launch, play, navigate, switch, toggle, write a Lua script, or change anything in Operation Cookie! You can chain multiple [[ACTION:...]] tags in one reply.",
+    "Append action directives at the end of your reply using this exact syntax:",
+    "  [[ACTION:open_url|https://example.com]]  (open any URL in proxy browser)",
+    "  [[ACTION:web_search|query]]  (search the web in proxy browser)",
+    "  [[ACTION:open_home|]]  (return to home screen)",
+    "  [[ACTION:open_games|optional search]]  (open Games library)",
+    "  [[ACTION:launch_game|game name]]  (search and launch a specific game)",
+    "  [[ACTION:random_game|]]  (launch a random game)",
+    "  [[ACTION:open_apps|]]  (open Apps library)",
+    "  [[ACTION:open_shop|]]  (open Cookie Shop)",
+    "  [[ACTION:open_christmas_shop|]]  (open Seasonal Candy Cane Shop)",
+    "  [[ACTION:open_cookie_master|]]  (open Cookie Master page)",
+    "  [[ACTION:open_studio|discover|mystudio|editor|studio3d|music|htmlupload]]  (open Creative Studio)",
+    "  [[ACTION:open_2d_studio|]]  (open 2D Studio + Lua editor)",
+    "  [[ACTION:open_3d_studio|]]  (open Roblox-style 3D Studio)",
+    "  [[ACTION:open_music_studio|]]  (open FL-style Synth Music Studio DAW)",
+    "  [[ACTION:write_2d_lua|-- lua code here]]  (inject a Lua script directly into 2D Studio)",
+    "  [[ACTION:write_3d_lua|-- lua code here]]  (inject a Lua script directly into 3D Studio)",
+    "  [[ACTION:open_chat|]]  (open Chatroom)",
+    "  [[ACTION:open_dm|username]]  (open a DM with a user)",
+    "  [[ACTION:open_profile|profile|decoration|effect|nameplate|frame|standing|devices]]  (open Profile Settings)",
+    "  [[ACTION:open_clans|]]  (open Clans panel)",
+    "  [[ACTION:open_settings|appearance|themes|cursors|preferences]]  (open Settings)",
+    "  [[ACTION:set_theme|dracula]]  (switch theme: default, catppuccin, nord, rose pine, gruvbox, dracula, synthwave, tokyo night, everforest, kanagawa, solarized, sakura, christmas)",
+    "  [[ACTION:toggle_dark_mode|on]]  (on or off)",
+    "  [[ACTION:toggle_snow|on]]  (on, off, or toggle Christmas snowfall)",
+    "  [[ACTION:music_control|toggle]]  (toggle, play, pause, next, prev for background piano music)",
+    "  [[ACTION:new_tab|]]  (open a new proxy tab)",
+    "  [[ACTION:close_tabs|]]  (close all open proxy tabs)",
+    "  [[ACTION:toggle_fullscreen|]]  (toggle fullscreen mode)",
+    "Keep replies concise, helpful, and action-oriented.",
   ].join("\n");
 }
 
-function parseAiActionDirectives(rawText) {
+const ALLOWED_AI_ACTIONS = new Set([
+  "open_url",
+  "web_search",
+  "open_home",
+  "open_games",
+  "launch_game",
+  "random_game",
+  "open_apps",
+  "open_shop",
+  "open_christmas_shop",
+  "open_cookie_master",
+  "open_studio",
+  "open_2d_studio",
+  "open_3d_studio",
+  "open_music_studio",
+  "write_2d_lua",
+  "write_3d_lua",
+  "open_chat",
+  "open_dm",
+  "open_profile",
+  "open_clans",
+  "open_settings",
+  "set_theme",
+  "toggle_dark_mode",
+  "toggle_snow",
+  "music_control",
+  "new_tab",
+  "close_tabs",
+  "toggle_fullscreen",
+  "reload_page",
+]);
+
+function inferFallbackActionsFromPrompt(userPrompt) {
+  const q = String(userPrompt || "").trim();
+  const low = q.toLowerCase();
+  const out = [];
+  if (!low) return out;
+  const isCommand = /\b(open|go to|launch|play|switch|change|set|turn|toggle|pause|resume|next|prev|close|start|show|dm|message|search|browse)\b/.test(low);
+  if (!isCommand) return out;
+
+  const urlMatch = q.match(/https?:\/\/[^\s]+/i) || q.match(/\b([a-z0-9-]+\.(?:com|org|net|io|gg|tv|edu|gov)(?:\/[^\s]*)?)\b/i);
+  if (urlMatch && /\b(open|go to|browse|visit|load)\b/.test(low)) {
+    const raw = urlMatch[0];
+    out.push({ type: "open_url", arg: /^https?:\/\//i.test(raw) ? raw : `https://${raw}` });
+  }
+  if (/\b3d\s*(studio|editor|game)\b/.test(low)) out.push({ type: "open_3d_studio", arg: "" });
+  else if (/\b(music\s*studio|daw|synth|beat\s*maker)\b/.test(low)) out.push({ type: "open_music_studio", arg: "" });
+  else if (/\b2d\s*(studio|editor|engine)\b/.test(low)) out.push({ type: "open_2d_studio", arg: "" });
+  else if (/\b(creative\s*studio|game\s*studio)\b/.test(low)) out.push({ type: "open_studio", arg: "community" });
+  else if (/\b(candy\s*shop|christmas\s*shop|seasonal\s*shop)\b/.test(low)) out.push({ type: "open_christmas_shop", arg: "" });
+  else if (/\b(cookie\s*master)\b/.test(low)) out.push({ type: "open_cookie_master", arg: "" });
+  else if (/\b(cookie\s*shop|\bshop\b)\b/.test(low)) out.push({ type: "open_shop", arg: "" });
+  else if (/\brandom\s+game\b/.test(low)) out.push({ type: "random_game", arg: "" });
+  else if (/\b(games?\s*library|open\s+games)\b/.test(low)) out.push({ type: "open_games", arg: "" });
+  else if (/\b(open\s+apps|apps?\s*library)\b/.test(low)) out.push({ type: "open_apps", arg: "" });
+  else if (/\b(account\s*standing|logged.?in\s*devices|profile\s*settings|customize\s*profile)\b/.test(low)) {
+    const tab = low.includes("standing") ? "standing" : low.includes("device") ? "devices" : "profile";
+    out.push({ type: "open_profile", arg: tab });
+  } else if (/\b(open\s+settings|settings)\b/.test(low)) {
+    out.push({ type: "open_settings", arg: low.includes("theme") ? "themes" : low.includes("cursor") ? "cursors" : "appearance" });
+  } else if (/\b(clans?)\b/.test(low)) {
+    out.push({ type: "open_clans", arg: "" });
+  }
+
+  const themeMatch = low.match(/\btheme(?:\s+to)?\s+(default|catppuccin|nord|rose\s*pine|gruvbox|dracula|synthwave|tokyo\s*night|everforest|kanagawa|solarized|sakura|christmas)\b/);
+  if (themeMatch) out.push({ type: "set_theme", arg: themeMatch[1] });
+  if (/\bsnow(?:fall)?\b/.test(low)) {
+    out.push({ type: "toggle_snow", arg: /\boff|stop|disable\b/.test(low) ? "off" : /\bon|start|enable\b/.test(low) ? "on" : "toggle" });
+  }
+  if (/\b(pause|stop|play|resume|mute|unmute)\s+(?:the\s+)?(?:piano\s+)?music\b/.test(low)) {
+    out.push({ type: "music_control", arg: "toggle" });
+  }
+  if (/\bclose\s+all\s+tabs\b/.test(low)) out.push({ type: "close_tabs", arg: "" });
+  if (/\bnew\s+tab\b/.test(low)) out.push({ type: "new_tab", arg: "" });
+  if (/\bfullscreen\b/.test(low)) out.push({ type: "toggle_fullscreen", arg: "" });
+  return out.slice(0, 3);
+}
+
+function parseAiActionDirectives(rawText, lastUserPrompt = "") {
   const actions = [];
-  const allowed = new Set([
-    "open_url",
-    "open_games",
-    "open_apps",
-    "open_shop",
-    "open_studio",
-    "open_chat",
-    "open_settings",
-    "set_theme",
-    "toggle_dark_mode",
-    "open_christmas_shop",
-  ]);
   const cleaned = String(rawText || "")
-    .replace(/\[\[ACTION:([a-z0-9_]+)\|([^\]]*)\]\]/gi, (_m, rawType, rawArg) => {
+    .replace(/\[?\[ACTION:([a-z0-9_]+)(?:\|([^\]]*))?\]\]?/gi, (_m, rawType, rawArg) => {
       const type = String(rawType || "").trim().toLowerCase();
-      const arg = String(rawArg || "").trim().slice(0, 300);
-      if (allowed.has(type) && actions.length < 4) {
+      const arg = String(rawArg || "").trim().slice(0, 1200);
+      if (ALLOWED_AI_ACTIONS.has(type) && actions.length < 6) {
         actions.push({ type, arg });
       }
       return "";
     })
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  return { reply: cleaned || "done!", actions };
+
+  if (actions.length === 0 && lastUserPrompt) {
+    actions.push(...inferFallbackActionsFromPrompt(lastUserPrompt));
+  }
+  return { reply: cleaned || "Done!", actions };
 }
 
 async function callOpenRouterAgentic({ messages, username = "", context = {} }) {
   if (!OPENROUTER_API_KEY) {
-    throw new Error("OpenRouter API key is not configured");
+    throw new Error("Cookie AI service is not configured yet");
   }
   const cleanMessages = (Array.isArray(messages) ? messages : [])
     .slice(-14)
@@ -10915,18 +11004,19 @@ async function callOpenRouterAgentic({ messages, username = "", context = {} }) 
     });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
-      const errMsg = data?.error?.message || data?.error || `OpenRouter HTTP ${res.status}`;
+      const errMsg = data?.error?.message || data?.error || `AI service HTTP ${res.status}`;
       throw new Error(String(errMsg));
     }
     const rawContent =
       data?.choices?.[0]?.message?.content ||
       data?.choices?.[0]?.text ||
       "";
-    const parsed = parseAiActionDirectives(rawContent);
+    const lastUserMsg = [...cleanMessages].reverse().find((m) => m.role === "user")?.content || "";
+    const parsed = parseAiActionDirectives(rawContent, lastUserMsg);
     return {
       reply: parsed.reply,
       actions: parsed.actions,
-      model: data?.model || OPENROUTER_MODEL,
+      model: "cookie-ai",
     };
   } finally {
     clearTimeout(timeoutId);
@@ -11036,7 +11126,7 @@ async function triggerAiBotDmReply(channel, senderUsername) {
       role: "ai",
       clan: null,
       customization: AI_BOT_CUSTOMIZATION,
-      text: `sorry, i hit a quick snag talking to openrouter (${String(err?.message || "try again in a moment").slice(0, 120)}).`,
+      text: `sorry, i hit a quick snag (${String(err?.message || "try again in a moment").slice(0, 120)}).`,
       timestamp: Date.now(),
     };
     chatHistory.push(errMsg);
@@ -11074,7 +11164,7 @@ app.get("/api/chat/user-profile", async (req, res) => {
         role: "ai",
         online: true,
         isAiBot: true,
-        game: "agentic ai · openrouter/free",
+        game: "cookie ai · agentic assistant",
         bio: AI_BOT_BIO,
         statusText: AI_BOT_STATUS,
         customization: AI_BOT_CUSTOMIZATION,

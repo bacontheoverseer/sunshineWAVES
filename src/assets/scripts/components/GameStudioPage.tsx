@@ -430,6 +430,40 @@ export default function GameStudioPage() {
       });
     }
   }, [subTab, Studio3DComp]);
+
+  useEffect(() => {
+    const onStudioNav = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail || {};
+      const targetTab = String(detail.subTab || "").trim();
+      if (
+        targetTab === "community" ||
+        targetTab === "mystudio" ||
+        targetTab === "editor" ||
+        targetTab === "studio3d" ||
+        targetTab === "music" ||
+        targetTab === "htmlupload"
+      ) {
+        setSubTab(targetTab);
+      }
+      if (typeof detail.luaScript2d === "string" && detail.luaScript2d.trim()) {
+        setCustomScript(detail.luaScript2d);
+        setInspectorTab("scripts");
+      }
+      if (typeof detail.luaScript3d === "string" && detail.luaScript3d.trim()) {
+        try {
+          const raw = localStorage.getItem("opcookie_studio3d_draft_v1");
+          const parsed = raw ? JSON.parse(raw) : null;
+          if (parsed && parsed.settings) {
+            parsed.settings.script = detail.luaScript3d;
+            localStorage.setItem("opcookie_studio3d_draft_v1", JSON.stringify(parsed));
+            setEditing3DScene({ ...parsed });
+          }
+        } catch {}
+      }
+    };
+    window.addEventListener("sunshine:studio-navigate", onStudioNav);
+    return () => window.removeEventListener("sunshine:studio-navigate", onStudioNav);
+  }, []);
   const chromebookMode = useChromebookMode();
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");

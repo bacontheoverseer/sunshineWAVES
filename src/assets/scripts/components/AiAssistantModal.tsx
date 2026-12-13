@@ -155,7 +155,7 @@ export default function AiAssistantModal() {
         window.setTimeout(() => setIsOpen(false), 650);
       }
     } catch (err) {
-      setErrorMsg((err as Error)?.message || "Cookie AI couldn't reach OpenRouter");
+      setErrorMsg((err as Error)?.message || "Cookie AI couldn't respond right now");
     } finally {
       setSending(false);
     }
@@ -240,7 +240,7 @@ export default function AiAssistantModal() {
                 </span>
               </div>
               <div style={{ fontSize: "11px", color: "var(--text-muted, #94a3b8)" }}>
-                agentic assistant · openrouter/free
+                agentic assistant · operation cookie
               </div>
             </div>
           </div>

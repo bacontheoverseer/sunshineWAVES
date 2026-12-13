@@ -286,7 +286,7 @@ export default function TopBar() {
           href="#"
           id="ai-assistant-btn"
           class="text-icon-btn"
-          title="Cookie AI — Agentic AI Chatbot (openrouter/free)"
+          title="Cookie AI — Agentic AI Assistant"
           style={{
             fontSize: "13px",
             padding: "10px 14px",
