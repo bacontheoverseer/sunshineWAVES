@@ -223,8 +223,8 @@ export function AdminAiPuppetTab({ adminKey, onlineUsernames, onNotify }: AdminA
           minHeight: 0,
         }}
       >
-        <div style={{ fontWeight: 800, fontSize: "13px", color: "#38bdf8" }}>
-          <i class="fa-solid fa-robot" /> AI Puppet Threads
+        <div style={{ fontWeight: 700, fontSize: "13px", color: "var(--text-primary, #e2e8f0)" }}>
+          <i class="fa-solid fa-robot" /> ai puppet
         </div>
 
         <div style={{ display: "flex", gap: "4px" }}>
@@ -377,11 +377,11 @@ export function AdminAiPuppetTab({ adminKey, onlineUsernames, onNotify }: AdminA
             }}
           >
             <i class="fa-solid fa-masks-theater" style={{ fontSize: "28px", color: "#38bdf8" }} />
-            <div style={{ fontWeight: 800, fontSize: "14px", color: "#f8fafc" }}>
-              Cookie AI Reverse Chat (Puppet Mode)
+            <div style={{ fontWeight: 700, fontSize: "14px", color: "var(--text-primary, #f8fafc)" }}>
+              cookie ai puppet
             </div>
             <div style={{ fontSize: "12px", maxWidth: "340px" }}>
-              Pick a user on the left to read their DMs with Cookie AI, reply <b>as Cookie AI</b>, and remotely execute AI actions on their screen!
+              select a user on the left to view their cookie ai messages, reply as cookie ai, or trigger actions on their client.
             </div>
           </div>
         ) : (
@@ -404,8 +404,8 @@ export function AdminAiPuppetTab({ adminKey, onlineUsernames, onNotify }: AdminA
                 </div>
                 <div style={{ fontSize: "10.5px", color: "#94a3b8" }}>
                   {puppetActive
-                    ? "Manual takeover ON — real AI auto-replies are paused"
-                    : "Auto-AI is active — click Takeover ON or send a message to hijack"}
+                    ? "manual takeover on · auto-replies paused"
+                    : "auto-replies active · toggle takeover or send a message"}
                 </div>
               </div>
               <button
@@ -416,15 +416,13 @@ export function AdminAiPuppetTab({ adminKey, onlineUsernames, onNotify }: AdminA
                   borderRadius: "8px",
                   border: "none",
                   cursor: "pointer",
-                  fontWeight: 800,
+                  fontWeight: 700,
                   fontSize: "11px",
-                  background: puppetActive
-                    ? "linear-gradient(135deg,#ef4444,#b91c1c)"
-                    : "linear-gradient(135deg,#22c55e,#16a34a)",
+                  background: puppetActive ? "#dc2626" : "#16a34a",
                   color: "#fff",
                 }}
               >
-                {puppetActive ? "Takeover: ON" : "Takeover: OFF"}
+                {puppetActive ? "takeover: on" : "takeover: off"}
               </button>
             </div>
 
@@ -441,7 +439,7 @@ export function AdminAiPuppetTab({ adminKey, onlineUsernames, onNotify }: AdminA
             >
               {messages.length === 0 ? (
                 <div style={{ textAlign: "center", color: "#64748b", fontSize: "12px", marginTop: "24px" }}>
-                  No messages in this DM yet. Send the first message as Cookie AI below!
+                  no messages in this dm yet.
                 </div>
               ) : (
                 messages.map((m) => {
@@ -453,17 +451,15 @@ export function AdminAiPuppetTab({ adminKey, onlineUsernames, onNotify }: AdminA
                         alignSelf: isAi ? "flex-end" : "flex-start",
                         maxWidth: "82%",
                         background: isAi
-                          ? "linear-gradient(135deg, rgba(6,182,212,0.28), rgba(99,102,241,0.32))"
-                          : "rgba(30, 41, 59, 0.85)",
-                        border: isAi
-                          ? "1px solid rgba(56,189,248,0.45)"
-                          : "1px solid rgba(148,163,184,0.2)",
+                          ? "var(--bg-surface-4, rgba(30, 41, 59, 0.9))"
+                          : "rgba(15, 23, 42, 0.85)",
+                        border: "1px solid var(--bg-surface-10, rgba(148,163,184,0.22))",
                         borderRadius: "10px",
                         padding: "7px 10px",
                       }}
                     >
-                      <div style={{ fontSize: "10px", fontWeight: 800, color: isAi ? "#7dd3fc" : "#cbd5e1", marginBottom: "2px" }}>
-                        {isAi ? "Cookie AI (You)" : `@${m.author}`}
+                      <div style={{ fontSize: "10px", fontWeight: 700, color: "var(--color-sublabel, #94a3b8)", marginBottom: "2px" }}>
+                        {isAi ? "cookie ai (you)" : `@${m.author}`}
                       </div>
                       <div style={{ fontSize: "12px", color: "#f8fafc", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                         {m.text}
@@ -477,12 +473,12 @@ export function AdminAiPuppetTab({ adminKey, onlineUsernames, onNotify }: AdminA
                                 fontSize: "10px",
                                 padding: "1px 6px",
                                 borderRadius: "99px",
-                                background: "rgba(250,204,21,0.2)",
+                                background: "rgba(250,204,21,0.16)",
                                 color: "#fde047",
-                                border: "1px solid rgba(250,204,21,0.4)",
+                                border: "1px solid rgba(250,204,21,0.35)",
                               }}
                             >
-                              ⚡ {act.type}{act.arg ? `: ${act.arg}` : ""}
+                              {act.type}{act.arg ? `: ${act.arg}` : ""}
                             </span>
                           ))}
                         </div>
@@ -552,14 +548,14 @@ export function AdminAiPuppetTab({ adminKey, onlineUsernames, onNotify }: AdminA
                   borderRadius: "7px",
                   border: "none",
                   cursor: "pointer",
-                  fontWeight: 800,
+                  fontWeight: 700,
                   fontSize: "11.5px",
-                  background: "linear-gradient(135deg,#f59e0b,#ea580c)",
+                  background: "#d97706",
                   color: "#fff",
                   whiteSpace: "nowrap",
                 }}
               >
-                <i class="fa-solid fa-bolt" /> Execute Action
+                <i class="fa-solid fa-bolt" /> run action
               </button>
             </div>
 
@@ -583,12 +579,12 @@ export function AdminAiPuppetTab({ adminKey, onlineUsernames, onNotify }: AdminA
                     void handleSendAsAi(false);
                   }
                 }}
-                placeholder={`Reply to @${selectedUser} as Cookie AI...`}
+                placeholder={`reply to @${selectedUser} as cookie ai...`}
                 style={{
                   flex: 1,
                   padding: "7px 10px",
                   borderRadius: "8px",
-                  border: "1px solid rgba(56,189,248,0.35)",
+                  border: "1px solid var(--bg-surface-10, rgba(148,163,184,0.28))",
                   background: "#020617",
                   color: "#fff",
                   fontSize: "12px",
@@ -603,33 +599,33 @@ export function AdminAiPuppetTab({ adminKey, onlineUsernames, onNotify }: AdminA
                   borderRadius: "8px",
                   border: "none",
                   cursor: sending ? "wait" : "pointer",
-                  fontWeight: 800,
+                  fontWeight: 700,
                   fontSize: "12px",
-                  background: "linear-gradient(135deg,#06b6d4,#6366f1)",
-                  color: "#fff",
+                  background: "var(--btn-primary-bg, #2563eb)",
+                  color: "var(--btn-primary-text, #fff)",
                   whiteSpace: "nowrap",
                 }}
               >
-                Send as AI
+                send
               </button>
               <button
                 type="button"
                 disabled={sending || !draft.trim()}
                 onClick={() => void handleSendAsAi(true)}
-                title="Send message as Cookie AI AND execute the selected action above"
+                title="Send message and run selected action"
                 style={{
                   padding: "7px 10px",
                   borderRadius: "8px",
-                  border: "1px solid rgba(250,204,21,0.45)",
+                  border: "1px solid rgba(250,204,21,0.4)",
                   cursor: sending ? "wait" : "pointer",
-                  fontWeight: 800,
+                  fontWeight: 700,
                   fontSize: "11.5px",
-                  background: "rgba(245,158,11,0.2)",
+                  background: "rgba(245,158,11,0.16)",
                   color: "#fde047",
                   whiteSpace: "nowrap",
                 }}
               >
-                + ⚡
+                send + action
               </button>
             </div>
           </>

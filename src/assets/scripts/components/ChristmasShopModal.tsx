@@ -27,7 +27,7 @@ const EXCLUSIVE_CHRISTMAS_GAMES: ReadonlyArray<{
   {
     id: "gift_catcher",
     title: "santa's gift catcher",
-    subtitle: "catch falling presents & golden gifts — dodge lumps of coal!",
+    subtitle: "catch falling presents & golden gifts while dodging coal",
     controls: "move mouse or arrow keys / A & D · 35s round",
     icon: "fa-sleigh",
     accent: "#ef4444",
@@ -35,7 +35,7 @@ const EXCLUSIVE_CHRISTMAS_GAMES: ReadonlyArray<{
   {
     id: "snowball_toss",
     title: "snowball target toss",
-    subtitle: "click popping snowmen & golden frosties before they vanish!",
+    subtitle: "click popping snowmen & golden frosties before they fade",
     controls: "click / tap targets · 30s round",
     icon: "fa-snowman",
     accent: "#38bdf8",
@@ -43,7 +43,7 @@ const EXCLUSIVE_CHRISTMAS_GAMES: ReadonlyArray<{
   {
     id: "gingerbread_dash",
     title: "gingerbread dash",
-    subtitle: "jump over icicles & grab floating candy canes as far as you can!",
+    subtitle: "jump over icicles and collect floating candy canes",
     controls: "space / up arrow / click to jump",
     icon: "fa-cookie-bite",
     accent: "#f59e0b",

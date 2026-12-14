@@ -87,7 +87,7 @@ export function Studio3DEditor({
   const [rightTab, setRightTab] = useState<RightTab>("properties");
   const [scriptScope, setScriptScope] = useState<"place" | "part">("place");
   const [playing, setPlaying] = useState(false);
-  const [logs, setLogs] = useState<string[]>(["[Studio 3D] Ready. Press Play to test your 3D world & scripts."]);
+  const [logs, setLogs] = useState<string[]>(["ready. press play to test your world and lua scripts."]);
   const [publishOpen, setPublishOpen] = useState(false);
   const [publishTitle, setPublishTitle] = useState("");
   const [publishDesc, setPublishDesc] = useState("");
@@ -825,11 +825,11 @@ export function Studio3DEditor({
         flexDirection: "column",
         height: "78vh",
         minHeight: 560,
-        background: "#0b1120",
-        border: "1px solid rgba(148,163,184,0.2)",
+        background: "var(--bg-body, #0b1120)",
+        border: "1px solid var(--bg-surface-10, rgba(148,163,184,0.2))",
         borderRadius: 14,
         overflow: "hidden",
-        color: "#e2e8f0",
+        color: "var(--text-primary, #e2e8f0)",
         position: "relative",
       }}
     >
@@ -841,12 +841,12 @@ export function Studio3DEditor({
           alignItems: "center",
           gap: 6,
           padding: "8px 12px",
-          background: "linear-gradient(180deg, #162033 0%, #0f172a 100%)",
-          borderBottom: "1px solid rgba(148,163,184,0.2)",
+          background: "var(--bg-surface-2, #0f172a)",
+          borderBottom: "1px solid var(--bg-surface-10, rgba(148,163,184,0.2))",
         }}
       >
         {/* Transform Tools */}
-        <div style={{ display: "flex", gap: 3, background: "rgba(2,6,23,0.5)", padding: 3, borderRadius: 8 }}>
+        <div style={{ display: "flex", gap: 3, background: "var(--bg-surface-4, rgba(2,6,23,0.5))", padding: 3, borderRadius: 8 }}>
           {(
             [
               ["select", "fa-arrow-pointer", "Select (1)"],
@@ -867,16 +867,16 @@ export function Studio3DEditor({
                 border: "none",
                 cursor: playing ? "not-allowed" : "pointer",
                 fontSize: 12,
-                fontWeight: 700,
+                fontWeight: 600,
                 display: "flex",
                 alignItems: "center",
                 gap: 5,
-                background: tool === id ? "linear-gradient(135deg,#38bdf8,#6366f1)" : "transparent",
-                color: tool === id ? "#fff" : "#cbd5e1",
+                background: tool === id ? "var(--btn-primary-bg, #2563eb)" : "transparent",
+                color: tool === id ? "var(--btn-primary-text, #fff)" : "var(--text-primary, #cbd5e1)",
               }}
             >
               <i className={`fa-solid ${icon}`} />
-              <span>{id === "translate" ? "Move" : id[0]!.toUpperCase() + id.slice(1)}</span>
+              <span>{id === "translate" ? "move" : id}</span>
             </button>
           ))}
         </div>
@@ -1008,7 +1008,7 @@ export function Studio3DEditor({
             padding: "5px 8px",
           }}
         >
-          <option value="">Templates...</option>
+          <option value="">templates</option>
           {TEMPLATES.map((t) => (
             <option key={t.id} value={t.id}>
               {t.label}
@@ -1045,14 +1045,12 @@ export function Studio3DEditor({
             display: "flex",
             alignItems: "center",
             gap: 6,
-            background: playing
-              ? "linear-gradient(135deg,#ef4444,#b91c1c)"
-              : "linear-gradient(135deg,#22c55e,#16a34a)",
+            background: playing ? "#dc2626" : "#16a34a",
             color: "#fff",
           }}
         >
           <i className={`fa-solid ${playing ? "fa-stop" : "fa-play"}`} />
-          <span>{playing ? "Stop" : "Play Test"}</span>
+          <span>{playing ? "stop" : "play"}</span>
         </button>
 
         {/* Publish 3D Game */}
@@ -1065,17 +1063,17 @@ export function Studio3DEditor({
             borderRadius: 8,
             border: "none",
             cursor: playing ? "not-allowed" : "pointer",
-            fontWeight: 800,
+            fontWeight: 700,
             fontSize: 12,
             display: "flex",
             alignItems: "center",
             gap: 6,
-            background: "linear-gradient(135deg,#38bdf8,#6366f1)",
-            color: "#fff",
+            background: "var(--btn-primary-bg, #2563eb)",
+            color: "var(--btn-primary-text, #fff)",
           }}
         >
           <i className="fa-solid fa-cloud-arrow-up" />
-          <span>Publish 3D</span>
+          <span>publish</span>
         </button>
       </div>
 
@@ -1084,14 +1082,14 @@ export function Studio3DEditor({
         {/* Left Toolbox */}
         <div
           style={{
-            borderRight: "1px solid rgba(148,163,184,0.18)",
-            background: "#0f172a",
+            borderRight: "1px solid var(--bg-surface-10, rgba(148,163,184,0.18))",
+            background: "var(--bg-surface-2, #0f172a)",
             overflowY: "auto",
             padding: 10,
           }}
         >
-          <div style={{ fontSize: 11, fontWeight: 800, textTransform: "uppercase", color: "#38bdf8", marginBottom: 8 }}>
-            <i className="fa-solid fa-toolbox" /> Toolbox
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: "lowercase", color: "var(--color-sublabel, #94a3b8)", marginBottom: 8 }}>
+            <i className="fa-solid fa-toolbox" /> toolbox
           </div>
           {toolboxGroups.map((g) => (
             <div key={g.key} style={{ marginBottom: 12 }}>
@@ -1658,7 +1656,7 @@ export function Studio3DEditor({
 
                 <div>
                   <div style={{ fontSize: 10, fontWeight: 700, color: "#94a3b8", marginBottom: 4 }}>
-                    1-Click Snippets
+                    snippets
                   </div>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
                     {SCRIPT3D_SNIPPETS.map((s) => (
@@ -1921,11 +1919,11 @@ export function Studio3DEditor({
               gap: 10,
             }}
           >
-            <div style={{ fontSize: 16, fontWeight: 800, color: "#fff" }}>
-              <i className="fa-solid fa-cubes" style={{ color: "#38bdf8" }} /> Publish 3D Game
+            <div style={{ fontSize: 15, fontWeight: 700, color: "var(--text-primary, #fff)" }}>
+              <i className="fa-solid fa-cubes" /> publish 3d game
             </div>
-            <div style={{ fontSize: 12, color: "#94a3b8" }}>
-              Publishing to studio: <b style={{ color: "#e2e8f0" }}>{activeStudioName}</b>
+            <div style={{ fontSize: 12, color: "var(--color-sublabel, #94a3b8)" }}>
+              studio: <b style={{ color: "var(--text-primary, #e2e8f0)" }}>{activeStudioName}</b>
             </div>
             <input
               type="text"
@@ -1980,14 +1978,14 @@ export function Studio3DEditor({
                   padding: "7px 16px",
                   borderRadius: 8,
                   border: "none",
-                  background: "linear-gradient(135deg,#38bdf8,#6366f1)",
-                  color: "#fff",
-                  fontWeight: 800,
+                  background: "var(--btn-primary-bg, #2563eb)",
+                  color: "var(--btn-primary-text, #fff)",
+                  fontWeight: 700,
                   cursor: publishing ? "wait" : "pointer",
                   fontSize: 12,
                 }}
               >
-                {publishing ? "Publishing..." : "Publish Now"}
+                {publishing ? "publishing..." : "publish"}
               </button>
             </div>
           </div>

@@ -89,7 +89,7 @@ export function RoleBadge({ role }: { role?: ChatRole | undefined }) {
     return (
       <span
         class="chat-role-badge ai"
-        title="Cookie AI — Agentic AI Assistant"
+        title="Cookie AI"
         aria-label="AI"
         style={{
           display: "inline-flex",

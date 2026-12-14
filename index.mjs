@@ -7143,7 +7143,7 @@ function getPresenceSnapshot() {
       isGuest: false,
       isAiBot: true,
       isIdle: false,
-      game: "cookie ai · agentic assistant",
+      game: "cookie ai",
       isPlayingGame: false,
       gameStartedAt: 0,
       lastSeen: now,
@@ -10799,17 +10799,17 @@ const OPENROUTER_API_KEY = String(process.env.OPENROUTER_API_KEY || "").trim();
 const OPENROUTER_MODEL = "openrouter/free";
 const AI_BOT_USERNAME = "cookieai";
 const AI_BOT_BIO =
-  "Your agentic Operation Cookie AI assistant. DM me anything or ask me to open sites, launch games, write 2D/3D Lua scripts, switch themes, or control Creative Studio!";
-const AI_BOT_STATUS = "DM me anything · agentic AI";
+  "ask questions, open sites in the proxy, launch games, or build 2d & 3d games in creative studio.";
+const AI_BOT_STATUS = "assistant";
 const AI_BOT_CUSTOMIZATION = {
-  displayName: "Cookie AI",
-  avatarEmoji: "✨",
-  avatarColor: "#06b6d4",
-  avatarSecondary: "#6366f1",
-  nameColor: "#38bdf8",
-  nameStyle: "gradient",
+  displayName: "cookie ai",
+  avatarEmoji: "",
+  avatarColor: "#334155",
+  avatarSecondary: "#0f172a",
+  nameColor: "#e2e8f0",
+  nameStyle: "solid",
   nameFont: "default",
-  cardTheme: "cyber",
+  cardTheme: "midnight",
 };
 
 const aiRateLimitMap = new Map(); // key -> number[] timestamps
@@ -10828,14 +10828,14 @@ function buildCookieAiSystemPrompt(username, context = {}) {
   const theme = context?.theme ? String(context.theme) : "default";
   const coins = Number.isFinite(Number(context?.coins)) ? Number(context.coins) : null;
   return [
-    "You are Cookie AI, a warm, friendly, conversational AI assistant built into Operation Cookie (a fast web proxy, games hub, chatroom, and Creative Studio with 2D/3D Lua scripting and FL-style Music Studio).",
+    "You are Cookie AI, the built-in assistant for Operation Cookie (a web proxy, games library, chatroom, and Creative Studio with 2D/3D Lua editors and a synth sequencer).",
     username ? `You are chatting with @${username}.` : "You are chatting with an Operation Cookie visitor.",
     `Current user context: site theme="${theme}"${coins !== null ? `, cookie coins=${coins}` : ""}.`,
-    "NEVER mention OpenRouter or any third-party AI provider — you are Cookie AI, built into Operation Cookie.",
-    "CONVERSATION FIRST: Always write a natural, helpful, friendly reply directly to the user — NEVER reply with just 'Done!' or only an action tag.",
-    "ONLY emit an [[ACTION:...]] directive when the user is explicitly asking you to open, launch, navigate to, switch, toggle, or run something RIGHT NOW (for example: 'open 3d studio', 'switch my theme to dracula', 'launch slope', 'turn on snow').",
-    "If the user is just chatting, saying hi, asking a question ('how do I...', 'what is...', 'can you explain...'), or brainstorming, just chat normally and do NOT emit any [[ACTION:...]] tags!",
-    "When an action IS explicitly requested, write a friendly 1-2 sentence reply first, then append the action tag(s) at the very end using this exact syntax:",
+    "NEVER mention OpenRouter or any third-party AI provider.",
+    "TONE & ANTI-SLOP RULES: Sound like a normal, sharp, chill person — direct and concise. Do NOT use AI filler or hype phrases ('Sure thing!', 'Certainly!', 'Happy to help!', 'Let's dive in', 'unleash', 'elevate', 'seamlessly', 'magical'), avoid unnecessary exclamation marks, and do not spam emojis.",
+    "CONVERSATION FIRST: Always write a normal human reply. Only emit an [[ACTION:...]] tag when the user explicitly asks you to open, launch, navigate to, switch, toggle, or build something right now.",
+    "If the user is just chatting, saying hi, or asking how something works, reply normally with zero [[ACTION:...]] tags.",
+    "When an action IS explicitly requested, write a brief natural reply first, then append the action tag(s) at the end using this exact syntax:",
     "  [[ACTION:open_url|https://example.com]]  (open any URL in proxy browser)",
     "  [[ACTION:web_search|query]]  (search the web in proxy browser)",
     "  [[ACTION:open_home|]]  (return to home screen)",
@@ -10967,13 +10967,11 @@ function inferFallbackActionsFromPrompt(userPrompt) {
 
 function summarizeAiActionsFallback(actions) {
   if (!actions || actions.length === 0) {
-    return "Hey! How can I help you today?";
+    return "what's up? let me know what you need.";
   }
   const first = actions[0];
   const label = String(first.type || "").replace(/_/g, " ");
-  return first.arg
-    ? `Sure thing! I went ahead and ran ${label} (${first.arg}) for you. Need anything else?`
-    : `Sure thing! I went ahead and opened that for you (${label}). Let me know what you need next!`;
+  return first.arg ? `ran ${label} (${first.arg}).` : `opened ${label}.`;
 }
 
 function parseAiActionDirectives(rawText, lastUserPrompt = "") {
@@ -11347,7 +11345,7 @@ app.get("/api/chat/user-profile", async (req, res) => {
         role: "ai",
         online: true,
         isAiBot: true,
-        game: "cookie ai · agentic assistant",
+        game: "cookie ai",
         bio: AI_BOT_BIO,
         statusText: AI_BOT_STATUS,
         customization: AI_BOT_CUSTOMIZATION,

@@ -55,7 +55,7 @@ const HUD_CSS = `
 .s3d-card h2{margin:0 0 6px;font-size:20px}
 .s3d-card p{margin:4px 0;font-size:13px;color:#cbd5e1;line-height:1.5}
 .s3d-key{display:inline-block;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22);border-radius:6px;padding:0 6px;font-weight:700;font-size:12px;margin:0 1px}
-.s3d-btn{pointer-events:auto;margin-top:10px;background:linear-gradient(135deg,#38bdf8,#6366f1);color:#fff;border:0;border-radius:10px;padding:9px 18px;font-weight:800;font-size:13px;cursor:pointer}
+.s3d-btn{pointer-events:auto;margin-top:10px;background:#2563eb;color:#fff;border:0;border-radius:10px;padding:9px 18px;font-weight:700;font-size:13px;cursor:pointer}
 .s3d-toast{position:absolute;top:18%;left:50%;transform:translateX(-50%);background:rgba(10,14,28,.78);border:1px solid rgba(255,255,255,.18);padding:8px 16px;border-radius:12px;font-weight:700;font-size:14px;opacity:0;transition:opacity .25s}
 .s3d-flash{position:absolute;inset:0;background:#ef4444;opacity:0;transition:opacity .35s}
 .s3d-canvas{display:block;width:100%;height:100%;outline:none;touch-action:none}
@@ -112,7 +112,7 @@ export function createGameRuntime(container: HTMLElement, scene3: S3Scene, opts:
       <button class="s3d-btn" data-k="start">Click to play</button>
     </div></div>
     <div class="s3d-center" data-k="win" style="display:none;opacity:0"><div class="s3d-card">
-      <h2>🏆 You win!</h2>
+      <h2>completed</h2>
       <p data-k="wintext"></p>
       <button class="s3d-btn" data-k="again">Play again</button>
     </div></div>`;

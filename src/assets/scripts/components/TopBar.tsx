@@ -276,7 +276,7 @@ export default function TopBar() {
           href="#"
           id="studio-btn"
           class="text-icon-btn"
-          title="Creative Studio — 2D & 3D Games, Scripting & Synth Music DAW"
+          title="Creative Studio"
           style={{ fontSize: "13px", padding: "10px 14px" }}
         >
           <i class="fa-solid fa-cubes"></i>
@@ -286,20 +286,14 @@ export default function TopBar() {
           href="#"
           id="ai-assistant-btn"
           class="text-icon-btn"
-          title="Cookie AI — Agentic AI Assistant"
-          style={{
-            fontSize: "13px",
-            padding: "10px 14px",
-            borderColor: "rgba(56, 189, 248, 0.42)",
-            background: "rgba(6, 182, 212, 0.14)",
-            color: "#bae6fd",
-          }}
+          title="Cookie AI"
+          style={{ fontSize: "13px", padding: "10px 14px" }}
           onClick={(e) => {
             e.preventDefault();
             document.dispatchEvent(new CustomEvent("toggleAiAssistant"));
           }}
         >
-          <i class="fa-solid fa-robot" style={{ color: "#38bdf8" }}></i>
+          <i class="fa-solid fa-robot"></i>
           <span>ai</span>
         </a>
         <a

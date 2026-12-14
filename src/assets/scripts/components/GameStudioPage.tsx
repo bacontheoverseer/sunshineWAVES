@@ -7176,7 +7176,7 @@ export default function GameStudioPage() {
                 {inspectorTab === "world" && (
                   <>
                     <div class="studio-field">
-                      <label>1-click neon theme presets</label>
+                      <label>theme presets</label>
                       <div style={{ display: "flex", gap: "5px", flexWrap: "wrap" }}>
                         {THEME_PALETTES.map((pal) => (
                           <button
@@ -7344,7 +7344,7 @@ export default function GameStudioPage() {
                     </div>
 
                     <div class="studio-field">
-                      <label>2D Game Script (Lua)</label>
+                      <label>2d lua script</label>
                       <textarea
                         class="studio-input"
                         spellCheck={false}
@@ -7362,7 +7362,7 @@ export default function GameStudioPage() {
                     </div>
 
                     <div class="studio-field">
-                      <label>1-Click Script Snippets</label>
+                      <label>snippets</label>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: "5px" }}>
                         {SCRIPT2D_SNIPPETS.map((sn) => (
                           <button

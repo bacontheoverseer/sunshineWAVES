@@ -6584,7 +6584,7 @@ export default function ChatModal() {
                     type="button"
                     class={`chat-channel-item ${activeChannel === makeDmChannelId(cloudUser || "guest", "cookieai") ? "active" : ""}`}
                     onClick={() => openDirectMessage("cookieai")}
-                    title="DM Cookie AI — Agentic AI Assistant"
+                    title="DM Cookie AI"
                   >
                     <div class="chat-channel-item-left">
                       <i class="fa-solid fa-robot chat-channel-prefix" style={{ color: "#38bdf8" }}></i>

@@ -111,7 +111,7 @@ export default function CustomizationHubModal({
     if (themeId === CHRISTMAS_RED_THEME_ID && !hasChristmasRed) {
       window.showToast?.(
         "info",
-        "unlock christmas-red in the holiday seasonal shop with candy canes!",
+        "unlock christmas-red in the seasonal shop with candy canes",
         "candy-cane",
       );
       onClose();
@@ -939,7 +939,7 @@ export default function CustomizationHubModal({
                             operation cookie
                           </div>
                           <div style={{ fontSize: "10.5px", color: normalizeHex(draftText, "#f1f5f9"), opacity: 0.65 }}>
-                            your custom colors apply across the whole site!
+                            custom colors apply across the site
                           </div>
                         </div>
                       </div>
@@ -953,7 +953,7 @@ export default function CustomizationHubModal({
                           opacity: 0.9,
                         }}
                       >
-                        hey everyone! check out my brand new theme ✨
+                        previewing custom theme colors
                       </div>
                     </div>
                   </div>

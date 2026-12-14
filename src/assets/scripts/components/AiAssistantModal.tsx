@@ -20,10 +20,10 @@ interface AiChatMsg {
 const STORAGE_KEY = "sunshine_cookie_ai_history_v1";
 
 const QUICK_PROMPTS = [
-  "switch my theme to tokyo night",
-  "open youtube in the proxy",
-  "take me to games",
-  "how do i earn cookie coins & candy canes?",
+  "switch theme to tokyo night",
+  "open youtube.com",
+  "build a 3d lava obby",
+  "open games",
 ];
 
 function loadSavedHistory(): AiChatMsg[] {
@@ -185,9 +185,9 @@ export default function AiAssistantModal() {
           display: "flex",
           flexDirection: "column",
           borderRadius: "18px",
-          background: "var(--bg-surface-2, #0f121b)",
-          border: "1px solid rgba(56, 189, 248, 0.32)",
-          boxShadow: "0 24px 64px rgba(0, 0, 0, 0.68)",
+          background: "var(--bg-body, #0f121b)",
+          border: "1px solid var(--bg-surface-10, rgba(255, 255, 255, 0.12))",
+          boxShadow: "0 20px 54px rgba(0, 0, 0, 0.6)",
           overflow: "hidden",
           color: "var(--text-primary, #f1f5f9)",
         }}
@@ -200,47 +200,48 @@ export default function AiAssistantModal() {
             justifyContent: "space-between",
             gap: "10px",
             padding: "14px 18px",
-            background: "var(--bg-surface-1, #0b0d14)",
-            borderBottom: "1px solid var(--border-subtle, rgba(255,255,255,0.08))",
+            background: "var(--bg-surface-2, #0b0d14)",
+            borderBottom: "1px solid var(--bg-surface-10, rgba(255,255,255,0.08))",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
             <div
               style={{
-                width: "36px",
-                height: "36px",
-                borderRadius: "11px",
-                background: "linear-gradient(135deg, rgba(6,182,212,0.28), rgba(99,102,241,0.34))",
-                border: "1px solid rgba(56,189,248,0.45)",
+                width: "34px",
+                height: "34px",
+                borderRadius: "10px",
+                background: "var(--bg-surface-4, rgba(255,255,255,0.06))",
+                border: "1px solid var(--bg-surface-10, rgba(255,255,255,0.12))",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                color: "#7dd3fc",
-                fontSize: "16px",
+                color: "var(--text-primary, #f1f5f9)",
+                fontSize: "14px",
               }}
             >
               <i class="fa-solid fa-robot"></i>
             </div>
             <div>
               <div style={{ display: "flex", alignItems: "center", gap: "7px" }}>
-                <span style={{ fontSize: "15px", fontWeight: 700 }}>cookie ai</span>
+                <span style={{ fontSize: "14.5px", fontWeight: 700 }}>cookie ai</span>
                 <span
                   style={{
                     fontSize: "9.5px",
-                    fontWeight: 800,
-                    padding: "2px 6px",
+                    fontWeight: 700,
+                    padding: "1px 6px",
                     borderRadius: "999px",
-                    background: "linear-gradient(135deg, rgba(6,182,212,0.3), rgba(99,102,241,0.35))",
-                    border: "1px solid rgba(56,189,248,0.5)",
-                    color: "#7dd3fc",
-                    letterSpacing: "0.05em",
+                    background: "var(--bg-surface-4, rgba(255,255,255,0.08))",
+                    border: "1px solid var(--bg-surface-10, rgba(255,255,255,0.14))",
+                    color: "var(--color-sublabel, #94a3b8)",
+                    letterSpacing: "0.04em",
+                    textTransform: "lowercase",
                   }}
                 >
-                  AI
+                  ai
                 </span>
               </div>
-              <div style={{ fontSize: "11px", color: "var(--text-muted, #94a3b8)" }}>
-                agentic assistant · operation cookie
+              <div style={{ fontSize: "11px", color: "var(--color-sublabel, #94a3b8)" }}>
+                assistant
               </div>
             </div>
           </div>
@@ -248,7 +249,7 @@ export default function AiAssistantModal() {
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
             <button
               type="button"
-              title="Open DM with Cookie AI inside Chatroom"
+              title="Open DM with Cookie AI in Chat"
               onClick={() => {
                 setIsOpen(false);
                 window.setTimeout(() => {
@@ -261,16 +262,16 @@ export default function AiAssistantModal() {
                 gap: "5px",
                 padding: "6px 10px",
                 borderRadius: "9px",
-                border: "1px solid rgba(56,189,248,0.35)",
-                background: "rgba(56,189,248,0.12)",
-                color: "#7dd3fc",
+                border: "1px solid var(--bg-surface-10, rgba(255,255,255,0.12))",
+                background: "var(--bg-surface-4, rgba(255,255,255,0.06))",
+                color: "var(--text-primary, #f1f5f9)",
                 fontSize: "11.5px",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
             >
               <i class="fa-solid fa-comments"></i>
-              <span>dm in chat</span>
+              <span>open in chat</span>
             </button>
             {messages.length > 0 && (
               <button
@@ -341,32 +342,32 @@ export default function AiAssistantModal() {
             >
               <div
                 style={{
-                  width: "52px",
-                  height: "52px",
-                  borderRadius: "16px",
-                  background: "linear-gradient(135deg, rgba(6,182,212,0.22), rgba(99,102,241,0.28))",
-                  border: "1px solid rgba(56,189,248,0.4)",
+                  width: "46px",
+                  height: "46px",
+                  borderRadius: "14px",
+                  background: "var(--bg-surface-4, rgba(255,255,255,0.06))",
+                  border: "1px solid var(--bg-surface-10, rgba(255,255,255,0.12))",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  color: "#7dd3fc",
-                  fontSize: "22px",
+                  color: "var(--text-primary, #f1f5f9)",
+                  fontSize: "18px",
                 }}
               >
                 <i class="fa-solid fa-robot"></i>
               </div>
-              <div style={{ fontSize: "15px", fontWeight: 700 }}>
-                hey! i&apos;m cookie ai
+              <div style={{ fontSize: "14.5px", fontWeight: 700 }}>
+                cookie ai
               </div>
               <div
                 style={{
                   fontSize: "12.5px",
-                  color: "var(--text-muted, #94a3b8)",
-                  maxWidth: "400px",
+                  color: "var(--color-sublabel, #94a3b8)",
+                  maxWidth: "380px",
                   lineHeight: 1.5,
                 }}
               >
-                ask me anything — or tell me to open a site in the proxy, launch games, switch your theme, or open the shop!
+                ask questions, open sites in the proxy, switch themes, or build a game in creative studio.
               </div>
               <div
                 style={{
@@ -383,13 +384,13 @@ export default function AiAssistantModal() {
                     type="button"
                     onClick={() => void sendMessage(q)}
                     style={{
-                      padding: "7px 12px",
+                      padding: "6px 12px",
                       borderRadius: "999px",
-                      border: "1px solid rgba(56,189,248,0.3)",
-                      background: "rgba(56,189,248,0.08)",
-                      color: "#bae6fd",
+                      border: "1px solid var(--bg-surface-10, rgba(255,255,255,0.12))",
+                      background: "var(--bg-surface-4, rgba(255,255,255,0.05))",
+                      color: "var(--text-primary, #e2e8f0)",
                       fontSize: "11.5px",
-                      fontWeight: 600,
+                      fontWeight: 500,
                       cursor: "pointer",
                     }}
                   >
@@ -417,11 +418,14 @@ export default function AiAssistantModal() {
                       padding: "10px 13px",
                       borderRadius: isUser ? "14px 14px 4px 14px" : "14px 14px 14px 4px",
                       background: isUser
-                        ? "linear-gradient(135deg, rgba(6,182,212,0.28), rgba(99,102,241,0.32))"
+                        ? "var(--btn-primary-bg, #2563eb)"
                         : "var(--bg-surface-4, rgba(255,255,255,0.05))",
+                      color: isUser
+                        ? "var(--btn-primary-text, #ffffff)"
+                        : "var(--text-primary, #f1f5f9)",
                       border: isUser
-                        ? "1px solid rgba(56,189,248,0.4)"
-                        : "1px solid var(--border-subtle, rgba(255,255,255,0.08))",
+                        ? "1px solid transparent"
+                        : "1px solid var(--bg-surface-10, rgba(255,255,255,0.08))",
                       fontSize: "13px",
                       lineHeight: 1.5,
                       whiteSpace: "pre-wrap",
@@ -523,13 +527,13 @@ export default function AiAssistantModal() {
             value={input}
             disabled={sending}
             onInput={(e) => setInput((e.target as HTMLInputElement).value)}
-            placeholder="ask cookie ai anything or tell it what to open..."
+            placeholder="message cookie ai..."
             style={{
               flex: 1,
               padding: "10px 14px",
               borderRadius: "12px",
-              border: "1px solid var(--border-faint, rgba(255,255,255,0.14))",
-              background: "var(--input-bg, #151822)",
+              border: "1px solid var(--bg-surface-10, rgba(255,255,255,0.14))",
+              background: "var(--bg-surface-4, #151822)",
               color: "var(--text-primary, #f1f5f9)",
               fontSize: "13px",
               outline: "none",
@@ -544,9 +548,12 @@ export default function AiAssistantModal() {
               border: "none",
               background:
                 sending || !input.trim()
-                  ? "rgba(255,255,255,0.08)"
-                  : "linear-gradient(135deg, #06b6d4, #6366f1)",
-              color: "#ffffff",
+                  ? "var(--bg-surface-4, rgba(255,255,255,0.08))"
+                  : "var(--btn-primary-bg, #2563eb)",
+              color:
+                sending || !input.trim()
+                  ? "var(--color-sublabel, #64748b)"
+                  : "var(--btn-primary-text, #ffffff)",
               fontSize: "13px",
               fontWeight: 700,
               cursor: sending || !input.trim() ? "not-allowed" : "pointer",

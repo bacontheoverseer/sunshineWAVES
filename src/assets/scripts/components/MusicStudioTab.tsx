@@ -284,7 +284,7 @@ export function MusicStudioTab({ username }: MusicStudioTabProps) {
       if (Array.isArray(data.tracks)) setTracks(data.tracks);
       setPublishOpen(false);
       setSubTab("library");
-      notify("Published track to Music Studio Library!");
+      notify("published track to music library");
     } catch (e) {
       notify(e instanceof Error ? e.message : "Publish failed");
     } finally {
@@ -339,7 +339,7 @@ export function MusicStudioTab({ username }: MusicStudioTabProps) {
     setTrackTitle(`${tr.title} (Remix)`);
     setTrackGenre(tr.genre || "Electronic");
     setSubTab("daw");
-    notify(`Loaded "${tr.title}" into DAW for remixing!`);
+    notify(`loaded "${tr.title}" into sequencer`);
   };
 
   // Ghost notes from other melodic channels
@@ -365,11 +365,11 @@ export function MusicStudioTab({ username }: MusicStudioTabProps) {
   return (
     <div
       style={{
-        background: "#0b1120",
-        border: "1px solid rgba(168,85,247,0.28)",
+        background: "var(--bg-body, #0b1120)",
+        border: "1px solid var(--bg-surface-10, rgba(148,163,184,0.22))",
         borderRadius: 14,
         overflow: "hidden",
-        color: "#e2e8f0",
+        color: "var(--text-primary, #e2e8f0)",
         position: "relative",
       }}
     >
@@ -381,32 +381,20 @@ export function MusicStudioTab({ username }: MusicStudioTabProps) {
           alignItems: "center",
           gap: 8,
           padding: "10px 14px",
-          background: "linear-gradient(135deg, rgba(88,28,135,0.45), rgba(15,23,42,0.95))",
-          borderBottom: "1px solid rgba(168,85,247,0.25)",
+          background: "var(--bg-surface-2, #0f172a)",
+          borderBottom: "1px solid var(--bg-surface-10, rgba(148,163,184,0.2))",
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginRight: 8 }}>
-          <i className="fa-solid fa-sliders" style={{ color: "#c084fc", fontSize: 16 }} />
-          <span style={{ fontWeight: 800, fontSize: 15 }}>Music Studio DAW</span>
-          <span
-            style={{
-              fontSize: 10,
-              padding: "2px 7px",
-              borderRadius: 999,
-              background: "rgba(168,85,247,0.25)",
-              color: "#e9d5ff",
-              fontWeight: 700,
-            }}
-          >
-            FL-Style Synth
-          </span>
+          <i className="fa-solid fa-sliders" style={{ fontSize: 14 }} />
+          <span style={{ fontWeight: 700, fontSize: 14 }}>music studio</span>
         </div>
 
         {(
           [
-            ["daw", "fa-music", "Synth DAW"],
-            ["library", "fa-compact-disc", `Music Library (${tracks.length})`],
-            ["label", "fa-record-vinyl", myMusicStudio ? myMusicStudio.name : "My Music Studio"],
+            ["daw", "fa-music", "sequencer"],
+            ["library", "fa-compact-disc", `library (${tracks.length})`],
+            ["label", "fa-record-vinyl", myMusicStudio ? myMusicStudio.name : "my label"],
           ] as Array<["daw" | "library" | "label", string, string]>
         ).map(([id, icon, label]) => (
           <button
@@ -416,15 +404,15 @@ export function MusicStudioTab({ username }: MusicStudioTabProps) {
             style={{
               padding: "6px 12px",
               borderRadius: 8,
-              border: "none",
+              border: "1px solid var(--bg-surface-10, rgba(148,163,184,0.16))",
               cursor: "pointer",
               fontSize: 12,
-              fontWeight: 700,
+              fontWeight: 600,
               display: "flex",
               alignItems: "center",
               gap: 6,
-              background: subTab === id ? "linear-gradient(135deg,#a855f7,#ec4899)" : "rgba(15,23,42,0.7)",
-              color: subTab === id ? "#fff" : "#cbd5e1",
+              background: subTab === id ? "var(--btn-primary-bg, #2563eb)" : "var(--bg-surface-4, rgba(15,23,42,0.7))",
+              color: subTab === id ? "var(--btn-primary-text, #fff)" : "var(--text-primary, #cbd5e1)",
             }}
           >
             <i className={`fa-solid ${icon}`} />
@@ -479,14 +467,12 @@ export function MusicStudioTab({ username }: MusicStudioTabProps) {
                 display: "flex",
                 alignItems: "center",
                 gap: 6,
-                background: playing
-                  ? "linear-gradient(135deg,#ef4444,#b91c1c)"
-                  : "linear-gradient(135deg,#22c55e,#16a34a)",
+                background: playing ? "#dc2626" : "#16a34a",
                 color: "#fff",
               }}
             >
               <i className={`fa-solid ${playing ? "fa-stop" : "fa-play"}`} />
-              <span>{playing ? "Stop" : "Play Loop"}</span>
+              <span>{playing ? "stop" : "play"}</span>
             </button>
 
             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
@@ -592,7 +578,7 @@ export function MusicStudioTab({ username }: MusicStudioTabProps) {
                 cursor: "pointer",
               }}
             >
-              <i className="fa-solid fa-download" /> {exportingWav ? "Rendering..." : "Export .WAV"}
+              <i className="fa-solid fa-download" /> {exportingWav ? "rendering..." : "export wav"}
             </button>
 
             <button
@@ -602,14 +588,14 @@ export function MusicStudioTab({ username }: MusicStudioTabProps) {
                 padding: "6px 14px",
                 borderRadius: 8,
                 border: "none",
-                background: "linear-gradient(135deg,#a855f7,#ec4899)",
-                color: "#fff",
+                background: "var(--btn-primary-bg, #2563eb)",
+                color: "var(--btn-primary-text, #fff)",
                 fontSize: 12,
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: "pointer",
               }}
             >
-              <i className="fa-solid fa-cloud-arrow-up" /> Publish Track
+              <i className="fa-solid fa-cloud-arrow-up" /> publish
             </button>
           </div>
 
@@ -1209,30 +1195,30 @@ export function MusicStudioTab({ username }: MusicStudioTabProps) {
                 padding: "8px 14px",
                 borderRadius: 8,
                 border: "none",
-                background: "linear-gradient(135deg,#a855f7,#ec4899)",
-                color: "#fff",
-                fontWeight: 800,
+                background: "var(--btn-primary-bg, #2563eb)",
+                color: "var(--btn-primary-text, #fff)",
+                fontWeight: 700,
                 cursor: "pointer",
                 fontSize: 12,
               }}
             >
-              {savingLabel ? "Saving..." : myMusicStudio ? "Update Music Studio" : "Create Music Studio"}
+              {savingLabel ? "saving..." : myMusicStudio ? "save label" : "create label"}
             </button>
           </div>
 
           <div
             style={{
-              background: "#0f172a",
-              border: "1px solid rgba(148,163,184,0.18)",
+              background: "var(--bg-surface-2, #0f172a)",
+              border: "1px solid var(--bg-surface-10, rgba(148,163,184,0.18))",
               borderRadius: 12,
               padding: 14,
             }}
           >
-            <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 10 }}>
-              All Music Studios ({musicStudios.length})
+            <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 10 }}>
+              music studios ({musicStudios.length})
             </div>
             {musicStudios.length === 0 ? (
-              <div style={{ color: "#94a3b8", fontSize: 12 }}>No Music Studios created yet — be the first!</div>
+              <div style={{ color: "#94a3b8", fontSize: 12 }}>no music studios yet.</div>
             ) : (
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 8 }}>
                 {musicStudios.map((st) => {
@@ -1367,14 +1353,14 @@ export function MusicStudioTab({ username }: MusicStudioTabProps) {
                   padding: "7px 16px",
                   borderRadius: 8,
                   border: "none",
-                  background: "linear-gradient(135deg,#a855f7,#ec4899)",
-                  color: "#fff",
-                  fontWeight: 800,
+                  background: "var(--btn-primary-bg, #2563eb)",
+                  color: "var(--btn-primary-text, #fff)",
+                  fontWeight: 700,
                   cursor: publishing ? "wait" : "pointer",
                   fontSize: 12,
                 }}
               >
-                {publishing ? "Publishing..." : "Publish Track"}
+                {publishing ? "publishing..." : "publish"}
               </button>
             </div>
           </div>
