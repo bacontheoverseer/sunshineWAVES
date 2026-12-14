@@ -79,6 +79,7 @@ const GAME_SOURCE_HOST_PATTERNS = [
   /\/api\/kazwire\//i,
   /\/api\/doszone\//i,
   /dos\.zone/i,
+  /\/api\/playables\//i,
 ];
 
 function isCloudGamingUrl(rawUrl: string): boolean {

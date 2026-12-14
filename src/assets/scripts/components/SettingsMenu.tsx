@@ -526,6 +526,7 @@ export default function SettingsMenu() {
     "radon",
     "kazwire",
     "doszone",
+    "playables",
   ];
   const allThemes = [
     "default",
@@ -1132,6 +1133,7 @@ export default function SettingsMenu() {
               <p>radon games - game source</p>
               <p>kazwire - game source</p>
               <p>dos.zone - classic dos games source</p>
+              <p>playables - game source</p>
               <p>easyfun.gg - cloud games source</p>
               <p>discord - profile decorations, effects, frames &amp; nameplates</p>
               <p>klipy - chat gif search &amp; picker</p>

@@ -30,6 +30,7 @@ interface SourceConfig {
   radon: { games: string };
   kazwire: { games: string };
   doszone: { games: string };
+  playables: { games: string };
 }
 
 type SourceKey = keyof SourceConfig;
@@ -200,6 +201,9 @@ const SOURCE_CONFIG: SourceConfig = {
   doszone: {
     games: "/api/doszone/games.json",
   },
+  playables: {
+    games: "/api/playables/games.json",
+  },
 };
 
 const ALL_SOURCE_KEYS: SourceKey[] = [
@@ -218,6 +222,7 @@ const ALL_SOURCE_KEYS: SourceKey[] = [
   "radon",
   "kazwire",
   "doszone",
+  "playables",
 ];
 
 export function isCombineGameSourcesEnabled(): boolean {
@@ -245,11 +250,11 @@ function getActiveCacheScope(): CacheScopeKey {
   return isCombineGameSourcesEnabled() ? "all" : getSourceKey();
 }
 
-const GAMES_DISK_CACHE = "sunshine-games-v16";
+const GAMES_DISK_CACHE = "sunshine-games-v17";
 const GAMES_CACHE_TTL_MS = 30 * 60 * 1000;
 
 function getCacheKey(scope: CacheScopeKey = getActiveCacheScope()): string {
-  return `sunshine-game-cache-v16-${scope}`;
+  return `sunshine-game-cache-v17-${scope}`;
 }
 
 function getPersistentCacheRequestUrl(scope: CacheScopeKey): string {
@@ -785,6 +790,7 @@ export function fetchGameData(onProgress?: (games: GameEntry[]) => void): Promis
     radon: () => fetchWithTimeout(SOURCE_CONFIG.radon.games, 15000).then(ok).then((d) => mapScrapedSourceGames(d, "radon", "radon")),
     kazwire: () => fetchWithTimeout(SOURCE_CONFIG.kazwire.games, 15000).then(ok).then((d) => mapScrapedSourceGames(d, "kazwire", "kazwire")),
     doszone: () => fetchWithTimeout(SOURCE_CONFIG.doszone.games, 15000).then(ok).then((d) => mapScrapedSourceGames(d, "doszone", "dos.zone")),
+    playables: () => fetchWithTimeout(SOURCE_CONFIG.playables.games, 15000).then(ok).then((d) => mapScrapedSourceGames(d, "playables", "playables")),
   };
 
   const fetchFresh = async (isRetry = false): Promise<GameEntry[]> => {

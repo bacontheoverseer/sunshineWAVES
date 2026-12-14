@@ -16380,6 +16380,218 @@ app.get("/api/doszone/play/:slug", async (req, res) => {
   }
 });
 
+// ==================== PLAYABLES (bubbls/youtube-playables) ====================
+let playablesGamesCache = { data: null, fetchedAt: 0 };
+let playablesGamesInFlight = null;
+
+function formatPlayablesSlugTitle(slug) {
+  return String(slug || "")
+    .split("-")
+    .filter(Boolean)
+    .map((w) => {
+      if (/^(2d|3d|io|td|fps|rpg|vs)$/i.test(w)) return w.toUpperCase();
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    })
+    .join(" ");
+}
+
+async function fetchPlayablesGamesCatalog() {
+  if (
+    Array.isArray(playablesGamesCache.data) &&
+    playablesGamesCache.data.length > 0 &&
+    Date.now() - playablesGamesCache.fetchedAt < CCPORTED_CACHE_TTL_MS
+  ) {
+    return playablesGamesCache.data;
+  }
+  if (playablesGamesInFlight) return playablesGamesInFlight;
+  playablesGamesInFlight = (async () => {
+    const H = { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" };
+
+    // 1. Fetch full file list (jsDelivr flat API primary — no GitHub rate limit; GitHub tree fallback)
+    let filePaths = [];
+    try {
+      const flatResp = await fetch(
+        "https://data.jsdelivr.com/v1/packages/gh/bubbls/youtube-playables@main?structure=flat",
+        { headers: H, signal: AbortSignal.timeout(15000) },
+      );
+      if (flatResp.ok) {
+        const flatJson = await flatResp.json();
+        if (Array.isArray(flatJson?.files)) {
+          filePaths = flatJson.files
+            .map((f) => String(f?.name || "").replace(/^\/+/, ""))
+            .filter(Boolean);
+        }
+      }
+    } catch {}
+    if (filePaths.length === 0) {
+      const treeResp = await fetch(
+        "https://api.github.com/repos/bubbls/youtube-playables/git/trees/main?recursive=1",
+        { headers: H, signal: AbortSignal.timeout(15000) },
+      );
+      if (treeResp.ok) {
+        const treeJson = await treeResp.json();
+        filePaths = (Array.isArray(treeJson?.tree) ? treeJson.tree : [])
+          .filter((t) => t?.type === "blob" && t?.path)
+          .map((t) => String(t.path));
+      }
+    }
+
+    // 2. Fetch metadata JSON for official titles, developers, and cover art
+    let metaList = [];
+    for (const metaUrl of [
+      "https://cdn.jsdelivr.net/gh/bubbls/youtube-playables@main/all-playables-formatted.json",
+      "https://raw.githubusercontent.com/bubbls/youtube-playables/main/all-playables-formatted.json",
+    ]) {
+      try {
+        const r = await fetch(metaUrl, { headers: H, signal: AbortSignal.timeout(15000) });
+        if (r.ok) {
+          const parsed = await r.json();
+          if (Array.isArray(parsed)) {
+            metaList = parsed;
+            break;
+          }
+        }
+      } catch {}
+    }
+
+    const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+    const metaByNorm = new Map();
+    for (const item of metaList) {
+      const key = norm(item?.title);
+      if (key && !metaByNorm.has(key)) metaByNorm.set(key, item);
+    }
+
+    // Group index.html directories and candidate in-repo fallback images
+    const gameSlugs = new Set();
+    const imagesBySlug = new Map();
+    for (const p of filePaths) {
+      const slashIdx = p.indexOf("/");
+      if (slashIdx <= 0) continue;
+      const slug = p.slice(0, slashIdx);
+      const rest = p.slice(slashIdx + 1);
+      if (rest === "index.html") {
+        gameSlugs.add(slug);
+      } else if (/\.(png|jpg|jpeg|webp)$/i.test(rest)) {
+        const lower = rest.toLowerCase();
+        if (
+          lower.includes("progress-bar") ||
+          lower.includes("unity-logo") ||
+          lower.includes("fullscreen-button")
+        ) {
+          continue;
+        }
+        if (!imagesBySlug.has(slug)) imagesBySlug.set(slug, []);
+        imagesBySlug.get(slug).push(p);
+      }
+    }
+
+    const pickRepoCover = (slug) => {
+      const list = imagesBySlug.get(slug) || [];
+      if (list.length === 0) return "";
+      const priority = [/logo/i, /icon/i, /cover/i, /thumb/i, /splash/i, /loader/i, /banner/i];
+      for (const re of priority) {
+        const hit = list.find((p) => re.test(p));
+        if (hit) return `/api/playables/${hit}`;
+      }
+      return `/api/playables/${list[0]}`;
+    };
+
+    const out = [];
+    for (const slug of gameSlugs) {
+      let meta = metaByNorm.get(norm(slug));
+      if (!meta) {
+        const toks = slug.toLowerCase().split("-").filter(Boolean);
+        if (toks.length > 0) {
+          meta = metaList.find((m) => {
+            const tl = String(m?.title || "").toLowerCase();
+            return toks.every((t) => tl.includes(t));
+          });
+        }
+      }
+      const name = String(meta?.title || "").trim() || formatPlayablesSlugTitle(slug);
+      const author = String(meta?.developer || meta?.publisher || "Playables").trim();
+      const cover = String(meta?.image_url || "").trim() || pickRepoCover(slug);
+      out.push({
+        id: slug,
+        name,
+        author,
+        playUrl: `/api/playables/${encodeURIComponent(slug)}/index.html`,
+        cover,
+        isExternal: false,
+      });
+    }
+
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    if (out.length > 0) {
+      playablesGamesCache = { data: out, fetchedAt: Date.now() };
+    }
+    return out;
+  })().finally(() => {
+    playablesGamesInFlight = null;
+  });
+  return playablesGamesInFlight;
+}
+
+app.get("/api/playables/games.json", async (_req, res) => {
+  try {
+    const games = await fetchPlayablesGamesCatalog();
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.json(games);
+  } catch (err) {
+    if (Array.isArray(playablesGamesCache.data) && playablesGamesCache.data.length > 0) {
+      return res.json(playablesGamesCache.data);
+    }
+    return res.status(502).json({ error: err?.message || "Failed to fetch Playables catalog" });
+  }
+});
+
+app.use("/api/playables", async (req, res) => {
+  if (req.method !== "GET" && req.method !== "HEAD") return res.status(405).end();
+  const rawPath = String(req.path || "").replace(/^\/+/, "");
+  if (!rawPath || rawPath.includes("..") || rawPath.includes("\\")) {
+    return res.status(400).send("Invalid asset path");
+  }
+  const finalPath = rawPath.endsWith("/") ? `${rawPath}index.html` : rawPath;
+  const cdnUrl = `https://cdn.jsdelivr.net/gh/bubbls/youtube-playables@main/${finalPath}`;
+  const rawUrl = `https://raw.githubusercontent.com/bubbls/youtube-playables/main/${finalPath}`;
+  try {
+    let upstream = await fetch(cdnUrl, {
+      method: req.method,
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!upstream.ok) {
+      upstream = await fetch(rawUrl, {
+        method: req.method,
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" },
+        signal: AbortSignal.timeout(20000),
+      });
+    }
+    if (!upstream.ok) return res.status(upstream.status).send("Asset not found");
+    const ext = path.extname(finalPath).toLowerCase();
+    const mime = THREEKHO_MIME_BY_EXT[ext] || upstream.headers.get("content-type") || "application/octet-stream";
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    if (req.method === "HEAD") return res.status(200).end();
+    if (ext === ".html" || ext === ".htm") {
+      let html = await upstream.text();
+      const slug = finalPath.split("/")[0];
+      if (slug) {
+        html = html.replace(
+          /<base\s+href=["']https?:\/\/(?:cdn\.jsdelivr\.net\/gh|raw\.githubusercontent\.com)\/bubbls\/youtube-playables(?:@|\/)main\/([^"']*)["']\s*\/?>/gi,
+          (_m, subpath) => `<base href="/api/playables/${subpath}">`,
+        );
+      }
+      return res.status(200).send(html);
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    return res.status(200).send(buf);
+  } catch (err) {
+    return res.status(502).send(err?.message || "Failed to fetch Playables asset");
+  }
+});
+
 // EasyFun.gg Android cloud games catalog (cached in memory for 30m)
 const EASYFUN_FALLBACK_GAMES = [
   { id: "roblox", name: "Roblox", playUrl: "https://www.easyfun.gg/cloud-games/roblox.html", cover: "https://res.ldrescdn.com/rms/ldplayer/process/img/251c47ffa26347b7860aedc9c02511211724903692.png?x-oss-process=image/format,webp/quality,Q_75/resize,w_384" },
