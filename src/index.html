@@ -379,10 +379,16 @@
 
         window.__purgeSunshineAdNodes = function () {
           try {
-            var nodes = document.querySelectorAll(".sunshine-ad-node");
+            var nodes = document.querySelectorAll(".sunshine-ad-node, script[data-sunshine-ac='1']");
             for (var i = 0; i < nodes.length; i++) {
               if (nodes[i] && nodes[i].parentNode) {
                 nodes[i].parentNode.removeChild(nodes[i]);
+              }
+            }
+            var scripts = document.querySelectorAll("script[src]");
+            for (var j = 0; j < scripts.length; j++) {
+              if (isAdScriptUrl(scripts[j].getAttribute("src") || "")) {
+                if (scripts[j].parentNode) scripts[j].parentNode.removeChild(scripts[j]);
               }
             }
           } catch (_e) {}
@@ -411,7 +417,68 @@
         };
 
         if (!isAdFreePurchased()) {
-          window.__ensureSunshineAdsLoaded();
+          var _authTok = "";
+          try {
+            _authTok = localStorage.getItem("auth_token") || localStorage.getItem("cloudsync_token") || "";
+          } catch (_e) {}
+          if (_authTok && typeof fetch === "function") {
+            var _adDecided = false;
+            var _adFallback = setTimeout(function () {
+              if (!_adDecided && !isAdFreePurchased()) {
+                _adDecided = true;
+                window.__ensureSunshineAdsLoaded();
+              }
+            }, 2800);
+            fetch("/api/cookie-master/status", {
+              cache: "no-store",
+              headers: {
+                Authorization: "Bearer " + _authTok,
+                "x-cloudsync-token": _authTok,
+              },
+            })
+              .then(function (r) {
+                return r.ok ? r.json() : null;
+              })
+              .then(function (data) {
+                if (_adDecided) return;
+                _adDecided = true;
+                clearTimeout(_adFallback);
+                if (data && data.active) {
+                  try {
+                    localStorage.setItem(
+                      "cookie_master_status_v1",
+                      JSON.stringify({
+                        active: true,
+                        licenseKey: String(data.licenseKey || data.subscriptionId || "verified"),
+                        subscriptionId: data.subscriptionId || "verified",
+                        status: data.status || "active",
+                        email: data.email || "",
+                        verifiedAt: Date.now(),
+                        expiresAt: Number(data.expiresAt) || Date.now() + 30 * 24 * 60 * 60 * 1000,
+                        cancelledAt: data.cancelledAt || null,
+                        lastDailyClaimAt: 0,
+                      })
+                    );
+                  } catch (_e) {}
+                  document.documentElement.classList.add("sunshine-ad-free");
+                  window.__purgeSunshineAdNodes();
+                  try {
+                    window.dispatchEvent(new CustomEvent("cookie-master-changed"));
+                  } catch (_e) {}
+                } else {
+                  window.__ensureSunshineAdsLoaded();
+                }
+              })
+              .catch(function () {
+                if (!_adDecided && !isAdFreePurchased()) {
+                  _adDecided = true;
+                  clearTimeout(_adFallback);
+                  window.__ensureSunshineAdsLoaded();
+                }
+              });
+          } else {
+            window.__ensureSunshineAdsLoaded();
+          }
         }
       })();
     </script>

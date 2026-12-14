@@ -73,6 +73,16 @@ function maskReference(ref: string): string {
   return `${clean.slice(0, 4)}-${"•".repeat(5)}-${clean.slice(-4)}`;
 }
 
+function getCookieMasterAuthHeaders(): Record<string, string> {
+  try {
+    const token = localStorage.getItem("auth_token") || localStorage.getItem("cloudsync_token") || "";
+    if (token) {
+      return { Authorization: `Bearer ${token}`, "x-cloudsync-token": token };
+    }
+  } catch {}
+  return {};
+}
+
 export default function CookieMasterPage() {
   const [visible, setVisible] = useState(false);
   const [active, setActive] = useState(false);
@@ -220,7 +230,7 @@ export default function CookieMasterPage() {
         ? `/api/cookie-master/status?session_id=${encodeURIComponent(sessionId)}`
         : "/api/cookie-master/status";
 
-      fetch(statusUrl, { cache: "no-store" })
+      fetch(statusUrl, { cache: "no-store", headers: getCookieMasterAuthHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((payload) => {
           if (cancelled) return;
@@ -317,7 +327,10 @@ export default function CookieMasterPage() {
       if (cancelled) return;
       attempts += 1;
       try {
-        const res = await fetch("/api/cookie-master/status", { cache: "no-store" });
+        const res = await fetch("/api/cookie-master/status", {
+          cache: "no-store",
+          headers: getCookieMasterAuthHeaders(),
+        });
         const payload = res.ok ? await res.json().catch(() => null) : null;
         if (cancelled) return;
         if (payload?.active) {
@@ -398,7 +411,8 @@ export default function CookieMasterPage() {
     autoCheckedRef.current = true;
     const refId = current?.subscriptionId || current?.licenseKey || "";
     const txParam = refId ? `?tx=${encodeURIComponent(refId)}` : "";
-    fetch(`/api/cookie-master/status${txParam}`, { cache: "no-store" })
+    const authHeaders = getCookieMasterAuthHeaders();
+    fetch(`/api/cookie-master/status${txParam}`, { cache: "no-store", headers: authHeaders })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!data?.success) return;
@@ -417,7 +431,7 @@ export default function CookieMasterPage() {
             cancelledAt: typeof data.cancelledAt === "string" ? data.cancelledAt : null,
             lastDailyClaimAt: current?.lastDailyClaimAt || 0,
           });
-        } else if (shouldRefreshActive && refId) {
+        } else if (shouldRefreshActive && refId && (authHeaders.Authorization || refId !== "verified")) {
           setCookieMasterState(null);
         }
       })

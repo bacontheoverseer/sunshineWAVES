@@ -22,6 +22,8 @@ import {
   formatPlayTime,
   getCookieCoins,
   isCookieMasterActive,
+  setCookieMasterState,
+  getCookieMasterState,
   parseCoinAmountInput,
   spendCookieCoins,
 } from "../core/cookieCoins.ts";
@@ -5206,6 +5208,28 @@ export default function ChatModal() {
     (username?: string | null) => Boolean(username && goatSet.has(username.toLowerCase())),
     [goatSet]
   );
+
+  // Keep local Cookie Master state & ad-free gate synced with server verified cookieMasterUsers list
+  useEffect(() => {
+    if (!cloudUser || cookieMasterUsers.length === 0) return;
+    const me = cloudUser.trim().toLowerCase();
+    const inServerList = cookieMasterUsers.some((u) => String(u || "").trim().toLowerCase() === me);
+    if (inServerList && !isCookieMasterActive()) {
+      const prev = getCookieMasterState();
+      setCookieMasterState({
+        active: true,
+        licenseKey: prev?.licenseKey || "verified",
+        subscriptionId: prev?.subscriptionId || "verified",
+        status: "active",
+        email: prev?.email,
+        verifiedAt: Date.now(),
+        expiresAt: prev?.expiresAt && prev.expiresAt > Date.now() ? prev.expiresAt : Date.now() + 30 * 24 * 60 * 60 * 1000,
+        cancelledAt: null,
+        lastDailyClaimAt: prev?.lastDailyClaimAt || 0,
+      });
+      setSelfIsCookieMaster(true);
+    }
+  }, [cookieMasterUsers, cloudUser]);
 
   const cookieMasterSet = useMemo(() => {
     const set = new Set(cookieMasterUsers.map((u) => u.toLowerCase()));
