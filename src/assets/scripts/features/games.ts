@@ -27,6 +27,9 @@ interface SourceConfig {
   alexr: { games: string; base: string };
   ccported: { games: string; cdnBase: string };
   easyfun: { games: string };
+  radon: { games: string };
+  kazwire: { games: string };
+  doszone: { games: string };
 }
 
 type SourceKey = keyof SourceConfig;
@@ -116,6 +119,30 @@ interface EasyFunGame {
   cover?: string;
 }
 
+interface ScrapedApiGame {
+  id: string;
+  name: string;
+  author?: string;
+  playUrl: string;
+  cover?: string;
+  isExternal?: boolean;
+}
+
+interface DedupeFilterManifest {
+  preferredSourceByKey?: Record<string, string>;
+  blockedEntries?: string[];
+}
+
+function canonicalGameKey(name: string): string {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/\([^)]*(?:html5|flash|scratch|unblocked|webgl|port|v\d[\d.]*)[^)]*\)/gi, " ")
+    .replace(/\b(?:unblocked|html5|webgl)\b/gi, " ")
+    .replace(/[™®©'"`!?:;.,\-_/\\]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 const SOURCE_CONFIG: SourceConfig = {
   selenite: {
     games: "/!!/" + encodeMochiUrl("https://selenite.cc/resources/games.json") + "/",
@@ -164,6 +191,15 @@ const SOURCE_CONFIG: SourceConfig = {
   easyfun: {
     games: "/api/easyfun/games.json",
   },
+  radon: {
+    games: "/api/radon/games.json",
+  },
+  kazwire: {
+    games: "/api/kazwire/games.json",
+  },
+  doszone: {
+    games: "/api/doszone/games.json",
+  },
 };
 
 const ALL_SOURCE_KEYS: SourceKey[] = [
@@ -179,6 +215,9 @@ const ALL_SOURCE_KEYS: SourceKey[] = [
   "alexr",
   "ccported",
   "easyfun",
+  "radon",
+  "kazwire",
+  "doszone",
 ];
 
 export function isCombineGameSourcesEnabled(): boolean {
@@ -206,11 +245,11 @@ function getActiveCacheScope(): CacheScopeKey {
   return isCombineGameSourcesEnabled() ? "all" : getSourceKey();
 }
 
-const GAMES_DISK_CACHE = "sunshine-games-v13";
+const GAMES_DISK_CACHE = "sunshine-games-v14";
 const GAMES_CACHE_TTL_MS = 30 * 60 * 1000;
 
 function getCacheKey(scope: CacheScopeKey = getActiveCacheScope()): string {
-  return `sunshine-game-cache-v13-${scope}`;
+  return `sunshine-game-cache-v14-${scope}`;
 }
 
 function getPersistentCacheRequestUrl(scope: CacheScopeKey): string {
@@ -666,6 +705,39 @@ function mapEasyFunGames(data: unknown): GameEntry[] {
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+function mapScrapedSourceGames(
+  data: unknown,
+  sourceKey: "radon" | "kazwire" | "doszone",
+  defaultAuthor: string,
+): GameEntry[] {
+  const games = Array.isArray(data) ? (data as ScrapedApiGame[]) : [];
+  const seen = new Set<string>();
+  const out: GameEntry[] = [];
+  for (const game of games) {
+    const id = String(game?.id || "").trim();
+    const name = String(game?.name || "").trim();
+    const playUrl = String(game?.playUrl || "").trim();
+    if (!id || !name || !playUrl || seen.has(id)) continue;
+    seen.add(id);
+    const rawCover = String(game?.cover || "").trim();
+    const coverUrl = rawCover ? `/!cover!/${encodeMochiUrl(rawCover)}/` : "";
+    const resolvedGameUrl = playUrl.startsWith("/api/")
+      ? `${window.location.origin}${playUrl}`
+      : playUrl;
+    out.push({
+      id,
+      name,
+      author: game.author || defaultAuthor,
+      coverUrl,
+      gameUrl: resolvedGameUrl,
+      isExternal: Boolean(game.isExternal || sourceKey === "doszone"),
+      featured: false,
+      sourceKey,
+    });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 function fetchWithTimeout(url: string, timeoutMs = 12000): Promise<Response> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -710,10 +782,23 @@ export function fetchGameData(onProgress?: (games: GameEntry[]) => void): Promis
     alexr: () => fetchWithTimeout(SOURCE_CONFIG.alexr.games).then(ok).then(mapAlexrGames),
     ccported: () => fetchWithTimeout(SOURCE_CONFIG.ccported.games, 15000).then(ok).then(mapCcportedGames),
     easyfun: () => fetchWithTimeout(SOURCE_CONFIG.easyfun.games, 15000).then(ok).then(mapEasyFunGames),
+    radon: () => fetchWithTimeout(SOURCE_CONFIG.radon.games, 15000).then(ok).then((d) => mapScrapedSourceGames(d, "radon", "radon")),
+    kazwire: () => fetchWithTimeout(SOURCE_CONFIG.kazwire.games, 15000).then(ok).then((d) => mapScrapedSourceGames(d, "kazwire", "kazwire")),
+    doszone: () => fetchWithTimeout(SOURCE_CONFIG.doszone.games, 15000).then(ok).then((d) => mapScrapedSourceGames(d, "doszone", "dos.zone")),
   };
 
   const fetchFresh = async (isRetry = false): Promise<GameEntry[]> => {
     if (combineAll) {
+      let dedupeManifest: DedupeFilterManifest = {};
+      try {
+        const res = await fetchWithTimeout("/assets/games-dedupe-filter.json", 5000);
+        if (res.ok) dedupeManifest = (await res.json()) as DedupeFilterManifest;
+      } catch {}
+      const blockedSet = new Set(
+        Array.isArray(dedupeManifest.blockedEntries) ? dedupeManifest.blockedEntries : [],
+      );
+      const preferredMap = dedupeManifest.preferredSourceByKey || {};
+
       const byDedupKey = new Map<string, GameEntry>();
       let succeededSources = 0;
 
@@ -725,17 +810,21 @@ export function fetchGameData(onProgress?: (games: GameEntry[]) => void): Promis
       const addBatch = (batch: GameEntry[]) => {
         let changed = false;
         for (const g of batch) {
-          const normName = String(g.name || "").trim().toLowerCase();
+          if (blockedSet.has(`${g.sourceKey}:${g.id}`)) continue;
+          const normName = canonicalGameKey(g.name);
           const dedupKey =
             g.sourceKey === "easyfun"
               ? `easyfun:${g.id}`
               : normName || `${g.sourceKey}:${g.gameUrl}`;
           const existing = byDedupKey.get(dedupKey);
+          const preferredSource = preferredMap[dedupKey];
           if (!existing) {
             byDedupKey.set(dedupKey, g);
             changed = true;
-          } else if (g.sourceKey === "wasm.rip" && existing.sourceKey !== "wasm.rip") {
-            // Always prioritize wasm.rip PC ports so PC games count & filter stay 100% consistent
+          } else if (preferredSource && g.sourceKey === preferredSource && existing.sourceKey !== preferredSource) {
+            byDedupKey.set(dedupKey, g);
+            changed = true;
+          } else if (g.sourceKey === "wasm.rip" && existing.sourceKey !== "wasm.rip" && existing.sourceKey !== preferredSource) {
             byDedupKey.set(dedupKey, g);
             changed = true;
           }

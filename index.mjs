@@ -15872,6 +15872,320 @@ app.use("/api/ccported", async (req, res) => {
   }
 });
 
+// ==================== RADON GAMES (radon-games/radon-games-assets) ====================
+let radonGamesCache = { data: null, fetchedAt: 0 };
+let radonGamesInFlight = null;
+
+function prettifySlugTitle(slug) {
+  return String(slug || "")
+    .replace(/-(?:19[789]\d|20[012]\d)$/, "")
+    .replace(/-(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)$/i, "")
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .trim();
+}
+
+async function fetchRadonGamesCatalog() {
+  if (
+    Array.isArray(radonGamesCache.data) &&
+    radonGamesCache.data.length > 0 &&
+    Date.now() - radonGamesCache.fetchedAt < CCPORTED_CACHE_TTL_MS
+  ) {
+    return radonGamesCache.data;
+  }
+  if (radonGamesInFlight) return radonGamesInFlight;
+  radonGamesInFlight = (async () => {
+    const H = {
+      "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)",
+      Accept: "application/vnd.github+json",
+    };
+    const [htmlRes, unityRes, imgRes] = await Promise.all([
+      fetch("https://api.github.com/repos/radon-games/radon-games-assets/contents/html", {
+        headers: H,
+        signal: AbortSignal.timeout(15000),
+      }),
+      fetch("https://api.github.com/repos/radon-games/radon-games-assets/contents/unity", {
+        headers: H,
+        signal: AbortSignal.timeout(15000),
+      }),
+      fetch("https://api.github.com/repos/radon-games/radon-games-assets/contents/images", {
+        headers: H,
+        signal: AbortSignal.timeout(15000),
+      }),
+    ]);
+    const htmlList = htmlRes.ok ? await htmlRes.json().catch(() => []) : [];
+    const unityList = unityRes.ok ? await unityRes.json().catch(() => []) : [];
+    const imgList = imgRes.ok ? await imgRes.json().catch(() => []) : [];
+    const imgMap = new Map();
+    if (Array.isArray(imgList)) {
+      for (const f of imgList) {
+        if (f?.type === "file" && f?.name) {
+          const base = f.name.replace(/\.[^.]+$/, "").toLowerCase();
+          imgMap.set(base, f.name);
+        }
+      }
+    }
+    const out = [];
+    const seen = new Set();
+    const pushDir = (list, folder) => {
+      if (!Array.isArray(list)) return;
+      for (const item of list) {
+        if (item?.type !== "dir" || !item?.name) continue;
+        const slug = String(item.name).trim();
+        const key = `${folder}/${slug.toLowerCase()}`;
+        if (!slug || seen.has(key)) continue;
+        seen.add(key);
+        const imgFile = imgMap.get(slug.toLowerCase()) || "";
+        out.push({
+          id: `${folder}_${slug}`,
+          slug,
+          folder,
+          name: prettifySlugTitle(slug),
+          playUrl: `/api/radon/${folder}/${encodeURIComponent(slug)}/index.html`,
+          cover: imgFile
+            ? `https://cdn.jsdelivr.net/gh/radon-games/radon-games-assets@main/images/${encodeURIComponent(imgFile)}`
+            : "",
+        });
+      }
+    };
+    pushDir(htmlList, "html");
+    pushDir(unityList, "unity");
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    if (out.length > 0) {
+      radonGamesCache = { data: out, fetchedAt: Date.now() };
+    }
+    return out;
+  })().finally(() => {
+    radonGamesInFlight = null;
+  });
+  return radonGamesInFlight;
+}
+
+app.get("/api/radon/games.json", async (_req, res) => {
+  try {
+    const games = await fetchRadonGamesCatalog();
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.json(games);
+  } catch (err) {
+    if (Array.isArray(radonGamesCache.data) && radonGamesCache.data.length > 0) {
+      return res.json(radonGamesCache.data);
+    }
+    return res.status(502).json({ error: err?.message || "Failed to fetch Radon Games catalog" });
+  }
+});
+
+app.use("/api/radon", async (req, res) => {
+  if (req.method !== "GET" && req.method !== "HEAD") return res.status(405).end();
+  const rawPath = String(req.path || "").replace(/^\/+/, "");
+  if (!rawPath || rawPath.includes("..") || rawPath.includes("\\")) {
+    return res.status(400).send("Invalid asset path");
+  }
+  const finalPath = rawPath.endsWith("/") ? `${rawPath}index.html` : rawPath;
+  const cdnUrl = `https://cdn.jsdelivr.net/gh/radon-games/radon-games-assets@main/${finalPath}`;
+  const rawUrl = `https://raw.githubusercontent.com/radon-games/radon-games-assets/main/${finalPath}`;
+  try {
+    let upstream = await fetch(cdnUrl, {
+      method: req.method,
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!upstream.ok) {
+      upstream = await fetch(rawUrl, {
+        method: req.method,
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" },
+        signal: AbortSignal.timeout(15000),
+      });
+    }
+    if (!upstream.ok) return res.status(upstream.status).send("Asset not found");
+    const ext = path.extname(finalPath).toLowerCase();
+    const mime = THREEKHO_MIME_BY_EXT[ext] || upstream.headers.get("content-type") || "application/octet-stream";
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    if (req.method === "HEAD") return res.status(200).end();
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    return res.status(200).send(buf);
+  } catch (err) {
+    return res.status(502).send(err?.message || "Failed to fetch Radon asset");
+  }
+});
+
+// ==================== KAZWIRE (fowntain/kazwire-pr) ====================
+let kazwireGamesCache = { data: null, fetchedAt: 0 };
+let kazwireGamesInFlight = null;
+
+async function fetchKazwireGamesCatalog() {
+  if (
+    Array.isArray(kazwireGamesCache.data) &&
+    kazwireGamesCache.data.length > 0 &&
+    Date.now() - kazwireGamesCache.fetchedAt < CCPORTED_CACHE_TTL_MS
+  ) {
+    return kazwireGamesCache.data;
+  }
+  if (kazwireGamesInFlight) return kazwireGamesInFlight;
+  kazwireGamesInFlight = (async () => {
+    const H = {
+      "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)",
+      Accept: "application/vnd.github+json",
+    };
+    const [metaRes, dirsRes] = await Promise.all([
+      fetch("https://raw.githubusercontent.com/fowntain/kazwire-pr/master/src/routes/games/games.json", {
+        headers: H,
+        signal: AbortSignal.timeout(15000),
+      }),
+      fetch("https://api.github.com/repos/fowntain/kazwire-pr/contents/static/game", {
+        headers: H,
+        signal: AbortSignal.timeout(15000),
+      }),
+    ]);
+    const metaJson = metaRes.ok ? await metaRes.json().catch(() => null) : null;
+    const dirList = dirsRes.ok ? await dirsRes.json().catch(() => []) : [];
+    const hostedDirs = new Set(
+      Array.isArray(dirList) ? dirList.filter((d) => d?.type === "dir" && d?.name).map((d) => String(d.name).toLowerCase()) : [],
+    );
+    const rawGames = Array.isArray(metaJson?.games) ? metaJson.games : [];
+    const out = [];
+    const seen = new Set();
+    for (const g of rawGames) {
+      const id = String(g?.id || "").trim();
+      const name = String(g?.name || "").trim();
+      if (!id || !name || seen.has(id.toLowerCase())) continue;
+      if (g?.emulator === "ruffle") continue; // Skip flash-only entries that require external ruffle wrapper
+      const embed = typeof g?.embedURL === "string" ? g.embedURL.trim() : "";
+      if (embed.includes("geforcenow.com")) continue; // Skip GeForce NOW login deeplinks
+      const hasHosted = hostedDirs.has(id.toLowerCase());
+      if (!hasHosted && !embed) continue;
+      seen.add(id.toLowerCase());
+      const img = String(g?.image || "").trim();
+      out.push({
+        id,
+        name,
+        author: typeof g?.developer === "string" ? g.developer : "Kazwire",
+        playUrl: hasHosted ? `/api/kazwire/${encodeURIComponent(id)}/index.html` : embed,
+        isExternal: !hasHosted,
+        cover: img
+          ? `https://cdn.jsdelivr.net/gh/fowntain/kazwire-pr@master/static/assets/images/games/${encodeURIComponent(img)}`
+          : "",
+      });
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    if (out.length > 0) {
+      kazwireGamesCache = { data: out, fetchedAt: Date.now() };
+    }
+    return out;
+  })().finally(() => {
+    kazwireGamesInFlight = null;
+  });
+  return kazwireGamesInFlight;
+}
+
+app.get("/api/kazwire/games.json", async (_req, res) => {
+  try {
+    const games = await fetchKazwireGamesCatalog();
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.json(games);
+  } catch (err) {
+    if (Array.isArray(kazwireGamesCache.data) && kazwireGamesCache.data.length > 0) {
+      return res.json(kazwireGamesCache.data);
+    }
+    return res.status(502).json({ error: err?.message || "Failed to fetch Kazwire catalog" });
+  }
+});
+
+app.use("/api/kazwire", async (req, res) => {
+  if (req.method !== "GET" && req.method !== "HEAD") return res.status(405).end();
+  const rawPath = String(req.path || "").replace(/^\/+/, "");
+  if (!rawPath || rawPath.includes("..") || rawPath.includes("\\")) {
+    return res.status(400).send("Invalid asset path");
+  }
+  const finalPath = rawPath.endsWith("/") ? `${rawPath}index.html` : rawPath;
+  const cdnUrl = `https://cdn.jsdelivr.net/gh/fowntain/kazwire-pr@master/static/game/${finalPath}`;
+  const rawUrl = `https://raw.githubusercontent.com/fowntain/kazwire-pr/master/static/game/${finalPath}`;
+  try {
+    let upstream = await fetch(cdnUrl, {
+      method: req.method,
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!upstream.ok) {
+      upstream = await fetch(rawUrl, {
+        method: req.method,
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" },
+        signal: AbortSignal.timeout(15000),
+      });
+    }
+    if (!upstream.ok) return res.status(upstream.status).send("Asset not found");
+    const ext = path.extname(finalPath).toLowerCase();
+    const mime = THREEKHO_MIME_BY_EXT[ext] || upstream.headers.get("content-type") || "application/octet-stream";
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    if (req.method === "HEAD") return res.status(200).end();
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    return res.status(200).send(buf);
+  } catch (err) {
+    return res.status(502).send(err?.message || "Failed to fetch Kazwire asset");
+  }
+});
+
+// ==================== DOS.ZONE (Classic Browser DOS Games) ====================
+let doszoneGamesCache = { data: null, fetchedAt: 0 };
+let doszoneGamesInFlight = null;
+
+async function fetchDoszoneGamesCatalog() {
+  if (
+    Array.isArray(doszoneGamesCache.data) &&
+    doszoneGamesCache.data.length > 0 &&
+    Date.now() - doszoneGamesCache.fetchedAt < CCPORTED_CACHE_TTL_MS
+  ) {
+    return doszoneGamesCache.data;
+  }
+  if (doszoneGamesInFlight) return doszoneGamesInFlight;
+  doszoneGamesInFlight = (async () => {
+    const res = await fetch("https://dos.zone/sitemap.xml", {
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!res.ok) throw new Error(`dos.zone sitemap HTTP ${res.status}`);
+    const xml = await res.text();
+    const out = [];
+    const seen = new Set();
+    for (const m of xml.matchAll(/<loc>(https:\/\/dos\.zone\/([a-z0-9-]+-(?:19[789]\d|20[012]\d))\/)<\/loc>/gi)) {
+      const playUrl = m[1];
+      const slug = m[2];
+      if (!slug || seen.has(slug)) continue;
+      seen.add(slug);
+      out.push({
+        id: slug,
+        name: prettifySlugTitle(slug),
+        playUrl,
+        cover: "https://cdn.dos.zone/3dfx.png",
+      });
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    if (out.length > 0) {
+      doszoneGamesCache = { data: out, fetchedAt: Date.now() };
+    }
+    return out;
+  })().finally(() => {
+    doszoneGamesInFlight = null;
+  });
+  return doszoneGamesInFlight;
+}
+
+app.get("/api/doszone/games.json", async (_req, res) => {
+  try {
+    const games = await fetchDoszoneGamesCatalog();
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.json(games);
+  } catch (err) {
+    if (Array.isArray(doszoneGamesCache.data) && doszoneGamesCache.data.length > 0) {
+      return res.json(doszoneGamesCache.data);
+    }
+    return res.status(502).json({ error: err?.message || "Failed to fetch dos.zone catalog" });
+  }
+});
+
 // EasyFun.gg Android cloud games catalog (cached in memory for 30m)
 const EASYFUN_FALLBACK_GAMES = [
   { id: "roblox", name: "Roblox", playUrl: "https://www.easyfun.gg/cloud-games/roblox.html", cover: "https://res.ldrescdn.com/rms/ldplayer/process/img/251c47ffa26347b7860aedc9c02511211724903692.png?x-oss-process=image/format,webp/quality,Q_75/resize,w_384" },

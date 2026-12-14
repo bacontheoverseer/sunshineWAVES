@@ -12,6 +12,7 @@
     "dev": "UV_THREADPOOL_SIZE=32 NODE_ENV=development bun index.mjs",
     "lint": "eslint .",
     "build": "bun node_modules/vite/bin/vite.js build --config vite.config.js",
+    "dedupe-games": "bun scripts/dedupe-games.mjs",
     "build:legacy": "bun build.mjs",
     "postinstall": "bun others/patch.js"
   },
