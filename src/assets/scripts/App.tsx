@@ -319,6 +319,21 @@ export default function App() {
           <SearchBar />
         </div>
         <Bookmarks />
+        <div id="home-partners" class="home-partners" aria-label="Partners">
+          <div class="home-partners-label">partners</div>
+          <div class="home-partners-list">
+            <div class="home-partner-card">
+              <img
+                src="/assets/partners/twisted-education.png"
+                alt="Twisted Education"
+                class="home-partner-logo"
+                loading="lazy"
+                decoding="async"
+              />
+              <span class="home-partner-name">Twisted Education</span>
+            </div>
+          </div>
+        </div>
         <Suspense fallback={null}>
           <GamesPage />
         </Suspense>
