@@ -1581,13 +1581,16 @@ body:has(#auth-gate-backdrop) .sunshine-ad-node {
 
 /* Beta Homepage Decorations */
 .home-partners {
-    margin-top: 22px;
-    margin-bottom: 12px;
+    position: fixed;
+    left: 50%;
+    bottom: 46px;
+    transform: translateX(-50%);
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
-    z-index: 5;
+    gap: 6px;
+    z-index: 20;
+    pointer-events: auto;
 }
 
 .home-partners-label {

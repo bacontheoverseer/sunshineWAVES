@@ -322,7 +322,13 @@ export default function App() {
         <div id="home-partners" class="home-partners" aria-label="Partners">
           <div class="home-partners-label">partners</div>
           <div class="home-partners-list">
-            <div class="home-partner-card">
+            <a
+              href="https://discord.gg/vbPVFYXrVe"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="home-partner-card"
+              title="Join Twisted Education on Discord"
+            >
               <img
                 src="/assets/partners/twisted-education.png"
                 alt="Twisted Education"
@@ -331,7 +337,7 @@ export default function App() {
                 decoding="async"
               />
               <span class="home-partner-name">Twisted Education</span>
-            </div>
+            </a>
           </div>
         </div>
         <Suspense fallback={null}>
