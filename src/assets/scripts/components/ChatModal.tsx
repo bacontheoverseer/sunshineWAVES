@@ -414,6 +414,9 @@ function extractMsgEpochMs(msg: ChatMessage): number | null {
 function getMsgTimestampMs(msg: ChatMessage): number {
   const fromId = extractMsgEpochMs(msg);
   if (fromId !== null && fromId > 0) return fromId;
+  if (typeof msg.timestamp === "number" && Number.isFinite(msg.timestamp) && msg.timestamp > 0) {
+    return msg.timestamp;
+  }
   const parsed = Number(new Date(msg.timestamp).getTime());
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
@@ -2454,10 +2457,16 @@ export default function ChatModal() {
               JSON.stringify(existing.clan || null) !== JSON.stringify(incoming.clan || null) ||
               JSON.stringify(existing.customization || null) !==
                 JSON.stringify(incoming.customization || null));
-          if (editChanged || reactionsChanged || metaChanged) {
+          const createdAtChanged = Boolean(
+            typeof incoming.createdAt === "number" &&
+              incoming.createdAt > 0 &&
+              incoming.createdAt !== existing.createdAt
+          );
+          if (editChanged || reactionsChanged || metaChanged || createdAtChanged) {
             const next = prev.slice();
             next[existingIdx] = {
               ...existing,
+              ...(createdAtChanged ? { createdAt: incoming.createdAt } : {}),
               ...(editChanged
                 ? {
                     text: incoming.text,
@@ -2472,10 +2481,13 @@ export default function ChatModal() {
               ...(incoming.avatarColor ? { avatarColor: incoming.avatarColor } : {}),
               ...(incoming.customization ? { customization: incoming.customization } : {}),
             };
+            const finalNext = createdAtChanged
+              ? next.sort((a, b) => getMsgTimestampMs(a) - getMsgTimestampMs(b))
+              : next;
             try {
-              batchedLocalStorageSet("cookie_chat_messages_v2", JSON.stringify(next));
+              batchedLocalStorageSet("cookie_chat_messages_v2", JSON.stringify(finalNext));
             } catch {}
-            return next;
+            return finalNext;
           }
           return prev;
         }

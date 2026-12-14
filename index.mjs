@@ -11122,8 +11122,9 @@ async function triggerAiBotDmReply(channel, senderUsername) {
       context: { channel },
     });
 
+    const aiNow = Date.now();
     const aiMsg = {
-      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      id: `msg_${aiNow}_${Math.random().toString(36).slice(2, 8)}`,
       channel,
       author: AI_BOT_USERNAME,
       role: "ai",
@@ -11132,7 +11133,8 @@ async function triggerAiBotDmReply(channel, senderUsername) {
       text: result.reply.slice(0, 2000),
       aiActions: Array.isArray(result.actions) && result.actions.length > 0 ? result.actions : undefined,
       aiModel: result.model,
-      timestamp: Date.now(),
+      createdAt: aiNow,
+      timestamp: new Date(aiNow).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).toLowerCase(),
     };
 
     chatHistory.push(aiMsg);
@@ -11159,15 +11161,17 @@ async function triggerAiBotDmReply(channel, senderUsername) {
       isTyping: false,
       at: Date.now(),
     });
+    const errNow = Date.now();
     const errMsg = {
-      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      id: `msg_${errNow}_${Math.random().toString(36).slice(2, 8)}`,
       channel,
       author: AI_BOT_USERNAME,
       role: "ai",
       clan: null,
       customization: AI_BOT_CUSTOMIZATION,
       text: `sorry, i hit a quick snag (${String(err?.message || "try again in a moment").slice(0, 120)}).`,
-      timestamp: Date.now(),
+      createdAt: errNow,
+      timestamp: new Date(errNow).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).toLowerCase(),
     };
     chatHistory.push(errMsg);
     persistChatHistory();
@@ -11278,8 +11282,9 @@ app.post("/api/admin/ai-puppet/send", verifyAdmin, (req, res) => {
 
   let postedMsg = null;
   if (text) {
+    const pNow = Date.now();
     postedMsg = {
-      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      id: `msg_${pNow}_${Math.random().toString(36).slice(2, 8)}`,
       channel,
       author: AI_BOT_USERNAME,
       role: "ai",
@@ -11288,7 +11293,8 @@ app.post("/api/admin/ai-puppet/send", verifyAdmin, (req, res) => {
       text,
       aiActions: actionObj ? [actionObj] : undefined,
       aiModel: "cookie-ai",
-      timestamp: Date.now(),
+      createdAt: pNow,
+      timestamp: new Date(pNow).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).toLowerCase(),
     };
     chatHistory.push(postedMsg);
     persistChatHistory();
@@ -12582,6 +12588,7 @@ app.post("/api/chat/send", async (req, res) => {
       ...message,
       author: authorName,
       role: authorRole,
+      createdAt: nowMs,
       ...(authorClanBadge ? { clan: authorClanBadge } : {}),
       ...(authorCustom
         ? {
