@@ -523,6 +523,9 @@ export default function SettingsMenu() {
     "alexr",
     "ccported",
     "easyfun",
+    "radon",
+    "kazwire",
+    "doszone",
   ];
   const allThemes = [
     "default",

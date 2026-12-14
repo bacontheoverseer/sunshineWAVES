@@ -75,6 +75,10 @@ const GAME_SOURCE_HOST_PATTERNS = [
   /\/api\/ccported\//i,
   /ccported/i,
   /easyfun\.gg/i,
+  /\/api\/radon\//i,
+  /\/api\/kazwire\//i,
+  /\/api\/doszone\//i,
+  /dos\.zone/i,
 ];
 
 function isCloudGamingUrl(rawUrl: string): boolean {

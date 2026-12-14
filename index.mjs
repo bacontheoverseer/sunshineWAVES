@@ -16178,7 +16178,8 @@ async function fetchDoszoneGamesCatalog() {
         out.push({
           id: slug,
           name,
-          playUrl: `https://dos.zone/${slug}/`,
+          playUrl: `/api/doszone/play/${encodeURIComponent(slug)}`,
+          upstreamUrl: `https://dos.zone/${slug}/`,
           cover,
           isExternal: false,
         });
@@ -16195,6 +16196,51 @@ async function fetchDoszoneGamesCatalog() {
   return doszoneGamesInFlight;
 }
 
+const doszoneBundleCache = new Map();
+const DOSZONE_BUNDLE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+function escapeDoszoneHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+async function resolveDoszoneBundle(slug) {
+  const cached = doszoneBundleCache.get(slug);
+  if (cached && Date.now() - cached.fetchedAt < DOSZONE_BUNDLE_CACHE_TTL_MS) {
+    return cached;
+  }
+  const upstreamUrl = `https://dos.zone/${slug}/`;
+  const resp = await fetch(upstreamUrl, {
+    headers: { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!resp.ok) {
+    return { bundleUrl: null, title: slug, upstreamUrl, fetchedAt: Date.now() };
+  }
+  const html = await resp.text();
+  const bundleMatch = html.match(/https?:\/\/[^\s"'<>\\]+?\.jsdos(?:\?[^\s"'<>\\]*)?/i);
+  const rawTitle =
+    html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+    html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ||
+    slug;
+  const title = rawTitle
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s*[-|–]\s*dos\.zone.*$/i, "")
+    .trim() || slug;
+  const result = {
+    bundleUrl: bundleMatch ? bundleMatch[0] : null,
+    title,
+    upstreamUrl,
+    fetchedAt: Date.now(),
+  };
+  doszoneBundleCache.set(slug, result);
+  return result;
+}
+
 app.get("/api/doszone/games.json", async (_req, res) => {
   try {
     const games = await fetchDoszoneGamesCatalog();
@@ -16205,6 +16251,132 @@ app.get("/api/doszone/games.json", async (_req, res) => {
       return res.json(doszoneGamesCache.data);
     }
     return res.status(502).json({ error: err?.message || "Failed to fetch dos.zone catalog" });
+  }
+});
+
+app.get("/api/doszone/bundle", async (req, res) => {
+  try {
+    const rawUrl = String(req.query.url || "").trim();
+    if (!rawUrl) return res.status(400).send("Missing url");
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return res.status(400).send("Invalid url");
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol !== "https:" ||
+      !(host === "dos.zone" || host.endsWith(".dos.zone")) ||
+      !/\.jsdos$/i.test(parsed.pathname)
+    ) {
+      return res.status(403).send("Disallowed bundle url");
+    }
+    const upstream = await fetch(parsed.toString(), {
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" },
+      signal: AbortSignal.timeout(45000),
+    });
+    if (!upstream.ok) {
+      return res.status(upstream.status).send("Failed to fetch bundle");
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    return res.status(200).send(buf);
+  } catch (err) {
+    return res.status(502).send(err?.message || "Failed to proxy dos.zone bundle");
+  }
+});
+
+app.get("/api/doszone/play/:slug", async (req, res) => {
+  const slug = String(req.params.slug || "").trim();
+  if (!/^[a-z0-9-]+$/i.test(slug)) {
+    return res.status(400).send("Invalid dos.zone game slug");
+  }
+  try {
+    const info = await resolveDoszoneBundle(slug);
+    if (!info.bundleUrl) {
+      // Custom WebAssembly ports on dos.zone (e.g. q3, revcdos) without a .jsdos bundle
+      return res.redirect(302, info.upstreamUrl);
+    }
+    const safeTitle = escapeDoszoneHtml(info.title);
+    const proxiedBundleUrl = `/api/doszone/bundle?url=${encodeURIComponent(info.bundleUrl)}`;
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>${safeTitle}</title>
+  <link rel="stylesheet" href="https://v8.js-dos.com/latest/js-dos.css" />
+  <style>
+    html, body, #dos {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    #dos-error {
+      display: none;
+      position: fixed;
+      inset: 0;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 12px;
+      color: #e5e5e5;
+      background: #0b0b0d;
+      text-align: center;
+      padding: 24px;
+    }
+    #dos-error button {
+      background: #222;
+      color: #fff;
+      border: 1px solid #444;
+      border-radius: 6px;
+      padding: 8px 16px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div id="dos"></div>
+  <div id="dos-error">
+    <div>could not start ${safeTitle}.</div>
+    <button onclick="location.reload()">retry</button>
+  </div>
+  <script src="https://v8.js-dos.com/latest/js-dos.js"></script>
+  <script>
+    (function () {
+      try {
+        if (typeof window.Dos !== "function") {
+          throw new Error("js-dos failed to load");
+        }
+        window.Dos(document.getElementById("dos"), {
+          url: ${JSON.stringify(proxiedBundleUrl)},
+          autoStart: true,
+          kiosk: true,
+          noCloud: true,
+          theme: "dark",
+        });
+      } catch (err) {
+        console.error(err);
+        var el = document.getElementById("dos-error");
+        if (el) el.style.display = "flex";
+      }
+    })();
+  </script>
+</body>
+</html>`;
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=1800");
+    return res.status(200).send(html);
+  } catch (err) {
+    return res.redirect(302, `https://dos.zone/${slug}/`);
   }
 });
 
