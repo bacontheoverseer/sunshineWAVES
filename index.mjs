@@ -16142,25 +16142,47 @@ async function fetchDoszoneGamesCatalog() {
   }
   if (doszoneGamesInFlight) return doszoneGamesInFlight;
   doszoneGamesInFlight = (async () => {
-    const res = await fetch("https://dos.zone/sitemap.xml", {
-      headers: { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" },
-      signal: AbortSignal.timeout(20000),
-    });
-    if (!res.ok) throw new Error(`dos.zone sitemap HTTP ${res.status}`);
-    const xml = await res.text();
+    const pages = [
+      "https://dos.zone/",
+      "https://dos.zone/top-games/",
+      "https://dos.zone/mobile/",
+      "https://dos.zone/3dfx/",
+      "https://dos.zone/mp/",
+    ];
+    const H = { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" };
+    const htmls = await Promise.all(
+      pages.map((u) =>
+        fetch(u, { headers: H, signal: AbortSignal.timeout(15000) })
+          .then((r) => (r.ok ? r.text() : ""))
+          .catch(() => ""),
+      ),
+    );
     const out = [];
     const seen = new Set();
-    for (const m of xml.matchAll(/<loc>(https:\/\/dos\.zone\/([a-z0-9-]+-(?:19[789]\d|20[012]\d))\/)<\/loc>/gi)) {
-      const playUrl = m[1];
-      const slug = m[2];
-      if (!slug || seen.has(slug)) continue;
-      seen.add(slug);
-      out.push({
-        id: slug,
-        name: prettifySlugTitle(slug),
-        playUrl,
-        cover: "https://cdn.dos.zone/3dfx.png",
-      });
+    for (const html of htmls) {
+      if (!html) continue;
+      for (const m of html.matchAll(/<a\s+href="(\/[a-z0-9-]+)"\s+class="game-card[^"]*"[^>]*>([\s\S]*?)<\/a>/gi)) {
+        const slug = m[1].replace(/^\/+|\/+$/g, "");
+        if (!slug || seen.has(slug)) continue;
+        const body = m[2];
+        const cover = body.match(/<img[^>]+src="([^"]+)"/i)?.[1] || "";
+        const rawTitle = body.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i)?.[1]?.replace(/<[^>]+>/g, "").trim() || "";
+        if (!cover || !rawTitle) continue;
+        const name = rawTitle
+          .replace(/&amp;/g, "&")
+          .replace(/&quot;/g, '"')
+          .replace(/&#039;|&apos;/g, "'")
+          .replace(/&lt;/g, "<")
+          .replace(/&gt;/g, ">");
+        seen.add(slug);
+        out.push({
+          id: slug,
+          name,
+          playUrl: `https://dos.zone/${slug}/`,
+          cover,
+          isExternal: false,
+        });
+      }
     }
     out.sort((a, b) => a.name.localeCompare(b.name));
     if (out.length > 0) {

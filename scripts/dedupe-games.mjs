@@ -223,13 +223,31 @@ async function collectAllSources() {
       console.log(`  kazwire: ${n}`);
     })(),
 
-    // 10. dos.zone
+    // 10. dos.zone (scraped game cards with real per-game thumbnails)
     (async () => {
-      const xml = await fetchTextSafe("https://dos.zone/sitemap.xml", 20000);
+      const pages = [
+        "https://dos.zone/",
+        "https://dos.zone/top-games/",
+        "https://dos.zone/mobile/",
+        "https://dos.zone/3dfx/",
+        "https://dos.zone/mp/",
+      ];
+      const htmls = await Promise.all(pages.map((u) => fetchTextSafe(u, 15000)));
+      const seen = new Set();
       let n = 0;
-      for (const m of xml.matchAll(/<loc>(https:\/\/dos\.zone\/([a-z0-9-]+-(?:19[789]\d|20[012]\d))\/)<\/loc>/gi)) {
-        push("doszone", m[2], prettifySlug(m[2]), m[1]);
-        n++;
+      for (const html of htmls) {
+        if (!html) continue;
+        for (const m of html.matchAll(/<a\s+href="(\/[a-z0-9-]+)"\s+class="game-card[^"]*"[^>]*>([\s\S]*?)<\/a>/gi)) {
+          const slug = m[1].replace(/^\/+|\/+$/g, "");
+          if (!slug || seen.has(slug)) continue;
+          const body = m[2];
+          const cover = body.match(/<img[^>]+src="([^"]+)"/i)?.[1] || "";
+          const title = body.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i)?.[1]?.replace(/<[^>]+>/g, "").trim() || "";
+          if (!cover || !title) continue;
+          seen.add(slug);
+          push("doszone", slug, title, `https://dos.zone/${slug}/`);
+          n++;
+        }
       }
       console.log(`  doszone: ${n}`);
     })(),
