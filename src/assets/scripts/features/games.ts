@@ -250,11 +250,11 @@ function getActiveCacheScope(): CacheScopeKey {
   return isCombineGameSourcesEnabled() ? "all" : getSourceKey();
 }
 
-const GAMES_DISK_CACHE = "sunshine-games-v17";
+const GAMES_DISK_CACHE = "sunshine-games-v18";
 const GAMES_CACHE_TTL_MS = 30 * 60 * 1000;
 
 function getCacheKey(scope: CacheScopeKey = getActiveCacheScope()): string {
-  return `sunshine-game-cache-v17-${scope}`;
+  return `sunshine-game-cache-v18-${scope}`;
 }
 
 function getPersistentCacheRequestUrl(scope: CacheScopeKey): string {
@@ -712,7 +712,7 @@ function mapEasyFunGames(data: unknown): GameEntry[] {
 
 function mapScrapedSourceGames(
   data: unknown,
-  sourceKey: "radon" | "kazwire" | "doszone",
+  sourceKey: "radon" | "kazwire" | "doszone" | "playables",
   defaultAuthor: string,
 ): GameEntry[] {
   const games = Array.isArray(data) ? (data as ScrapedApiGame[]) : [];
@@ -725,7 +725,11 @@ function mapScrapedSourceGames(
     if (!id || !name || !playUrl || seen.has(id)) continue;
     seen.add(id);
     const rawCover = String(game?.cover || "").trim();
-    const coverUrl = rawCover ? `/!cover!/${encodeMochiUrl(rawCover)}/` : "";
+    const coverUrl = rawCover
+      ? rawCover.startsWith("/")
+        ? rawCover
+        : `/!cover!/${encodeMochiUrl(rawCover)}/`
+      : "";
     const resolvedGameUrl = playUrl.startsWith("/api/")
       ? `${window.location.origin}${playUrl}`
       : playUrl;
@@ -743,7 +747,7 @@ function mapScrapedSourceGames(
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function fetchWithTimeout(url: string, timeoutMs = 12000): Promise<Response> {
+function fetchWithTimeout(url: string, timeoutMs = 18000): Promise<Response> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   return fetch(url, { signal: controller.signal }).finally(() => {
@@ -775,22 +779,40 @@ export function fetchGameData(onProgress?: (games: GameEntry[]) => void): Promis
   const okText = (res: Response) => (res.ok ? res.text() : Promise.reject(res.statusText));
 
   const fetchSourceGames: Record<SourceKey, () => Promise<GameEntry[]>> = {
-    velara: () => fetchWithTimeout(SOURCE_CONFIG.velara.games).then(ok).then(mapVelaraGames),
-    selenite: () => fetchWithTimeout(SOURCE_CONFIG.selenite.games).then(ok).then(mapSeleniteGames),
-    "gn-math": () => fetchWithTimeout(SOURCE_CONFIG["gn-math"].zones).then(ok).then(mapGnMathGames),
-    truffled: () => fetchWithTimeout(SOURCE_CONFIG.truffled.games).then(ok).then(mapTruffledGames),
-    seraph: () => fetchWithTimeout(SOURCE_CONFIG.seraph.games).then(okText).then(mapSeraphGames),
-    "wasm.rip": () => fetchWithTimeout(SOURCE_CONFIG["wasm.rip"].games).then(ok).then(mapWasmRipGames),
-    tglsc: () => fetchWithTimeout(SOURCE_CONFIG.tglsc.games).then(ok).then(mapTglscGames),
-    "3kh0": () => fetchWithTimeout(SOURCE_CONFIG["3kh0"].games).then(ok).then(mapThreeKhoGames),
+    velara: () => fetchWithTimeout(SOURCE_CONFIG.velara.games, 18000).then(ok).then(mapVelaraGames),
+    selenite: () => fetchWithTimeout(SOURCE_CONFIG.selenite.games, 20000).then(ok).then(mapSeleniteGames),
+    "gn-math": () => fetchWithTimeout(SOURCE_CONFIG["gn-math"].zones, 18000).then(ok).then(mapGnMathGames),
+    truffled: () => fetchWithTimeout(SOURCE_CONFIG.truffled.games, 18000).then(ok).then(mapTruffledGames),
+    seraph: () => fetchWithTimeout(SOURCE_CONFIG.seraph.games, 18000).then(okText).then(mapSeraphGames),
+    "wasm.rip": () => fetchWithTimeout(SOURCE_CONFIG["wasm.rip"].games, 18000).then(ok).then(mapWasmRipGames),
+    tglsc: () => fetchWithTimeout(SOURCE_CONFIG.tglsc.games, 18000).then(ok).then(mapTglscGames),
+    "3kh0": () => fetchWithTimeout(SOURCE_CONFIG["3kh0"].games, 18000).then(ok).then(mapThreeKhoGames),
     luminsdk: () => fetchAllLuminGames().then(mapLuminGames),
-    alexr: () => fetchWithTimeout(SOURCE_CONFIG.alexr.games).then(ok).then(mapAlexrGames),
-    ccported: () => fetchWithTimeout(SOURCE_CONFIG.ccported.games, 15000).then(ok).then(mapCcportedGames),
-    easyfun: () => fetchWithTimeout(SOURCE_CONFIG.easyfun.games, 15000).then(ok).then(mapEasyFunGames),
-    radon: () => fetchWithTimeout(SOURCE_CONFIG.radon.games, 15000).then(ok).then((d) => mapScrapedSourceGames(d, "radon", "radon")),
-    kazwire: () => fetchWithTimeout(SOURCE_CONFIG.kazwire.games, 15000).then(ok).then((d) => mapScrapedSourceGames(d, "kazwire", "kazwire")),
-    doszone: () => fetchWithTimeout(SOURCE_CONFIG.doszone.games, 15000).then(ok).then((d) => mapScrapedSourceGames(d, "doszone", "dos.zone")),
-    playables: () => fetchWithTimeout(SOURCE_CONFIG.playables.games, 15000).then(ok).then((d) => mapScrapedSourceGames(d, "playables", "playables")),
+    alexr: () => fetchWithTimeout(SOURCE_CONFIG.alexr.games, 18000).then(ok).then(mapAlexrGames),
+    ccported: () => fetchWithTimeout(SOURCE_CONFIG.ccported.games, 18000).then(ok).then(mapCcportedGames),
+    easyfun: () => fetchWithTimeout(SOURCE_CONFIG.easyfun.games, 18000).then(ok).then(mapEasyFunGames),
+    radon: () => fetchWithTimeout(SOURCE_CONFIG.radon.games, 18000).then(ok).then((d) => mapScrapedSourceGames(d, "radon", "radon")),
+    kazwire: () => fetchWithTimeout(SOURCE_CONFIG.kazwire.games, 18000).then(ok).then((d) => mapScrapedSourceGames(d, "kazwire", "kazwire")),
+    doszone: () => fetchWithTimeout(SOURCE_CONFIG.doszone.games, 18000).then(ok).then((d) => mapScrapedSourceGames(d, "doszone", "dos.zone")),
+    playables: () => fetchWithTimeout(SOURCE_CONFIG.playables.games, 18000).then(ok).then((d) => mapScrapedSourceGames(d, "playables", "playables")),
+  };
+
+  const fetchSourceReliable = async (key: SourceKey): Promise<GameEntry[]> => {
+    const fn = fetchSourceGames[key] ?? fetchSourceGames.selenite;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const list = await fn();
+        if (Array.isArray(list) && list.length > 0) {
+          writePersistentGamesCache(key, list);
+          return list;
+        }
+      } catch {}
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 700));
+      }
+    }
+    const cached = await readPersistentGamesCache(key);
+    return cached?.games ?? [];
   };
 
   const fetchFresh = async (isRetry = false): Promise<GameEntry[]> => {
@@ -844,7 +866,7 @@ export function fetchGameData(onProgress?: (games: GameEntry[]) => void): Promis
 
       await Promise.allSettled(
         ALL_SOURCE_KEYS.map((key) =>
-          fetchSourceGames[key]()
+          fetchSourceReliable(key)
             .then((list) => {
               if (Array.isArray(list) && list.length > 0) {
                 succeededSources++;
@@ -864,8 +886,8 @@ export function fetchGameData(onProgress?: (games: GameEntry[]) => void): Promis
       }
       const finalMerged = buildSnapshot();
       allGames = finalMerged;
-      // Only persist to disk/session cache when most sources succeeded so partial timeouts never lock in a low count
-      if (succeededSources >= Math.max(1, ALL_SOURCE_KEYS.length - 1)) {
+      // Persist combined cache once a healthy majority of sources loaded
+      if (succeededSources >= Math.max(1, Math.ceil(ALL_SOURCE_KEYS.length * 0.75))) {
         saveToCache("all", finalMerged);
       }
       return finalMerged;
@@ -873,7 +895,10 @@ export function fetchGameData(onProgress?: (games: GameEntry[]) => void): Promis
 
     const source = scope as SourceKey;
     try {
-      const list = await (fetchSourceGames[source] ?? fetchSourceGames.selenite)();
+      const list = await fetchSourceReliable(source);
+      if (list.length === 0) {
+        throw new Error(`No games returned from ${source}`);
+      }
       const ready = saveToCache(source, applySearchCacheFields(list));
       allGames = ready;
       return ready;

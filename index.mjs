@@ -15745,6 +15745,85 @@ let ccportedGamesCache = { data: null, fetchedAt: 0 };
 let ccportedGamesInFlight = null;
 const CCPORTED_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
+let catalogFallbacksLoaded = false;
+let catalogFallbacksMap = {};
+
+function getCatalogFallback(key) {
+  if (!catalogFallbacksLoaded) {
+    catalogFallbacksLoaded = true;
+    for (const candidate of [
+      path.join(__dirname, "public", "assets", "catalog-fallbacks.json"),
+      path.join(__dirname, "dist", "assets", "catalog-fallbacks.json"),
+    ]) {
+      try {
+        if (fs.existsSync(candidate)) {
+          const parsed = JSON.parse(fs.readFileSync(candidate, "utf8"));
+          if (parsed && typeof parsed === "object") {
+            catalogFallbacksMap = parsed;
+            break;
+          }
+        }
+      } catch {}
+    }
+  }
+  const arr = catalogFallbacksMap?.[key];
+  return Array.isArray(arr) ? arr : [];
+}
+
+function getGithubApiHeaders() {
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)",
+    Accept: "application/vnd.github+json",
+  };
+  const token = String(process.env.GITHUB_TOKEN || "").trim();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+async function serveCatalogWithFallback(res, key, cacheGetter, fetchFn, maxWaitMs = 4500) {
+  const cached = cacheGetter();
+  if (
+    Array.isArray(cached?.data) &&
+    cached.data.length > 0 &&
+    Date.now() - cached.fetchedAt < CCPORTED_CACHE_TTL_MS
+  ) {
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.json(cached.data);
+  }
+  const fallback =
+    Array.isArray(cached?.data) && cached.data.length > 0
+      ? cached.data
+      : getCatalogFallback(key);
+
+  const livePromise = Promise.resolve()
+    .then(() => fetchFn())
+    .catch(() => null);
+
+  if (fallback.length > 0) {
+    let timer;
+    const result = await Promise.race([
+      livePromise.then((list) => (Array.isArray(list) && list.length > 0 ? list : null)),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), maxWaitMs);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (Array.isArray(result) && result.length > 0) {
+      res.setHeader("Cache-Control", "public, max-age=3600");
+      return res.json(result);
+    }
+    res.setHeader("Cache-Control", "public, max-age=600");
+    return res.json(fallback);
+  }
+
+  const live = await livePromise;
+  if (Array.isArray(live) && live.length > 0) {
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.json(live);
+  }
+  return res.status(502).json({ error: `Failed to fetch ${key} catalog` });
+}
+
 async function fetchCcportedGamesCatalog() {
   if (
     Array.isArray(ccportedGamesCache.data) &&
@@ -15757,10 +15836,7 @@ async function fetchCcportedGamesCatalog() {
 
   ccportedGamesInFlight = (async () => {
     const dirRes = await fetch("https://api.github.com/repos/ccported/games/contents", {
-      headers: {
-        "User-Agent": "OperationCookie/1.0",
-        Accept: "application/vnd.github+json",
-      },
+      headers: getGithubApiHeaders(),
       signal: AbortSignal.timeout(12000),
     });
     if (!dirRes.ok) {
@@ -15815,16 +15891,7 @@ async function fetchCcportedGamesCatalog() {
 }
 
 app.get("/api/ccported/games.json", async (_req, res) => {
-  try {
-    const games = await fetchCcportedGamesCatalog();
-    res.setHeader("Cache-Control", "public, max-age=1800");
-    return res.json(games);
-  } catch (err) {
-    if (Array.isArray(ccportedGamesCache.data) && ccportedGamesCache.data.length > 0) {
-      return res.json(ccportedGamesCache.data);
-    }
-    return res.status(502).json({ error: err?.message || "Failed to fetch CCPorted catalog" });
-  }
+  return serveCatalogWithFallback(res, "ccported", () => ccportedGamesCache, fetchCcportedGamesCatalog);
 });
 
 app.use("/api/ccported", async (req, res) => {
@@ -15895,10 +15962,7 @@ async function fetchRadonGamesCatalog() {
   }
   if (radonGamesInFlight) return radonGamesInFlight;
   radonGamesInFlight = (async () => {
-    const H = {
-      "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)",
-      Accept: "application/vnd.github+json",
-    };
+    const H = getGithubApiHeaders();
     const [htmlRes, unityRes, imgRes] = await Promise.all([
       fetch("https://api.github.com/repos/radon-games/radon-games-assets/contents/html", {
         headers: H,
@@ -15962,16 +16026,7 @@ async function fetchRadonGamesCatalog() {
 }
 
 app.get("/api/radon/games.json", async (_req, res) => {
-  try {
-    const games = await fetchRadonGamesCatalog();
-    res.setHeader("Cache-Control", "public, max-age=3600");
-    return res.json(games);
-  } catch (err) {
-    if (Array.isArray(radonGamesCache.data) && radonGamesCache.data.length > 0) {
-      return res.json(radonGamesCache.data);
-    }
-    return res.status(502).json({ error: err?.message || "Failed to fetch Radon Games catalog" });
-  }
+  return serveCatalogWithFallback(res, "radon", () => radonGamesCache, fetchRadonGamesCatalog);
 });
 
 app.use("/api/radon", async (req, res) => {
@@ -16024,10 +16079,7 @@ async function fetchKazwireGamesCatalog() {
   }
   if (kazwireGamesInFlight) return kazwireGamesInFlight;
   kazwireGamesInFlight = (async () => {
-    const H = {
-      "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)",
-      Accept: "application/vnd.github+json",
-    };
+    const H = getGithubApiHeaders();
     const [metaRes, dirsRes] = await Promise.all([
       fetch("https://raw.githubusercontent.com/fowntain/kazwire-pr/master/src/routes/games/games.json", {
         headers: H,
@@ -16080,16 +16132,7 @@ async function fetchKazwireGamesCatalog() {
 }
 
 app.get("/api/kazwire/games.json", async (_req, res) => {
-  try {
-    const games = await fetchKazwireGamesCatalog();
-    res.setHeader("Cache-Control", "public, max-age=3600");
-    return res.json(games);
-  } catch (err) {
-    if (Array.isArray(kazwireGamesCache.data) && kazwireGamesCache.data.length > 0) {
-      return res.json(kazwireGamesCache.data);
-    }
-    return res.status(502).json({ error: err?.message || "Failed to fetch Kazwire catalog" });
-  }
+  return serveCatalogWithFallback(res, "kazwire", () => kazwireGamesCache, fetchKazwireGamesCatalog);
 });
 
 app.use("/api/kazwire", async (req, res) => {
@@ -16242,16 +16285,7 @@ async function resolveDoszoneBundle(slug) {
 }
 
 app.get("/api/doszone/games.json", async (_req, res) => {
-  try {
-    const games = await fetchDoszoneGamesCatalog();
-    res.setHeader("Cache-Control", "public, max-age=3600");
-    return res.json(games);
-  } catch (err) {
-    if (Array.isArray(doszoneGamesCache.data) && doszoneGamesCache.data.length > 0) {
-      return res.json(doszoneGamesCache.data);
-    }
-    return res.status(502).json({ error: err?.message || "Failed to fetch dos.zone catalog" });
-  }
+  return serveCatalogWithFallback(res, "doszone", () => doszoneGamesCache, fetchDoszoneGamesCatalog);
 });
 
 app.get("/api/doszone/bundle", async (req, res) => {
@@ -16405,35 +16439,19 @@ async function fetchPlayablesGamesCatalog() {
   }
   if (playablesGamesInFlight) return playablesGamesInFlight;
   playablesGamesInFlight = (async () => {
-    const H = { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" };
+    const H = getGithubApiHeaders();
 
-    // 1. Fetch full file list (jsDelivr flat API primary — no GitHub rate limit; GitHub tree fallback)
+    // 1. Fetch full file list via GitHub git tree
     let filePaths = [];
-    try {
-      const flatResp = await fetch(
-        "https://data.jsdelivr.com/v1/packages/gh/bubbls/youtube-playables@main?structure=flat",
-        { headers: H, signal: AbortSignal.timeout(15000) },
-      );
-      if (flatResp.ok) {
-        const flatJson = await flatResp.json();
-        if (Array.isArray(flatJson?.files)) {
-          filePaths = flatJson.files
-            .map((f) => String(f?.name || "").replace(/^\/+/, ""))
-            .filter(Boolean);
-        }
-      }
-    } catch {}
-    if (filePaths.length === 0) {
-      const treeResp = await fetch(
-        "https://api.github.com/repos/bubbls/youtube-playables/git/trees/main?recursive=1",
-        { headers: H, signal: AbortSignal.timeout(15000) },
-      );
-      if (treeResp.ok) {
-        const treeJson = await treeResp.json();
-        filePaths = (Array.isArray(treeJson?.tree) ? treeJson.tree : [])
-          .filter((t) => t?.type === "blob" && t?.path)
-          .map((t) => String(t.path));
-      }
+    const treeResp = await fetch(
+      "https://api.github.com/repos/bubbls/youtube-playables/git/trees/main?recursive=1",
+      { headers: H, signal: AbortSignal.timeout(15000) },
+    );
+    if (treeResp.ok) {
+      const treeJson = await treeResp.json();
+      filePaths = (Array.isArray(treeJson?.tree) ? treeJson.tree : [])
+        .filter((t) => t?.type === "blob" && t?.path)
+        .map((t) => String(t.path));
     }
 
     // 2. Fetch metadata JSON for official titles, developers, and cover art
@@ -16533,16 +16551,7 @@ async function fetchPlayablesGamesCatalog() {
 }
 
 app.get("/api/playables/games.json", async (_req, res) => {
-  try {
-    const games = await fetchPlayablesGamesCatalog();
-    res.setHeader("Cache-Control", "public, max-age=3600");
-    return res.json(games);
-  } catch (err) {
-    if (Array.isArray(playablesGamesCache.data) && playablesGamesCache.data.length > 0) {
-      return res.json(playablesGamesCache.data);
-    }
-    return res.status(502).json({ error: err?.message || "Failed to fetch Playables catalog" });
-  }
+  return serveCatalogWithFallback(res, "playables", () => playablesGamesCache, fetchPlayablesGamesCatalog);
 });
 
 app.use("/api/playables", async (req, res) => {

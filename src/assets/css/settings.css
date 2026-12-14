@@ -207,7 +207,7 @@
     opacity 0.12s ease,
     margin-top 0.12s ease;
   opacity: 0;
-  z-index: 100;
+  z-index: 200;
   padding: 3px 0;
   pointer-events: none;
 }
@@ -219,10 +219,36 @@
 .link-cloaking-options.link-cloaking-show,
 .game-source-options.game-source-show,
 .theme-options.theme-show {
-  max-height: 400px;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   opacity: 1;
   margin-top: 5px;
   pointer-events: auto;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-transparent) transparent;
+}
+
+.transport-options::-webkit-scrollbar,
+.search-engine-options::-webkit-scrollbar,
+.backend-options::-webkit-scrollbar,
+.site-cloaking-options::-webkit-scrollbar,
+.link-cloaking-options::-webkit-scrollbar,
+.game-source-options::-webkit-scrollbar,
+.theme-options::-webkit-scrollbar {
+  width: 6px;
+}
+
+.transport-options::-webkit-scrollbar-thumb,
+.search-engine-options::-webkit-scrollbar-thumb,
+.backend-options::-webkit-scrollbar-thumb,
+.site-cloaking-options::-webkit-scrollbar-thumb,
+.link-cloaking-options::-webkit-scrollbar-thumb,
+.game-source-options::-webkit-scrollbar-thumb,
+.theme-options::-webkit-scrollbar-thumb {
+  background-color: var(--border-transparent);
+  border-radius: 999px;
 }
 
 .transport-options div,

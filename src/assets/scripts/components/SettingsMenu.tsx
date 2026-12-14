@@ -43,6 +43,9 @@ function Selector({ label, value, options, onChange, isOpen, onOpen, onClose }: 
 
   useEffect(() => {
     if (!open) return;
+    requestAnimationFrame(() => {
+      ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
     const handler = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
@@ -614,7 +617,7 @@ export default function SettingsMenu() {
             {!combineGameSources && (
               <div class="settings-item">
                 <label>game source</label>
-                <p>where all the games are fetched from.</p>
+                <p>where all the games are fetched from (scroll list to see all {allGameSources.length} sources).</p>
                 <Selector
                   label="game-source"
                   value={gameSource}
