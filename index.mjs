@@ -1556,7 +1556,7 @@ app.use("/api/", apiLimiter);
 app.use(
   "/api/",
   express.json({
-    limit: "12mb",
+    limit: "250mb",
     verify: (req, _res, buf) => {
       if (
         req.originalUrl?.startsWith("/api/cookie-master/webhook") ||
@@ -14671,15 +14671,6 @@ app.post(["/api/studio/games", "/api/games/community", "/api/creator/games"], as
     const { game } = req.body || {};
     if (!game || !String(game.title || "").trim() || !String(game.author || "").trim()) {
       return res.status(400).json({ success: false, error: "Missing game title or author" });
-    }
-    if (
-      typeof game.customHtmlContent === "string" &&
-      Buffer.byteLength(game.customHtmlContent, "utf-8") > MAX_CUSTOM_HTML_BYTES
-    ) {
-      return res.status(413).json({
-        success: false,
-        error: "Custom HTML file exceeds 5MB server limit",
-      });
     }
     const cleanTitle = String(game.title).trim().slice(0, 80);
     const cleanDesc = String(game.description || "").trim().slice(0, 240);

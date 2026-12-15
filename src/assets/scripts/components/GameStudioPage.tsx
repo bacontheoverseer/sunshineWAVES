@@ -4192,10 +4192,6 @@ export default function GameStudioPage() {
     const input = e.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      notifyToast("html file too large (max 5MB)", "error");
-      return;
-    }
     setHtmlFileName(file.name);
     if (!htmlTitle.trim()) {
       setHtmlTitle(file.name.replace(/\.html?$/i, "").replace(/[-_]/g, " "));
@@ -4205,7 +4201,11 @@ export default function GameStudioPage() {
       if (typeof reader.result === "string") {
         setCustomHtmlCode(reader.result);
         setPreviewRefreshTick((t) => t + 1);
-        notifyToast(`loaded ${file.name} (${reader.result.length} bytes)`, "success");
+        const sizeLabel =
+          reader.result.length >= 1024 * 1024
+            ? `${(reader.result.length / (1024 * 1024)).toFixed(2)} MB`
+            : `${reader.result.length.toLocaleString()} chars`;
+        notifyToast(`loaded ${file.name} (${sizeLabel})`, "success");
       }
     };
     reader.readAsText(file);
@@ -4417,10 +4417,6 @@ export default function GameStudioPage() {
     }
     if (!customHtmlCode.trim()) {
       notifyToast("upload or paste an index.html file first", "error");
-      return;
-    }
-    if (new Blob([customHtmlCode]).size > 5 * 1024 * 1024) {
-      notifyToast("custom index.html exceeds 5MB limit", "error");
       return;
     }
     if (coins < CUSTOM_HTML_UPLOAD_COST) {
@@ -6107,12 +6103,64 @@ export default function GameStudioPage() {
                   reset sample html
                 </button>
               </label>
-              <textarea
-                class="studio-textarea"
-                style={{ minHeight: "150px", fontFamily: "monospace", fontSize: "11px" }}
-                value={customHtmlCode}
-                onInput={(e) => setCustomHtmlCode(e.currentTarget.value)}
-              />
+              {customHtmlCode.length > 500000 ? (
+                <div
+                  class="studio-textarea"
+                  style={{
+                    minHeight: "110px",
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "8px",
+                    textAlign: "center",
+                    padding: "14px",
+                    boxSizing: "border-box",
+                  }}
+                >
+                  <div style={{ fontSize: "12.5px", color: "var(--text-primary)", fontWeight: 600 }}>
+                    large html source loaded ({customHtmlCode.length.toLocaleString()} chars ·{" "}
+                    {(new Blob([customHtmlCode]).size / (1024 * 1024)).toFixed(2)} MB)
+                  </div>
+                  <div style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
+                    full source is preserved in memory (no character limit) and ready to preview or publish.
+                  </div>
+                  <button
+                    type="button"
+                    class="studio-tool-btn"
+                    onClick={() => {
+                      setCustomHtmlCode("");
+                      setHtmlFileName("");
+                    }}
+                  >
+                    <i class="fa-solid fa-xmark"></i> clear source
+                  </button>
+                </div>
+              ) : (
+                <textarea
+                  class="studio-textarea"
+                  style={{ minHeight: "150px", fontFamily: "monospace", fontSize: "11px" }}
+                  value={customHtmlCode}
+                  onInput={(e) => setCustomHtmlCode(e.currentTarget.value)}
+                  onPaste={(e: ClipboardEvent) => {
+                    const pasted = e.clipboardData?.getData("text/plain");
+                    if (typeof pasted === "string" && pasted.length > 200000) {
+                      e.preventDefault();
+                      const el = e.currentTarget as HTMLTextAreaElement;
+                      const start = el.selectionStart ?? customHtmlCode.length;
+                      const end = el.selectionEnd ?? customHtmlCode.length;
+                      const next =
+                        customHtmlCode.slice(0, start) + pasted + customHtmlCode.slice(end);
+                      setCustomHtmlCode(next);
+                      setPreviewRefreshTick((t) => t + 1);
+                      notifyToast(
+                        `pasted ${pasted.length.toLocaleString()} chars of html source`,
+                        "success"
+                      );
+                    }
+                  }}
+                />
+              )}
             </div>
 
             <button
