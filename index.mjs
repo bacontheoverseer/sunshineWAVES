@@ -4934,14 +4934,6 @@ async function dbFindUserByUsername(username, { includePasswordHash = false } = 
     if (dirRec && Number(dirRec.id) > 0) {
       const byId = cloudSyncUserByIdCache.get(Number(dirRec.id));
       if (byId) return byId;
-      const hydrated = {
-        id: Number(dirRec.id),
-        username: dirRec.username,
-        token_version: 1,
-        created_at: dirRec.createdAt || null,
-      };
-      cacheCloudSyncUserRecord(hydrated);
-      return hydrated;
     }
   }
   if (USE_SUPABASE_CLOUDSYNC && !isSupabaseDegraded()) {
@@ -5431,16 +5423,22 @@ function verifyCloudSyncJwt(token) {
   }
 }
 
+const CLOUDSYNC_SESSION_TTL_SEC = 90 * 24 * 60 * 60;
+
 function setCloudSyncAuthCookie(res, token, req) {
-  const isHttps =
-    req?.secure ||
-    req?.headers?.["x-forwarded-proto"] === "https";
-  const maxAge = 30 * 24 * 60 * 60;
+  const forwardedProto = String(req?.headers?.["x-forwarded-proto"] || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  const isHttps = Boolean(req?.secure || forwardedProto === "https");
+  const maxAge = CLOUDSYNC_SESSION_TTL_SEC;
+  const expires = new Date(Date.now() + maxAge * 1000).toUTCString();
   const cookieParts = [
     `token=${token}`,
     "Path=/",
     "HttpOnly",
     `Max-Age=${maxAge}`,
+    `Expires=${expires}`,
     isHttps ? "SameSite=Lax; Secure" : "SameSite=Lax",
   ];
   res.setHeader("Set-Cookie", cookieParts.join("; "));
@@ -5449,7 +5447,7 @@ function setCloudSyncAuthCookie(res, token, req) {
 function clearCloudSyncAuthCookie(res) {
   res.setHeader(
     "Set-Cookie",
-    "token=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax"
+    "token=; Path=/; HttpOnly; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax"
   );
 }
 
@@ -6093,7 +6091,7 @@ app.post(["/api/auth/register", "/api/auth/signup", "/signup"], async (req, res)
       });
     }
 
-    const exp = Math.floor(nowMs / 1000) + 30 * 24 * 60 * 60;
+    const exp = Math.floor(nowMs / 1000) + CLOUDSYNC_SESSION_TTL_SEC;
     const token = signCloudSyncJwt({ id: userId, username, v: 1, exp });
     setCloudSyncAuthCookie(res, token, req);
     upsertUserInCaches({ id: userId, username, created_at: createdIso }, 1);
@@ -6195,7 +6193,7 @@ app.post(["/api/auth/login", "/login"], async (req, res) => {
         });
       }
     }
-    const exp = Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60;
+    const exp = Math.floor(Date.now() / 1000) + CLOUDSYNC_SESSION_TTL_SEC;
     const token = signCloudSyncJwt({
       id: userId,
       username: canonicalUsername,
@@ -6241,7 +6239,7 @@ app.get("/api/auth/me", async (req, res) => {
       .status(401)
       .json({ success: false, user: null, error: "unauthorized" });
   }
-  const exp = Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60;
+  const exp = Math.floor(Date.now() / 1000) + CLOUDSYNC_SESSION_TTL_SEC;
   const refreshedToken = signCloudSyncJwt({
     id: user.id,
     username: user.username,
@@ -6392,7 +6390,7 @@ app.post("/api/auth/recovery/reset", async (req, res) => {
       return res.status(500).json({ success: false, error: "could not update password" });
     }
 
-    const exp = Math.floor(now / 1000) + 30 * 24 * 60 * 60;
+    const exp = Math.floor(now / 1000) + CLOUDSYNC_SESSION_TTL_SEC;
     const token = signCloudSyncJwt({
       id: updated.id,
       username: updated.username,
@@ -14792,8 +14790,15 @@ app.delete("/api/studio/games/:id", async (req, res) => {
     const isAuthor =
       actor.usernameLower &&
       String(target.author || "").trim().toLowerCase() === actor.usernameLower;
-    if (!actor.isMod && !isAuthor) {
-      return res.status(403).json({ success: false, error: "Only the game creator or staff can delete this game" });
+    let isStudioOwner = false;
+    if (actor.usernameLower && target.studioId && Array.isArray(customStudios)) {
+      const st = customStudios.find((s) => s && String(s.id) === String(target.studioId));
+      if (st && String(st.owner || "").trim().toLowerCase() === actor.usernameLower) {
+        isStudioOwner = true;
+      }
+    }
+    if (!actor.isMod && !isAuthor && !isStudioOwner) {
+      return res.status(403).json({ success: false, error: "Only the game creator, studio owner, or staff can delete this game" });
     }
     publishedStudioGames.splice(idx, 1);
     await flushKvKeyToSqliteAndSupabaseAsync(
@@ -14801,6 +14806,7 @@ app.delete("/api/studio/games/:id", async (req, res) => {
       publishedStudioGames,
       { awaitRemote: true, timeoutMs: 25000 }
     );
+    broadcastToClients({ type: "studio-event", event: "GAME_DELETED", gameId: id }, "all");
     res.json({ success: true, deletedId: id, totalGames: publishedStudioGames.length });
   } catch (err) {
     res.status(500).json({ success: false, error: err?.message || "Failed to delete game" });

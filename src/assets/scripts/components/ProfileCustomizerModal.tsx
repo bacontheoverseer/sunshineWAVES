@@ -168,6 +168,7 @@ export default function ProfileCustomizerModal({
           try {
             localStorage.removeItem("auth_token");
             localStorage.removeItem("auth_user");
+            indexedDB?.deleteDatabase?.("sunshine_auth_session_db");
           } catch {}
           window.dispatchEvent(new CustomEvent("cloudsync-auth-changed", { detail: null }));
           onClose();

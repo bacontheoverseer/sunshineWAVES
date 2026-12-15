@@ -117,14 +117,170 @@ const LOADING_SCREEN = `
     </div>
 `;
 
+const AUTH_BACKUP_IDB_NAME = "sunshine_auth_session_db";
+const AUTH_BACKUP_IDB_STORE = "session";
+const AUTH_BACKUP_IDB_KEY = "current";
+
+interface AuthSessionBackup {
+  user: AuthUser;
+  token: string;
+  savedAt: number;
+}
+
+function readAuthSessionBackup(): Promise<AuthSessionBackup | null> {
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: AuthSessionBackup | null) => {
+      if (!settled) {
+        settled = true;
+        resolve(val);
+      }
+    };
+    const timer = window.setTimeout(() => finish(null), 1800);
+    try {
+      const req = indexedDB.open(AUTH_BACKUP_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(AUTH_BACKUP_IDB_STORE)) {
+          db.createObjectStore(AUTH_BACKUP_IDB_STORE);
+        }
+      };
+      req.onerror = () => {
+        window.clearTimeout(timer);
+        finish(null);
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        try {
+          const tx = db.transaction(AUTH_BACKUP_IDB_STORE, "readonly");
+          const getReq = tx.objectStore(AUTH_BACKUP_IDB_STORE).get(AUTH_BACKUP_IDB_KEY);
+          getReq.onsuccess = () => {
+            window.clearTimeout(timer);
+            const raw = getReq.result as AuthSessionBackup | undefined;
+            try {
+              db.close();
+            } catch {}
+            if (raw && raw.user && typeof raw.user.username === "string" && raw.user.username) {
+              finish({
+                user: raw.user,
+                token: typeof raw.token === "string" ? raw.token : "",
+                savedAt: Number(raw.savedAt) || 0,
+              });
+            } else {
+              finish(null);
+            }
+          };
+          getReq.onerror = () => {
+            window.clearTimeout(timer);
+            try {
+              db.close();
+            } catch {}
+            finish(null);
+          };
+        } catch {
+          window.clearTimeout(timer);
+          try {
+            db.close();
+          } catch {}
+          finish(null);
+        }
+      };
+    } catch {
+      window.clearTimeout(timer);
+      finish(null);
+    }
+  });
+}
+
+function writeAuthSessionBackup(user: AuthUser, token: string): void {
+  if (typeof indexedDB === "undefined" || !user?.username) return;
+  try {
+    const req = indexedDB.open(AUTH_BACKUP_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(AUTH_BACKUP_IDB_STORE)) {
+        db.createObjectStore(AUTH_BACKUP_IDB_STORE);
+      }
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      try {
+        const tx = db.transaction(AUTH_BACKUP_IDB_STORE, "readwrite");
+        tx.objectStore(AUTH_BACKUP_IDB_STORE).put(
+          { user, token: token || localStorage.getItem("auth_token") || "", savedAt: Date.now() },
+          AUTH_BACKUP_IDB_KEY,
+        );
+        tx.oncomplete = () => {
+          try {
+            db.close();
+          } catch {}
+        };
+        tx.onerror = () => {
+          try {
+            db.close();
+          } catch {}
+        };
+      } catch {
+        try {
+          db.close();
+        } catch {}
+      }
+    };
+  } catch {}
+}
+
+export function clearAuthSessionBackup(): void {
+  if (typeof indexedDB === "undefined") return;
+  try {
+    const req = indexedDB.open(AUTH_BACKUP_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(AUTH_BACKUP_IDB_STORE)) {
+        db.createObjectStore(AUTH_BACKUP_IDB_STORE);
+      }
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      try {
+        const tx = db.transaction(AUTH_BACKUP_IDB_STORE, "readwrite");
+        tx.objectStore(AUTH_BACKUP_IDB_STORE).delete(AUTH_BACKUP_IDB_KEY);
+        tx.oncomplete = () => {
+          try {
+            db.close();
+          } catch {}
+        };
+        tx.onerror = () => {
+          try {
+            db.close();
+          } catch {}
+        };
+      } catch {
+        try {
+          db.close();
+        } catch {}
+      }
+    };
+  } catch {}
+}
+
+function requestPersistentBrowserStorage(): void {
+  try {
+    if (navigator.storage && typeof navigator.storage.persist === "function") {
+      void navigator.storage.persist().catch(() => {});
+    }
+  } catch {}
+}
+
 function fetchWithTimeout(
   url: string,
   options: RequestInit = {},
-  timeoutMs: number = 8000,
+  timeoutMs: number = 12000,
+  skipStoredToken: boolean = false,
 ): Promise<Response> {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
-  const storedToken = localStorage.getItem("auth_token") || "";
+  const storedToken = skipStoredToken ? "" : localStorage.getItem("auth_token") || "";
   const extraHeaders: Record<string, string> = {};
   if (storedToken) {
     extraHeaders["x-cloudsync-token"] = storedToken;
@@ -178,7 +334,7 @@ export class CloudSync {
 
     this.syncTimeout = null;
     this.isSyncing = false;
-    this.isAuthenticated = false;
+    this.isAuthenticated = Boolean(this.user && typeof this.user.username === "string" && this.user.username);
     this.isRestoring = false;
     this._lastStatusText = undefined;
     this._lastStatusType = undefined;
@@ -211,12 +367,33 @@ export class CloudSync {
   async init(): Promise<void> {
     document.addEventListener("toggleAuthModal", () => this.toggleModal());
     this.hookStorage();
+    requestPersistentBrowserStorage();
 
-    const hasLocalUser = Boolean(this.user && Object.keys(this.user).length > 0);
+    // Hydrate from redundant IndexedDB session backup if localStorage was evicted on browser close
+    let hasLocalUser = Boolean(this.user && this.user.username);
+    const hasLocalToken = Boolean(localStorage.getItem("auth_token"));
+    if (!hasLocalUser || !hasLocalToken) {
+      try {
+        const backup = await readAuthSessionBackup();
+        if (backup?.user?.username) {
+          if (!hasLocalUser) {
+            this.user = backup.user;
+            localStorage.setItem("auth_user", JSON.stringify(this.user));
+            hasLocalUser = true;
+          }
+          if (!hasLocalToken && backup.token) {
+            localStorage.setItem("auth_token", backup.token);
+          }
+          this.isAuthenticated = true;
+          window.dispatchEvent(new CustomEvent("cloudsync-auth-changed", { detail: this.user }));
+        }
+      } catch {}
+    }
+
     if (!hasLocalUser) {
       // Still check /api/auth/me in case the HttpOnly cookie or auth_token is valid
       try {
-        const probeRes = await fetchWithTimeout("/api/auth/me", { cache: "no-store" }, 5000);
+        const probeRes = await fetchWithTimeout("/api/auth/me", { cache: "no-store" }, 12000);
         if (probeRes.ok) {
           const probeData = await probeRes.json().catch(() => null);
           if (probeData?.user?.username) {
@@ -226,6 +403,7 @@ export class CloudSync {
             if (typeof probeData.token === "string" && probeData.token) {
               localStorage.setItem("auth_token", probeData.token);
             }
+            writeAuthSessionBackup(this.user, probeData.token || localStorage.getItem("auth_token") || "");
             window.dispatchEvent(
               new CustomEvent("cloudsync-auth-changed", { detail: this.user })
             );
@@ -245,10 +423,25 @@ export class CloudSync {
     let safetyTimer: ReturnType<typeof setTimeout> | null = null;
 
     try {
-      const [authRes, metaRes] = await Promise.all([
-        fetchWithTimeout("/api/auth/me", { cache: "no-store" }),
-        fetchWithTimeout("/api/sync/meta", { cache: "no-store" }),
+      let [authRes, metaRes] = await Promise.all([
+        fetchWithTimeout("/api/auth/me", { cache: "no-store" }, 12000),
+        fetchWithTimeout("/api/sync/meta", { cache: "no-store" }, 12000),
       ]);
+
+      // If localStorage held a stale/rotated token while the HttpOnly cookie is still valid, retry cookie-only once
+      if (authRes.status === 401 && localStorage.getItem("auth_token")) {
+        try {
+          const cookieOnlyRes = await fetchWithTimeout(
+            "/api/auth/me",
+            { cache: "no-store" },
+            10000,
+            true,
+          );
+          if (cookieOnlyRes.ok) {
+            authRes = cookieOnlyRes;
+          }
+        } catch {}
+      }
 
       if (authRes.ok) {
         const data = await authRes.json();
@@ -258,6 +451,7 @@ export class CloudSync {
         if (typeof data.token === "string" && data.token) {
           localStorage.setItem("auth_token", data.token);
         }
+        writeAuthSessionBackup(this.user, data.token || localStorage.getItem("auth_token") || "");
         window.dispatchEvent(
           new CustomEvent("cloudsync-auth-changed", { detail: this.user })
         );
@@ -268,6 +462,7 @@ export class CloudSync {
           this.user = {};
           localStorage.removeItem("auth_user");
           localStorage.removeItem("auth_token");
+          clearAuthSessionBackup();
           window.dispatchEvent(new CustomEvent("cloudsync-auth-changed", { detail: null }));
         } else {
           this.isAuthenticated = Boolean(this.user && Object.keys(this.user).length > 0);
@@ -440,7 +635,13 @@ export class CloudSync {
     let p: Promise<void> | null = null;
     p = (async () => {
       try {
-        const res = await fetchWithTimeout("/api/auth/me", { cache: "no-store" });
+        let res = await fetchWithTimeout("/api/auth/me", { cache: "no-store" }, 12000);
+        if (res.status === 401 && localStorage.getItem("auth_token")) {
+          try {
+            const cookieOnly = await fetchWithTimeout("/api/auth/me", { cache: "no-store" }, 10000, true);
+            if (cookieOnly.ok) res = cookieOnly;
+          } catch {}
+        }
         if (res.ok) {
           const prevName = this.user?.username;
           const data = await res.json();
@@ -450,6 +651,7 @@ export class CloudSync {
           if (typeof data.token === "string" && data.token) {
             localStorage.setItem("auth_token", data.token);
           }
+          writeAuthSessionBackup(this.user, data.token || localStorage.getItem("auth_token") || "");
           if (prevName !== this.user?.username) {
             window.dispatchEvent(new CustomEvent("cloudsync-auth-changed", { detail: this.user }));
           }
@@ -461,6 +663,7 @@ export class CloudSync {
             this.user = {};
             localStorage.removeItem("auth_user");
             localStorage.removeItem("auth_token");
+            clearAuthSessionBackup();
             window.dispatchEvent(new CustomEvent("cloudsync-auth-changed", { detail: null }));
           } else {
             this.isAuthenticated = Boolean(this.user && Object.keys(this.user).length > 0);
@@ -598,6 +801,8 @@ export class CloudSync {
     const IDB_HASH_SKIP = new Set([
       "workbox-expiration",
       "sunshine-device-db",
+      "sunshine_device_sig_db",
+      "sunshine_auth_session_db",
       "$scramjet",
       "__scramjet",
       "__op",
@@ -1787,6 +1992,8 @@ export class CloudSync {
     if (typeof data.token === "string" && data.token) {
       localStorage.setItem("auth_token", data.token);
     }
+    writeAuthSessionBackup(this.user, data.token || localStorage.getItem("auth_token") || "");
+    requestPersistentBrowserStorage();
     const gate = document.getElementById("auth-gate-backdrop");
     if (gate) gate.remove();
     this.updateModalState();
@@ -1843,6 +2050,7 @@ export class CloudSync {
     localStorage.removeItem("auth_user");
     localStorage.removeItem("auth_token");
     localStorage.removeItem("sunshine-sync-meta");
+    clearAuthSessionBackup();
 
     await this.wipeLocalData();
 
@@ -1909,7 +2117,9 @@ export class CloudSync {
         this.user = {};
         this._dirtyKeys.clear();
         localStorage.removeItem("auth_user");
+        localStorage.removeItem("auth_token");
         localStorage.removeItem("sunshine-sync-meta");
+        clearAuthSessionBackup();
 
         await this.wipeLocalData();
 

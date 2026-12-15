@@ -155,6 +155,8 @@ function _initSettings(): void {
     const IDB_EXPORT_SKIP = new Set([
       "workbox-expiration",
       "sunshine-device-db",
+      "sunshine_device_sig_db",
+      "sunshine_auth_session_db",
       "$scramjet",
       "__scramjet",
       "__op",
@@ -311,6 +313,8 @@ function _initSettings(): void {
       const IDB_IMPORT_SKIP = new Set([
         "workbox-expiration",
         "sunshine-device-db",
+      "sunshine_device_sig_db",
+      "sunshine_auth_session_db",
         "$scramjet",
         "__scramjet",
         "__op",
@@ -481,10 +485,21 @@ function _initSettings(): void {
           }
 
           try {
+            const preservedAuth: Record<string, string> = {};
+            for (const k of EXPORT_SKIP_LOCAL_KEYS) {
+              const v = localStorage.getItem(k);
+              if (v !== null) preservedAuth[k] = v;
+            }
             localStorage.clear();
+            for (const [k, v] of Object.entries(preservedAuth)) {
+              try {
+                localStorage.setItem(k, v);
+              } catch {}
+            }
             for (const [key, value] of Object.entries(
               importedData.localStorage,
             )) {
+              if (EXPORT_SKIP_LOCAL_KEYS.has(key)) continue;
               try {
                 localStorage.setItem(key, value);
               } catch (e) {
@@ -508,6 +523,8 @@ function _initSettings(): void {
             const IDB_IMPORT_SKIP = new Set([
         "workbox-expiration",
         "sunshine-device-db",
+      "sunshine_device_sig_db",
+      "sunshine_auth_session_db",
         "$scramjet",
         "__scramjet",
         "__op",

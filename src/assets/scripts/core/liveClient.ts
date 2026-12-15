@@ -1629,6 +1629,7 @@ function handleAccountBannedKick(reason = "Your account has been banned."): void
   try {
     localStorage.removeItem("auth_token");
     localStorage.removeItem("auth_user");
+    indexedDB?.deleteDatabase?.("sunshine_auth_session_db");
   } catch {}
   try {
     window.dispatchEvent(new CustomEvent("sunshine-account-banned", { detail: { reason } }));
@@ -1933,6 +1934,9 @@ function connectLiveEventSource(): void {
             if ((msg.revokedHashes as string[]).includes(hex)) {
               localStorage.removeItem("auth_token");
               localStorage.removeItem("auth_user");
+              try {
+                indexedDB?.deleteDatabase?.("sunshine_auth_session_db");
+              } catch {}
               window.dispatchEvent(new CustomEvent("cloudsync-auth-changed", { detail: null }));
               const w = window as unknown as { showToast?: (t: string, m: string) => void };
               w.showToast?.("info", "this device was signed out from your account settings");

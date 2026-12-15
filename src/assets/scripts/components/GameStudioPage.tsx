@@ -756,6 +756,7 @@ export default function GameStudioPage() {
     "editing"
   );
   const [isPublishing, setIsPublishing] = useState(false);
+  const [deletingGameId, setDeletingGameId] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isPaintingRef = useRef(false);
@@ -1372,6 +1373,25 @@ export default function GameStudioPage() {
     });
   }, []);
 
+  const removeDeletedGameLocal = useCallback((gameId: string) => {
+    if (!gameId) return;
+    setServerGameIds((prev) => {
+      if (!prev.has(gameId)) return prev;
+      const next = new Set(prev);
+      next.delete(gameId);
+      return next;
+    });
+    setCommunityGames((prev) => {
+      const next = prev.filter((g) => g.id !== gameId);
+      try {
+        localStorage.setItem("cookie_studio_games_v2", JSON.stringify(next.slice(0, 80)));
+      } catch {}
+      return next;
+    });
+    setPlayingProject((prev) => (prev?.id === gameId ? null : prev));
+    setPlayingCustomHtmlGame((prev) => (prev?.id === gameId ? null : prev));
+  }, []);
+
   const refreshCommunityLibrary = useCallback(async (forceFresh = false) => {
     setIsRefreshingLibrary(true);
     try {
@@ -1433,6 +1453,10 @@ export default function GameStudioPage() {
 
     const onSseStudio = (e: Event) => {
       const detail = (e as CustomEvent).detail;
+      if (detail?.event === "GAME_DELETED" && detail?.gameId) {
+        removeDeletedGameLocal(String(detail.gameId));
+        return;
+      }
       if (detail?.game?.id) {
         setServerGameIds((prev) => new Set(prev).add(detail.game.id));
         mergePublishedGame(detail.game);
@@ -1447,6 +1471,10 @@ export default function GameStudioPage() {
     try {
       const bc = new BroadcastChannel("cookie_studio_v1_channel");
       bc.onmessage = (ev) => {
+        if (ev.data?.type === "GAME_DELETED" && ev.data.gameId) {
+          removeDeletedGameLocal(String(ev.data.gameId));
+          return;
+        }
         if (ev.data?.type === "GAME_PUBLISHED" && ev.data.game?.id) {
           setServerGameIds((prev) => new Set(prev).add(ev.data.game.id));
           mergePublishedGame(ev.data.game);
@@ -1460,7 +1488,7 @@ export default function GameStudioPage() {
       document.removeEventListener("visibilitychange", onVisChange);
       broadcastRef.current?.close();
     };
-  }, [visible, subTab, activeGameId, mergePublishedGame, fetchCloudProgressForGame, refreshCommunityLibrary]);
+  }, [visible, subTab, activeGameId, mergePublishedGame, removeDeletedGameLocal, fetchCloudProgressForGame, refreshCommunityLibrary]);
 
   useEffect(() => {
     if (!visible) return;
@@ -4287,6 +4315,98 @@ export default function GameStudioPage() {
     [publishStudioGameToServer, mergePublishedGame]
   );
 
+  const canDeleteStudioGame = useCallback(
+    (g: StudioGameProject): boolean => {
+      const activeLow = getActiveAuthor().toLowerCase();
+      if (!activeLow || activeLow === "guest") return false;
+      if (String(g.author || "").trim().toLowerCase() === activeLow) return true;
+      if (
+        g.studioId &&
+        myStudios.some(
+          (st) => st.id === g.studioId && String(st.owner || "").trim().toLowerCase() === activeLow
+        )
+      ) {
+        return true;
+      }
+      return false;
+    },
+    [myStudios]
+  );
+
+  const performDeleteStudioGame = useCallback(
+    async (g: StudioGameProject) => {
+      if (!g?.id || deletingGameId) return;
+      setDeletingGameId(g.id);
+      try {
+        let authToken = "";
+        try {
+          authToken =
+            localStorage.getItem("auth_token") || localStorage.getItem("cloudsync_token") || "";
+        } catch {}
+        const isOnServer = !serverSyncLoaded || serverGameIds.has(g.id);
+        if (isOnServer) {
+          const res = await fetch(`/api/studio/games/${encodeURIComponent(g.id)}`, {
+            method: "DELETE",
+            credentials: "same-origin",
+            headers: {
+              ...(authToken
+                ? { Authorization: `Bearer ${authToken}`, "x-cloudsync-token": authToken }
+                : {}),
+            },
+          });
+          if (!res.ok && res.status !== 404) {
+            const data = await res.json().catch(() => null);
+            notifyToast(data?.error || `could not delete game (HTTP ${res.status})`, "error");
+            return;
+          }
+        }
+        removeDeletedGameLocal(g.id);
+        try {
+          broadcastRef.current?.postMessage({ type: "GAME_DELETED", gameId: g.id });
+        } catch {}
+        notifyToast(`deleted "${g.title}"`, "info");
+      } catch (err) {
+        notifyToast((err as Error)?.message || "failed to delete game", "error");
+      } finally {
+        setDeletingGameId(null);
+      }
+    },
+    [deletingGameId, serverSyncLoaded, serverGameIds, removeDeletedGameLocal]
+  );
+
+  const handleDeleteStudioGame = useCallback(
+    (g: StudioGameProject) => {
+      if (!g?.id) return;
+      const w = window as unknown as {
+        showToast?: (
+          type: string,
+          message: string,
+          icon?: string,
+          actions?: Array<{
+            text: string;
+            class?: string;
+            dismiss?: boolean;
+            callback?: () => void | Promise<void>;
+          }>,
+        ) => void;
+      };
+      if (typeof w.showToast === "function") {
+        w.showToast("info", `delete "${g.title}"?`, "trash", [
+          { text: "cancel", dismiss: true },
+          {
+            text: "delete",
+            class: "danger-btn",
+            dismiss: true,
+            callback: () => void performDeleteStudioGame(g),
+          },
+        ]);
+      } else if (window.confirm(`Delete "${g.title}" permanently?`)) {
+        void performDeleteStudioGame(g);
+      }
+    },
+    [performDeleteStudioGame]
+  );
+
   const handlePublishCustomHtmlGame = async (e: Event) => {
     e.preventDefault();
     if (isUploadingHtml) return;
@@ -5220,6 +5340,27 @@ export default function GameStudioPage() {
                             </button>
                           );
                         })()}
+                        {canDeleteStudioGame(g) && (
+                          <button
+                            type="button"
+                            class="studio-tool-btn"
+                            title="Delete game"
+                            disabled={deletingGameId === g.id}
+                            style={{
+                              borderColor: "rgba(248, 113, 113, 0.35)",
+                              color: "#f87171",
+                            }}
+                            onClick={() => handleDeleteStudioGame(g)}
+                          >
+                            <i
+                              class={
+                                deletingGameId === g.id
+                                  ? "fa-solid fa-spinner fa-spin"
+                                  : "fa-solid fa-trash"
+                              }
+                            ></i>
+                          </button>
+                        )}
                       </div>
 
                       {serverSyncLoaded &&
@@ -5837,6 +5978,28 @@ export default function GameStudioPage() {
                             onClick={() => void handleRepublishGame(g)}
                           >
                             <i class="fa-solid fa-cloud-arrow-up"></i> republish
+                          </button>
+                        )}
+                        {canDeleteStudioGame(g) && (
+                          <button
+                            type="button"
+                            class="studio-tool-btn"
+                            title="Delete game"
+                            disabled={deletingGameId === g.id}
+                            style={{
+                              borderColor: "rgba(248, 113, 113, 0.4)",
+                              color: "#f87171",
+                            }}
+                            onClick={() => handleDeleteStudioGame(g)}
+                          >
+                            <i
+                              class={
+                                deletingGameId === g.id
+                                  ? "fa-solid fa-spinner fa-spin"
+                                  : "fa-solid fa-trash"
+                              }
+                            ></i>{" "}
+                            delete
                           </button>
                         )}
                       </div>
@@ -7428,6 +7591,35 @@ export default function GameStudioPage() {
                       <i class="fa-solid fa-download"></i>
                       <span>export standalone playable .html</span>
                     </button>
+
+                    {(() => {
+                      const currentPublished = communityGames.find((g) => g.id === activeGameId);
+                      if (!currentPublished || !canDeleteStudioGame(currentPublished)) return null;
+                      return (
+                        <button
+                          type="button"
+                          class="studio-tool-btn"
+                          disabled={deletingGameId === currentPublished.id}
+                          style={{
+                            justifyContent: "center",
+                            width: "100%",
+                            marginTop: "6px",
+                            borderColor: "rgba(248, 113, 113, 0.45)",
+                            color: "#f87171",
+                          }}
+                          onClick={() => handleDeleteStudioGame(currentPublished)}
+                        >
+                          <i
+                            class={
+                              deletingGameId === currentPublished.id
+                                ? "fa-solid fa-spinner fa-spin"
+                                : "fa-solid fa-trash"
+                            }
+                          ></i>
+                          <span>delete published game</span>
+                        </button>
+                      );
+                    })()}
                   </>
                 )}
 

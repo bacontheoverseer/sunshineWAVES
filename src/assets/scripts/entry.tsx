@@ -43,6 +43,7 @@ function ensureCloudSyncLoaded() {
 
 function shouldPreloadCloudSync() {
   try {
+    if (localStorage.getItem("auth_token")) return true;
     const raw = localStorage.getItem("auth_user");
     if (!raw) return false;
     const user = JSON.parse(raw);
@@ -164,7 +165,8 @@ document.addEventListener("DOMContentLoaded", () => {
   if (shouldPreloadCloudSync()) {
     void ensureCloudSyncLoaded();
   } else {
-    scheduleIdleLoad(() => {
+    // Load promptly on next frame so IndexedDB/cookie session restore works immediately on reopen
+    requestAnimationFrame(() => {
       void ensureCloudSyncLoaded();
     });
   }
