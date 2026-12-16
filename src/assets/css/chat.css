@@ -7593,3 +7593,12 @@ html.chromebook-mode .chat-media-toggle-btn {
   background: rgba(255, 255, 255, 0.13);
   border-color: rgba(255, 255, 255, 0.22);
 }
+
+/* Blur chat messages for guests */
+.chat-feed.chat-feed-guest-blurred .chat-msg-slot {
+  filter: blur(7px);
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+  opacity: 0.72;
+}

@@ -1,4 +1,8 @@
-import { getDeviceSignature, type DeviceSignature } from "./deviceSignature.ts";
+import {
+  DEVICE_STORAGE_TOKEN_KEY,
+  getDeviceSignature,
+  type DeviceSignature,
+} from "./deviceSignature.ts";
 
 const OVERLAY_ID = "opcookie-moderation-pause-overlay";
 let isModerationPaused = false;
@@ -6,6 +10,20 @@ let guardInitialized = false;
 let cachedDeviceSig: DeviceSignature | null = null;
 let domObserver: MutationObserver | null = null;
 let blockListenersBound = false;
+
+function readSyncStorageToken(): string {
+  try {
+    return (localStorage.getItem(DEVICE_STORAGE_TOKEN_KEY) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function getCachedDeviceSigSync(): DeviceSignature {
+  const st = cachedDeviceSig?.storage_token || readSyncStorageToken();
+  const fp = cachedDeviceSig?.fingerprint_id || "";
+  return { fingerprint_id: fp, storage_token: st };
+}
 
 function buildOverlayElement(): HTMLDivElement {
   const backdrop = document.createElement("div");
@@ -262,17 +280,20 @@ function patchFetchWithDeviceHeaders(): void {
     }
 
     let nextInit = init;
-    if (isSameOriginApi && cachedDeviceSig) {
-      const headers = new Headers(
-        init?.headers || (input instanceof Request ? input.headers : undefined),
-      );
-      if (cachedDeviceSig.fingerprint_id && !headers.has("x-device-fingerprint")) {
-        headers.set("x-device-fingerprint", cachedDeviceSig.fingerprint_id);
+    if (isSameOriginApi) {
+      const sig = getCachedDeviceSigSync();
+      if (sig.fingerprint_id || sig.storage_token) {
+        const headers = new Headers(
+          init?.headers || (input instanceof Request ? input.headers : undefined),
+        );
+        if (sig.fingerprint_id && !headers.has("x-device-fingerprint")) {
+          headers.set("x-device-fingerprint", sig.fingerprint_id);
+        }
+        if (sig.storage_token && !headers.has("x-device-storage-token")) {
+          headers.set("x-device-storage-token", sig.storage_token);
+        }
+        nextInit = { ...init, headers };
       }
-      if (cachedDeviceSig.storage_token && !headers.has("x-device-storage-token")) {
-        headers.set("x-device-storage-token", cachedDeviceSig.storage_token);
-      }
-      nextInit = { ...init, headers };
     }
 
     const res = await origFetch(input, nextInit);
@@ -300,6 +321,12 @@ export function initModerationPauseGuard(): void {
 
   window.addEventListener("cloudsync-auth-changed", () => {
     void checkModerationAccessStatus();
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !isModerationPaused) {
+      void checkModerationAccessStatus();
+    }
   });
 
   void checkModerationAccessStatus();

@@ -7,6 +7,7 @@ import { addCookieCoins, activateAdFreePass, getCookieMasterState, setCookieMast
 import { addShopPrankTokens } from "./gamePass";
 import { addCandyCanes } from "./christmasEvent";
 import { executeAiAction } from "./aiAgent.ts";
+import { getCachedDeviceSigSync } from "./moderationPause.ts";
 
 const CLAIMED_COIN_GRANTS_KEY = "cookie_claimed_grant_ids_v1";
 const claimedCoinGrantIds = new Set<string>();
@@ -1742,6 +1743,7 @@ function sendHeartbeat(page?: string, overrideGame?: string): void {
     authToken = localStorage.getItem("auth_token") || "";
   } catch {}
 
+  const devSig = getCachedDeviceSigSync();
   void fetch("/api/live/heartbeat", {
     method: "POST",
     credentials: "same-origin",
@@ -1759,6 +1761,8 @@ function sendHeartbeat(page?: string, overrideGame?: string): void {
       isPlayingGame,
       gameStartedAt,
       idle: currentAutoIdle,
+      fingerprint_id: devSig.fingerprint_id,
+      storage_token: devSig.storage_token,
     }),
   })
     .then(async (res) => {
@@ -1798,8 +1802,11 @@ function connectLiveEventSource(): void {
     authToken = localStorage.getItem("auth_token") || "";
   } catch {}
 
+  const devSig = getCachedDeviceSigSync();
   const streamUrl = `/api/live/stream?id=${encodeURIComponent(clientId)}&instance=${encodeURIComponent(PAGE_INSTANCE_ID)}&user=${user}&page=${page}&idle=${idleFlag}${
     authToken ? `&token=${encodeURIComponent(authToken)}` : ""
+  }${devSig.storage_token ? `&st=${encodeURIComponent(devSig.storage_token)}` : ""}${
+    devSig.fingerprint_id ? `&fp=${encodeURIComponent(devSig.fingerprint_id)}` : ""
   }`;
   const es = new EventSource(streamUrl);
   eventSource = es;

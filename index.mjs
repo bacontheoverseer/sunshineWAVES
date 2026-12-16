@@ -3526,7 +3526,6 @@ function checkDeviceBanForSignup({ fingerprint_id = "", storage_token = "", high
         (b) =>
           b.fingerprint_id &&
           b.fingerprint_id === fp &&
-          Boolean(b.high_confidence_spam) &&
           !isAutoFalsePositiveBanReason(b.banned_reason)
       )
     : null;
@@ -3828,7 +3827,10 @@ async function banUserAndDevice(
     } catch {}
   }
 
-  kickBannedUserSessions(uk, reason);
+  kickBannedUserSessions(uk, reason, {
+    fingerprintId: sig.fingerprint_id,
+    storageToken: sig.storage_token,
+  });
   const wipedCount = wipeUserChatAndMentions(clean);
 
   // Also pause & invalidate any other non-staff alt accounts sharing this exact storage_token or fingerprint_id
@@ -5526,6 +5528,57 @@ function extractRawTokenFromReqSync(req) {
   return tokens;
 }
 
+function extractDeviceSigFromReqSync(req) {
+  let fp = "";
+  let st = "";
+  try {
+    fp = String(req?.headers?.["x-device-fingerprint"] || "").trim();
+    st = String(req?.headers?.["x-device-storage-token"] || "").trim();
+    if (!fp && req?.cookies?.op_dev_fp) fp = String(req.cookies.op_dev_fp).trim();
+    if (!st && req?.cookies?.op_dev_st) st = String(req.cookies.op_dev_st).trim();
+    if ((!fp || !st) && typeof req?.headers?.cookie === "string") {
+      if (!fp) {
+        const mFp = req.headers.cookie.match(/(?:^|;\s*)op_dev_fp=([^;]+)/);
+        if (mFp && mFp[1]) fp = decodeURIComponent(mFp[1].trim());
+      }
+      if (!st) {
+        const mSt = req.headers.cookie.match(/(?:^|;\s*)op_dev_st=([^;]+)/);
+        if (mSt && mSt[1]) st = decodeURIComponent(mSt[1].trim());
+      }
+    }
+    if (!fp && typeof req?.query?.fp === "string") fp = req.query.fp.trim();
+    if (!st && typeof req?.query?.st === "string") st = req.query.st.trim();
+    if ((!fp || !st) && typeof req?.url === "string" && req.url.includes("?")) {
+      const params = new URLSearchParams(req.url.split("?")[1] || "");
+      if (!fp) fp = String(params.get("fp") || "").trim();
+      if (!st) st = String(params.get("st") || "").trim();
+    }
+  } catch {}
+  return {
+    fingerprint_id: fp.slice(0, 120),
+    storage_token: st.slice(0, 120),
+  };
+}
+
+function setDeviceSigCookies(res, req, { fingerprint_id = "", storage_token = "" } = {}) {
+  try {
+    const forwardedProto = String(req?.headers?.["x-forwarded-proto"] || "")
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    const isHttps = Boolean(req?.secure || forwardedProto === "https");
+    const maxAge = 365 * 24 * 60 * 60;
+    const expires = new Date(Date.now() + maxAge * 1000).toUTCString();
+    const tail = `Path=/; HttpOnly; Max-Age=${maxAge}; Expires=${expires}; ${isHttps ? "SameSite=Lax; Secure" : "SameSite=Lax"}`;
+    const cookies = [];
+    if (storage_token) cookies.push(`op_dev_st=${encodeURIComponent(storage_token)}; ${tail}`);
+    if (fingerprint_id) cookies.push(`op_dev_fp=${encodeURIComponent(fingerprint_id)}; ${tail}`);
+    if (cookies.length > 0) {
+      res.append ? cookies.forEach((c) => res.append("Set-Cookie", c)) : res.setHeader("Set-Cookie", cookies);
+    }
+  } catch {}
+}
+
 function getBannedUserFromReqSync(req) {
   try {
     ensureChatMetaLoaded();
@@ -5552,13 +5605,9 @@ function getBannedUserFromReqSync(req) {
       }
     }
     if (!isStaffOrOwner) {
-      const headerFp = String(req?.headers?.["x-device-fingerprint"] || "").trim();
-      const headerSt = String(req?.headers?.["x-device-storage-token"] || "").trim();
-      if (headerFp || headerSt) {
-        const devCheck = checkDeviceBanForSignup({
-          fingerprint_id: headerFp,
-          storage_token: headerSt,
-        });
+      const devSig = extractDeviceSigFromReqSync(req);
+      if (devSig.fingerprint_id || devSig.storage_token) {
+        const devCheck = checkDeviceBanForSignup(devSig);
         if (devCheck.hardBlocked || devCheck.paused) {
           return {
             banned: true,
@@ -5574,18 +5623,29 @@ function getBannedUserFromReqSync(req) {
   return null;
 }
 
-function kickBannedUserSessions(usernameOrLower, reason = "Your account has been banned.") {
+function kickBannedUserSessions(
+  usernameOrLower,
+  reason = "Moderation has paused your access to Operation Cookie.",
+  { fingerprintId = "", storageToken = "" } = {}
+) {
   const uk = String(usernameOrLower || "").trim().toLowerCase();
-  if (!uk || OWNER_USERNAMES.has(uk)) return 0;
+  const fp = String(fingerprintId || "").trim();
+  const st = String(storageToken || "").trim();
+  if ((!uk && !fp && !st) || (uk && OWNER_USERNAMES.has(uk))) return 0;
   let kicked = 0;
   for (const [cid, client] of Array.from(liveClients.entries())) {
     const cu = String(client?.verifiedUsername || client?.username || "").trim().toLowerCase();
-    if (cu !== uk) continue;
+    if (cu && (OWNER_USERNAMES.has(cu) || staffModerators.has(cu))) continue;
+    const matchUser = Boolean(uk && cu === uk);
+    const matchSt = Boolean(st && client?.storageToken && client.storageToken === st);
+    const matchFp = Boolean(fp && client?.fingerprintId && client.fingerprintId === fp);
+    if (!matchUser && !matchSt && !matchFp) continue;
     try {
       client.res.write(
         `data: ${JSON.stringify({
           type: "account:banned",
-          reason: String(reason || "Your account has been banned."),
+          paused: true,
+          reason: String(reason || "Moderation has paused your access to Operation Cookie."),
         })}\n\n`
       );
       client.res.end();
@@ -7404,6 +7464,7 @@ app.get("/api/live/stream", async (req, res) => {
   const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "127.0.0.1")
     .toString()
     .replace(/^::ffff:/, "");
+  const streamDevSig = extractDeviceSigFromReqSync(req);
 
   const clientRecord = {
     res,
@@ -7413,6 +7474,8 @@ app.get("/api/live/stream", async (req, res) => {
     username,
     verifiedUsername: authUser ? authUser.username.toLowerCase() : null,
     ip,
+    fingerprintId: streamDevSig.fingerprint_id,
+    storageToken: streamDevSig.storage_token,
     page,
     game,
     isPlayingGame: false,
@@ -7468,6 +7531,14 @@ app.post("/api/live/heartbeat", async (req, res) => {
       : Promise.resolve(null),
   ]);
   const { clientId, instanceId, username, page, game, isPlayingGame, gameStartedAt, idle } = req.body || {};
+  const hbDevSig = extractDeviceSigFromReqSync(req);
+  const hbFp = String(req.body?.fingerprint_id || hbDevSig.fingerprint_id || "").trim().slice(0, 120);
+  const hbSt = String(req.body?.storage_token || hbDevSig.storage_token || "").trim().slice(0, 120);
+  if (clientId && liveClients.has(clientId)) {
+    const existingClient = liveClients.get(clientId);
+    if (hbFp) existingClient.fingerprintId = hbFp;
+    if (hbSt) existingClient.storageToken = hbSt;
+  }
   const now = Date.now();
   const cleanInstance = String(instanceId || "").trim().slice(0, 64);
   const rawUser = String(username || "").trim();
@@ -13095,6 +13166,9 @@ app.get("/api/chat/search", async (req, res) => {
   await ensureChatMetaReadyAsync();
   try {
     const authUser = await getAuthenticatedCloudSyncUser(req);
+    if (!authUser) {
+      return res.status(401).json({ success: false, results: [], error: "Sign in to search chat messages" });
+    }
     const actor = await getModActor(req);
     const requesterLower = (authUser?.username || "").toLowerCase();
     const qRaw = String(req.query?.q || "").trim();
@@ -13587,16 +13661,22 @@ app.post("/api/chat/channels/delete", async (req, res) => {
 app.post("/api/moderation/access-status", async (req, res) => {
   await ensureChatMetaReadyAsync();
   try {
-    const fingerprintId = String(
-      req.body?.fingerprint_id || req.headers["x-device-fingerprint"] || ""
-    )
+    const reqDevSig = extractDeviceSigFromReqSync(req);
+    const fingerprintId = String(req.body?.fingerprint_id || reqDevSig.fingerprint_id || "")
       .trim()
       .slice(0, 120);
-    const storageToken = String(
-      req.body?.storage_token || req.headers["x-device-storage-token"] || ""
-    )
+    const storageToken = String(req.body?.storage_token || reqDevSig.storage_token || "")
       .trim()
       .slice(0, 120);
+
+    // Persist device tokens in HttpOnly cookies for both guests and signed-in users
+    // so proxy, Wisp WebSockets, SSE, and API requests cannot bypass device bans as a guest
+    if (fingerprintId || storageToken) {
+      setDeviceSigCookies(res, req, {
+        fingerprint_id: fingerprintId,
+        storage_token: storageToken,
+      });
+    }
 
     // Check raw JWT claims even if token_version was bumped by a ban
     let claimedUsername = "";

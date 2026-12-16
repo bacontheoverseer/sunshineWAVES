@@ -7375,7 +7375,7 @@ export default function ChatModal() {
           {/* Messages feed */}
           <div
             ref={chatFeedRef}
-            class="chat-feed"
+            class={`chat-feed${!cloudUser ? " chat-feed-guest-blurred" : ""}`}
             onScroll={
               chromebookMode && hasHiddenOlderMessages
                 ? (e) => {
@@ -7714,7 +7714,7 @@ export default function ChatModal() {
               <div class="chat-auth-locked">
                 <div class="chat-auth-locked-text">
                   <i class="fa-solid fa-lock"></i>
-                  <span>log in or sign up to chat or join voice.</span>
+                  <span>log in or sign up to read messages, chat, or join voice.</span>
                 </div>
                 <button
                   type="button"
