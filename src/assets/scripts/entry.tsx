@@ -1,5 +1,6 @@
 import { render } from "preact";
 import App from "./App.tsx";
+import "./core/posthog.ts";
 import { store } from "./state/store.ts";
 import { initUiSignals } from "./core/uiSignals";
 import { initClickParticles } from "./core/particles.ts";

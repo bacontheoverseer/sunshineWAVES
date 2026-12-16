@@ -13,6 +13,10 @@ import helmet from "helmet";
 import { LRUCache } from "lru-cache";
 import rateLimit from "express-rate-limit";
 import cookieParser from "cookie-parser";
+import { PostHog } from "posthog-node";
+import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
+import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
+import { resourceFromAttributes } from "@opentelemetry/resources";
 import { server as wisp } from "@mercuryworkshop/wisp-js";
 import aivenDb, { isAivenConfigured } from "./db.js";
 import { renderStandaloneLegalHtml } from "./src/assets/scripts/core/legalDocs.js";
@@ -10809,6 +10813,80 @@ app.get(["/api/users", "/api/cloudsync/users"], async (req, res) => {
 // --- Agentic Cookie AI (OpenRouter: openrouter/free) ---
 const OPENROUTER_API_KEY = String(process.env.OPENROUTER_API_KEY || "").trim();
 const OPENROUTER_MODEL = "openrouter/free";
+
+// PostHog AI Observability: manual $ai_generation capture around the OpenRouter fetch below.
+const POSTHOG_AI_TOKEN = String(process.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN || "").trim();
+const POSTHOG_AI_HOST = String(process.env.VITE_PUBLIC_POSTHOG_HOST || "").trim();
+const posthogAiClient = POSTHOG_AI_TOKEN
+  ? new PostHog(POSTHOG_AI_TOKEN, { ...(POSTHOG_AI_HOST ? { host: POSTHOG_AI_HOST } : {}) })
+  : null;
+if (!posthogAiClient && NODE_ENV !== "production") {
+  console.warn(
+    "VITE_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once VITE_PUBLIC_POSTHOG_PROJECT_TOKEN is configured",
+  );
+}
+
+// PostHog Logs: a dedicated OTel LoggerProvider/logger used only for the purpose-written lines below.
+// Existing console output and loggers are intentionally NOT routed through this exporter.
+let posthogLoggerProvider = null;
+let posthogLogger = null;
+if (POSTHOG_AI_TOKEN && POSTHOG_AI_HOST) {
+  try {
+    posthogLoggerProvider = new LoggerProvider({
+      resource: resourceFromAttributes({ "service.name": "operation-cookie-server" }),
+      processors: [
+        new BatchLogRecordProcessor(
+          new OTLPLogExporter({
+            url: `${POSTHOG_AI_HOST.replace(/\/+$/, "")}/i/v1/logs`,
+            headers: { Authorization: `Bearer ${POSTHOG_AI_TOKEN}` },
+          }),
+        ),
+      ],
+    });
+    posthogLogger = posthogLoggerProvider.getLogger("operation-cookie-server");
+  } catch {
+    posthogLoggerProvider = null;
+    posthogLogger = null;
+  }
+}
+function emitPosthogLog(severityText, body, attributes = {}) {
+  if (!posthogLogger) return;
+  try {
+    posthogLogger.emit({ severityText, body, attributes });
+  } catch {}
+}
+
+function toPosthogAiId(raw, fallbackPrefix = "cookie-ai") {
+  const cleaned = String(raw || "").replace(/[^A-Za-z0-9\-_~.@()!':|]/g, "_").slice(0, 100);
+  return cleaned || `${fallbackPrefix}-${crypto.randomUUID()}`;
+}
+
+function capturePosthogAiGeneration(analytics, props) {
+  if (!posthogAiClient) return;
+  try {
+    const traceId = analytics.traceId;
+    const hasUser = Boolean(analytics.userId);
+    const payload = {
+      distinctId: hasUser ? String(analytics.userId) : traceId,
+      event: "$ai_generation",
+      properties: {
+        $ai_trace_id: traceId,
+        $ai_session_id: analytics.sessionId || null,
+        $ai_span_name: analytics.source || "cookie_ai_chat",
+        $ai_provider: "openrouter",
+        $ai_base_url: "https://openrouter.ai/api/v1",
+        $ai_request_url: "https://openrouter.ai/api/v1/chat/completions",
+        $ai_temperature: 0.7,
+        $ai_max_tokens: 700,
+        $ai_stream: false,
+        ...(hasUser ? {} : { $process_person_profile: false }),
+        ...props,
+      },
+    };
+    if (typeof posthogAiClient.captureAi === "function") posthogAiClient.captureAi(payload);
+    else posthogAiClient.capture(payload);
+  } catch {}
+}
 const AI_BOT_USERNAME = "cookieai";
 const AI_BOT_BIO =
   "ask questions, open sites in the proxy, launch games, or build 2d & 3d games in creative studio.";
@@ -11006,7 +11084,7 @@ function parseAiActionDirectives(rawText, lastUserPrompt = "") {
   return { reply: cleaned || summarizeAiActionsFallback(actions), actions };
 }
 
-async function callOpenRouterAgentic({ messages, username = "", context = {} }) {
+async function callOpenRouterAgentic({ messages, username = "", context = {}, analytics = {} }) {
   if (!OPENROUTER_API_KEY) {
     throw new Error("Cookie AI service is not configured yet");
   }
@@ -11022,9 +11100,20 @@ async function callOpenRouterAgentic({ messages, username = "", context = {} }) 
     throw new Error("Message cannot be empty");
   }
 
+  const aiAnalytics = {
+    userId: analytics.userId || "",
+    source: analytics.source,
+    sessionId: toPosthogAiId(analytics.sessionId, "cookie-ai-session"),
+    traceId: crypto.randomUUID(),
+  };
+  const aiStartedAt = Date.now();
+  let aiInputMessages = [];
+  let aiHttpStatus;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 35000);
   try {
+    const systemPrompt = buildCookieAiSystemPrompt(username, context);
+    aiInputMessages = [{ role: "system", content: systemPrompt }, ...cleanMessages];
     const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -11035,15 +11124,13 @@ async function callOpenRouterAgentic({ messages, username = "", context = {} }) 
       },
       body: JSON.stringify({
         model: OPENROUTER_MODEL,
-        messages: [
-          { role: "system", content: buildCookieAiSystemPrompt(username, context) },
-          ...cleanMessages,
-        ],
+        messages: aiInputMessages,
         max_tokens: 700,
         temperature: 0.7,
       }),
       signal: controller.signal,
     });
+    aiHttpStatus = res.status;
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       const errMsg = data?.error?.message || data?.error || `AI service HTTP ${res.status}`;
@@ -11053,6 +11140,23 @@ async function callOpenRouterAgentic({ messages, username = "", context = {} }) 
       data?.choices?.[0]?.message?.content ||
       data?.choices?.[0]?.text ||
       "";
+    capturePosthogAiGeneration(aiAnalytics, {
+      $ai_model: String(data?.model || OPENROUTER_MODEL),
+      $ai_input: aiInputMessages,
+      $ai_input_tokens: data?.usage?.prompt_tokens,
+      $ai_output_choices: [{ role: "assistant", content: rawContent }],
+      $ai_output_tokens: data?.usage?.completion_tokens,
+      $ai_latency: (Date.now() - aiStartedAt) / 1000,
+      $ai_http_status: aiHttpStatus,
+      $ai_is_error: false,
+    });
+    emitPosthogLog("info", "cookie ai chat completion succeeded", {
+      source: String(aiAnalytics.source || "cookie_ai_chat"),
+      model: String(data?.model || OPENROUTER_MODEL),
+      latency_ms: Date.now() - aiStartedAt,
+      http_status: aiHttpStatus,
+      posthogDistinctId: aiAnalytics.userId ? String(aiAnalytics.userId) : undefined,
+    });
     const lastUserMsg = [...cleanMessages].reverse().find((m) => m.role === "user")?.content || "";
     const parsed = parseAiActionDirectives(rawContent, lastUserMsg);
     return {
@@ -11060,6 +11164,24 @@ async function callOpenRouterAgentic({ messages, username = "", context = {} }) 
       actions: parsed.actions,
       model: "cookie-ai",
     };
+  } catch (err) {
+    capturePosthogAiGeneration(aiAnalytics, {
+      $ai_model: OPENROUTER_MODEL,
+      $ai_input: aiInputMessages,
+      $ai_output_choices: [],
+      $ai_latency: (Date.now() - aiStartedAt) / 1000,
+      $ai_http_status: aiHttpStatus,
+      $ai_is_error: true,
+      $ai_error: String(err?.message || err).slice(0, 500),
+    });
+    emitPosthogLog("error", "cookie ai chat completion failed", {
+      source: String(aiAnalytics.source || "cookie_ai_chat"),
+      error_message: String(err?.message || err).slice(0, 300),
+      latency_ms: Date.now() - aiStartedAt,
+      http_status: aiHttpStatus,
+      posthogDistinctId: aiAnalytics.userId ? String(aiAnalytics.userId) : undefined,
+    });
+    throw err;
   } finally {
     clearTimeout(timeoutId);
   }
@@ -11081,6 +11203,11 @@ app.post("/api/ai/chat", async (req, res) => {
       messages,
       username: authUser?.username || String(context?.username || "").trim(),
       context: context && typeof context === "object" ? context : {},
+      analytics: {
+        userId: authUser?.id ? String(authUser.id) : "",
+        sessionId: context?.conversationId,
+        source: "cookie_ai_chat",
+      },
     });
     res.setHeader("Cache-Control", "no-store, max-age=0");
     res.json({
@@ -11105,7 +11232,7 @@ function makeAiDmChannelId(username) {
   return "dm:" + [clean, AI_BOT_USERNAME].sort().join(":");
 }
 
-async function triggerAiBotDmReply(channel, senderUsername) {
+async function triggerAiBotDmReply(channel, senderUsername, senderUserId = "") {
   // If an admin has taken over Cookie AI for this DM channel, pause auto-LLM replies!
   if (aiPuppetChannels.has(channel)) return;
   try {
@@ -11132,6 +11259,11 @@ async function triggerAiBotDmReply(channel, senderUsername) {
       messages: dmMessages,
       username: senderUsername,
       context: { channel },
+      analytics: {
+        userId: senderUserId ? String(senderUserId) : "",
+        sessionId: `cookie-ai-dm:${channel}`,
+        source: "cookie_ai_dm",
+      },
     });
 
     const aiNow = nextCanonicalChatTs();
@@ -12879,7 +13011,7 @@ app.post("/api/chat/send", async (req, res) => {
       sanitizedMsg.author.toLowerCase() !== AI_BOT_USERNAME &&
       sanitizedMsg.channel.toLowerCase().split(":").slice(1).includes(AI_BOT_USERNAME)
     ) {
-      void triggerAiBotDmReply(sanitizedMsg.channel, sanitizedMsg.author);
+      void triggerAiBotDmReply(sanitizedMsg.channel, sanitizedMsg.author, authUser?.id || "");
     }
 
     res.json({ success: true, message: sanitizedMsg });
@@ -20606,6 +20738,18 @@ async function gracefulShutdown() {
     sharedCloudSyncDb?.close();
     sharedCloudSyncDb = null;
   } catch {}
+  if (posthogLoggerProvider) {
+    await Promise.race([
+      posthogLoggerProvider.shutdown().catch(() => { }),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  }
+  if (posthogAiClient) {
+    await Promise.race([
+      posthogAiClient.shutdown().catch(() => { }),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  }
   await vite?.close().catch(() => { });
   for (const conn of connections) conn.destroy();
   connections.clear();
@@ -20744,6 +20888,12 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log(
     `server listening on 0.0.0.0:${PORT}!! ~ caching: ${CACHING_ENABLED ? "yes" : "no"} ~ cloudsync: ${USE_SUPABASE_CLOUDSYNC ? "supabase" : "sqlite"} ~ openai-mod: ${isOpenAIModerationConfigured() ? "on" : "off"}`,
   );
+  emitPosthogLog("info", "server started", {
+    port: PORT,
+    node_env: String(NODE_ENV || ""),
+    cloudsync_backend: USE_SUPABASE_CLOUDSYNC ? "supabase" : "sqlite",
+    caching_enabled: Boolean(CACHING_ENABLED),
+  });
   void getCloudSyncUsersMapAsync().catch(() => {});
   void ensureChatMetaReadyAsync().catch(() => {});
   setTimeout(() => {

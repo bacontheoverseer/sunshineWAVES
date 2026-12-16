@@ -7,6 +7,7 @@ import {
   type AiAgentAction,
 } from "../core/aiAgent.ts";
 import { getCookieCoins } from "../core/cookieCoins.ts";
+import posthog from "../core/posthog.ts";
 
 interface AiChatMsg {
   id: string;
@@ -18,6 +19,21 @@ interface AiChatMsg {
 }
 
 const STORAGE_KEY = "sunshine_cookie_ai_history_v1";
+const SESSION_STORAGE_KEY = "sunshine_cookie_ai_session_v1";
+
+// One id per saved conversation so server-side AI traces group into a single session.
+function getAiConversationId(): string {
+  try {
+    let id = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!id) {
+      id = `cookie-ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      localStorage.setItem(SESSION_STORAGE_KEY, id);
+    }
+    return id;
+  } catch {
+    return "";
+  }
+}
 
 const QUICK_PROMPTS = [
   "switch theme to tokyo night",
@@ -122,6 +138,7 @@ export default function AiAssistantModal() {
             username,
             theme: localStorage.getItem("theme") || "default",
             coins: getCookieCoins(),
+            conversationId: getAiConversationId(),
           },
         }),
       });
@@ -132,6 +149,10 @@ export default function AiAssistantModal() {
 
       const actions: AiAgentAction[] = Array.isArray(data.actions) ? data.actions : [];
       const executed = executeAiActions(actions);
+      posthog.capture("ai_assistant_message_sent", {
+        action_count: actions.length,
+        used_quick_prompt: overrideText !== undefined,
+      });
 
       const aiMsg: AiChatMsg = {
         id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -282,6 +303,7 @@ export default function AiAssistantModal() {
                   setErrorMsg(null);
                   try {
                     localStorage.removeItem(STORAGE_KEY);
+                    localStorage.removeItem(SESSION_STORAGE_KEY);
                   } catch {}
                 }}
                 style={{

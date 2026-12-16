@@ -12,6 +12,7 @@ export default defineConfig({
     meow(),
   ],
   root: "src",
+  envDir: __dirname,
   publicDir: resolve(__dirname, "public"),
   server: {
     headers: {

@@ -18,6 +18,7 @@ import {
   syncAdFreeDomClass,
 } from "../core/cookieCoins.ts";
 import CookiePassPanel from "./CookiePassPanel.tsx";
+import posthog from "../core/posthog.ts";
 
 interface MasterConfig {
   configured: boolean;
@@ -348,6 +349,7 @@ export default function CookieMasterPage() {
             lastDailyClaimAt: prev?.lastDailyClaimAt || 0,
           });
           setAwaitingCheckout(false);
+          posthog.capture("cookie_master_activated_via_checkout");
           notifyToast("cookie master unlocked! enjoy ad-free mode & daily coins", "success");
           return;
         }
@@ -568,6 +570,10 @@ export default function CookieMasterPage() {
         lastDailyClaimAt: prev?.lastDailyClaimAt || 0,
       });
       refreshState();
+      posthog.capture("cookie_master_purchased_with_coins", {
+        coins_spent: activeCoinPrice,
+        duration_days: activeDurationDays,
+      });
       notifyToast(`cookie master unlocked for ${activeDurationDays} days! enjoy ad-free mode & daily coins`, "success");
     } catch {
       if (activeCoinPrice > 0) {
@@ -615,6 +621,7 @@ export default function CookieMasterPage() {
     }
 
     // Let native <a target="_blank" rel="noopener noreferrer"> open cleanly without iframe/COEP blocks
+    posthog.capture("cookie_master_checkout_started");
     setAwaitingCheckout(true);
   };
 
