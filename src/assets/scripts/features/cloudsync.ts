@@ -3,6 +3,7 @@ import {
   DEVICE_STORAGE_TOKEN_KEY,
   getDeviceSignature,
 } from "../core/deviceSignature.ts";
+import posthog, { resetIdentity } from "../core/posthog.ts";
 
 interface SyncMeta {
   dirty: boolean;
@@ -1713,6 +1714,7 @@ export class CloudSync {
         if (toastController) toastController.hide();
         this._loginTurnstileToken = "";
         this.setSession(data as unknown as SessionData);
+        posthog.capture("user_logged_in");
         await this.toggleModal();
         await this.restoreData();
         if (this.isAuthenticated && this.user?.hasRecoveryQuestion === false) {
@@ -1822,6 +1824,7 @@ export class CloudSync {
         if (toastController) toastController.hide();
         this._turnstileToken = "";
         this.setSession(data as unknown as SessionData);
+        posthog.capture("user_signed_up");
         this.syncMeta.dirty = true;
         this._dirtyKeys.clear();
         this.saveMeta();
@@ -1929,6 +1932,7 @@ export class CloudSync {
         window.showToast("success", "password reset! welcome back", "check");
       }
       this.setSession(data as unknown as SessionData);
+      posthog.capture("password_recovered");
       await this.toggleModal();
       await this.restoreData();
     } catch {
@@ -2046,6 +2050,8 @@ export class CloudSync {
     this.stopPolling();
     this.isAuthenticated = false;
     this.user = {};
+    posthog.capture("user_logged_out");
+    resetIdentity();
     this._dirtyKeys.clear();
     localStorage.removeItem("auth_user");
     localStorage.removeItem("auth_token");

@@ -7,6 +7,7 @@ import { createLuaGlobals, transpileLuaToJs } from "../core/luaTranspiler.ts";
 import { generateAi2DGame, generateAi3DGame } from "../studio3d/aiGameBuilder.ts";
 import { moderateChatMessage } from "../core/contentFilter.ts";
 import { awardGamePassXp } from "../core/gamePass.ts";
+import posthog from "../core/posthog.ts";
 import {
   formatCookieCoins,
   getCookieCoins,
@@ -4473,6 +4474,11 @@ export default function GameStudioPage() {
       try {
         broadcastRef.current?.postMessage({ type: "GAME_PUBLISHED", game: savedGame });
       } catch {}
+      posthog.capture("game_published", {
+        game_id: savedGame.id,
+        game_type: "custom_html",
+        coins_spent: CUSTOM_HTML_UPLOAD_COST,
+      });
 
       notifyToast(
         `published custom index.html game "${savedGame.title}" under ${userStudio.name}! (-1,000 coins)`,
@@ -4532,6 +4538,11 @@ export default function GameStudioPage() {
         broadcastRef.current?.postMessage({ type: "GAME_PUBLISHED", game: savedGame });
       } catch {}
 
+      posthog.capture("game_published", {
+        game_id: savedGame.id,
+        game_type: "studio",
+        is_update: Boolean(canUpdateExisting),
+      });
       addCookieCoins(50, `published "${savedGame.title}" under ${userStudio.name}`);
       awardGamePassXp(40, "game", { label: `published ${savedGame.title}` });
       const updatedStudio: StudioProfile = {

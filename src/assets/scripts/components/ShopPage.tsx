@@ -15,6 +15,7 @@ import { getClientId, executeTrollAction, isLiveStreamConnected } from "../core/
 import { moderateChatMessage } from "../core/contentFilter.ts";
 import { isChromebookModeEnabled } from "../core/chromebookMode.ts";
 import { consumeShopPrankToken, getShopPrankTokens } from "../core/gamePass.ts";
+import posthog from "../core/posthog.ts";
 
 interface ShopTrollItem {
   id: string;
@@ -495,6 +496,11 @@ export default function ShopPage() {
     const nextUntil = activateAdFreePass(pass.durationMs);
     setAdFreeUntil(nextUntil);
     setCoins(getCookieCoins());
+    posthog.capture("ad_free_pass_purchased", {
+      pass_name: pass.name,
+      coins_spent: pass.cost,
+      duration_ms: pass.durationMs,
+    });
     notifyToast(
       `activated ${pass.name} (-${pass.cost.toLocaleString()} coins · ${formatAdFreeRemaining(nextUntil)})`,
       "success"
@@ -599,6 +605,14 @@ export default function ShopPage() {
         } catch {}
       }
 
+      posthog.capture("shop_troll_purchased", {
+        item_id: item.id,
+        item_category: item.category,
+        action: item.action,
+        coins_spent: usedFreeToken ? 0 : item.cost,
+        used_free_token: usedFreeToken,
+        is_self: isSelf,
+      });
       notifyToast(
         usedFreeToken
           ? `sent 1x "${item.name}" to @${targetUser} (used 1 free prank token!)`

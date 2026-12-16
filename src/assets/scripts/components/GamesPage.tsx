@@ -6,6 +6,7 @@ import { showHomeView } from "../state/store.ts";
 import { attachSearchLight } from "../core/searchLight.ts";
 import { useChromebookMode } from "../core/chromebookMode.ts";
 import { addCookieCoins } from "../core/cookieCoins.ts";
+import posthog from "../core/posthog.ts";
 import {
   getFavoriteGames,
   normalizeGameKey,
@@ -546,6 +547,10 @@ export default function GamesPage() {
 
   const handlePlay = useCallback(
     async (game: GameEntry) => {
+      posthog.capture("game_played", {
+        game_name: game.name,
+        is_external: Boolean(game.isExternal),
+      });
       if (game.isExternal) {
         window.open(game.gameUrl, "_blank");
       } else if ((window as any).sunshineApp?.handleSearch) {
