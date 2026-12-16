@@ -4460,6 +4460,13 @@ function getAllStaffNotesList(limit = 100) {
   return combined.slice(0, limit);
 }
 
+let lastCanonicalChatTs = 0;
+function nextCanonicalChatTs() {
+  const now = Date.now();
+  lastCanonicalChatTs = now > lastCanonicalChatTs ? now : lastCanonicalChatTs + 1;
+  return lastCanonicalChatTs;
+}
+
 function extractChatMessageTs(m) {
   if (!m || typeof m !== "object") return 0;
   const direct = Number(m.createdAt) || 0;
@@ -4467,6 +4474,12 @@ function extractChatMessageTs(m) {
   const idMatch = /^msg_(\d{10,15})_/.exec(String(m.id || ""));
   if (idMatch) return Number(idMatch[1]) || 0;
   return 0;
+}
+
+function compareServerChatMessages(a, b) {
+  const diff = extractChatMessageTs(a) - extractChatMessageTs(b);
+  if (diff !== 0) return diff;
+  return String(a?.id || "").localeCompare(String(b?.id || ""));
 }
 
 function isPinnedHistoryChannel(channelId) {
@@ -4484,7 +4497,7 @@ function isPinnedHistoryChannel(channelId) {
 
 function trimChatHistoryPerChannel(list) {
   if (!Array.isArray(list) || list.length === 0) return [];
-  const sorted = [...list].sort((a, b) => extractChatMessageTs(a) - extractChatMessageTs(b));
+  const sorted = [...list].sort(compareServerChatMessages);
   const perChannelCounts = new Map();
   const keptReversed = [];
   let publicNormalCount = 0;
@@ -10694,6 +10707,7 @@ app.get("/api/chat/state", async (req, res) => {
   res.setHeader("Cache-Control", "no-store, max-age=0");
   res.json({
     success: true,
+    serverNow: Date.now(),
     messages: stateMessages,
     hasMoreMessages: visibleMessages.length > stateMessages.length,
     presenceAt: presence.snapshotAt,
@@ -11120,7 +11134,7 @@ async function triggerAiBotDmReply(channel, senderUsername) {
       context: { channel },
     });
 
-    const aiNow = Date.now();
+    const aiNow = nextCanonicalChatTs();
     const aiMsg = {
       id: `msg_${aiNow}_${Math.random().toString(36).slice(2, 8)}`,
       channel,
@@ -11159,7 +11173,7 @@ async function triggerAiBotDmReply(channel, senderUsername) {
       isTyping: false,
       at: Date.now(),
     });
-    const errNow = Date.now();
+    const errNow = nextCanonicalChatTs();
     const errMsg = {
       id: `msg_${errNow}_${Math.random().toString(36).slice(2, 8)}`,
       channel,
@@ -12617,7 +12631,6 @@ app.post("/api/chat/send", async (req, res) => {
       ...(cleanPartnerCard ? { partnerCard: cleanPartnerCard } : {}),
       ...(cleanReplyTo ? { replyTo: cleanReplyTo } : {}),
       channel: String(message.channel).trim().slice(0, 120),
-      createdAt: Number(message?.createdAt) > 0 ? Number(message.createdAt) : nowMs,
     };
     if (!cleanReplyTo) delete sanitizedMsg.replyTo;
 
@@ -12841,6 +12854,7 @@ app.post("/api/chat/send", async (req, res) => {
       }
     }
 
+    sanitizedMsg.createdAt = nextCanonicalChatTs();
     chatHistory.push(sanitizedMsg);
     if (authUser?.username && typeof recordUserClanBattleMetricServer === "function") {
       recordUserClanBattleMetricServer(authUser.username, "chat_activity", 1);

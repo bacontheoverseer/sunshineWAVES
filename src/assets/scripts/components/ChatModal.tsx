@@ -452,9 +452,15 @@ function getLocalDayKey(epochMs: number): string {
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 }
 
+function compareChatMessages(a: ChatMessage, b: ChatMessage): number {
+  const diff = getMsgTimestampMs(a) - getMsgTimestampMs(b);
+  if (diff !== 0) return diff;
+  return String(a.id || "").localeCompare(String(b.id || ""));
+}
+
 function trimClientMessagesPerChannel(list: ChatMessage[]): ChatMessage[] {
   if (!Array.isArray(list) || list.length === 0) return [];
-  const sortedAll = [...list].sort((a, b) => getMsgTimestampMs(a) - getMsgTimestampMs(b));
+  const sortedAll = [...list].sort(compareChatMessages);
   const perChCounts = new Map<string, number>();
   const trimmedRev: ChatMessage[] = [];
   for (let i = sortedAll.length - 1; i >= 0; i--) {
@@ -1784,6 +1790,7 @@ export default function ChatModal() {
   const seenMessageIdsRef = useRef<Set<string>>(new Set(messages.map((m) => m.id)));
   const pendingMessageIdsRef = useRef<Set<string>>(new Set());
   const recentlySentMessageAtRef = useRef<Map<string, number>>(new Map());
+  const serverClockOffsetMsRef = useRef<number>(0);
   const cloudUserRef = useRef<string | null>(cloudUser);
   cloudUserRef.current = cloudUser;
   const lastPresenceAtRef = useRef<number>(0);
@@ -2484,7 +2491,7 @@ export default function ChatModal() {
               ...(incoming.customization ? { customization: incoming.customization } : {}),
             };
             const finalNext = createdAtChanged
-              ? next.sort((a, b) => getMsgTimestampMs(a) - getMsgTimestampMs(b))
+              ? next.sort(compareChatMessages)
               : next;
             try {
               batchedLocalStorageSet("cookie_chat_messages_v2", JSON.stringify(finalNext));
@@ -2498,7 +2505,7 @@ export default function ChatModal() {
           prev.length > 0 &&
           incomingTs > 0 &&
           incomingTs < getMsgTimestampMs(prev[prev.length - 1]!)
-            ? [...prev, incoming].sort((a, b) => getMsgTimestampMs(a) - getMsgTimestampMs(b))
+            ? [...prev, incoming].sort(compareChatMessages)
             : [...prev, incoming];
         const updated = trimClientMessagesPerChannel(combined);
         try {
@@ -3183,6 +3190,9 @@ export default function ChatModal() {
         .then((data) => {
           if (!data) return;
           initialStateLoadedRef.current = true;
+          if (typeof data.serverNow === "number" && Number.isFinite(data.serverNow) && data.serverNow > 0) {
+            serverClockOffsetMsRef.current = data.serverNow - Date.now();
+          }
           if (Array.isArray(data.channels)) {
             setChatChannels(data.channels);
           }
@@ -3266,10 +3276,16 @@ export default function ChatModal() {
                     JSON.stringify(existing.clan || null) !== JSON.stringify(srv.clan || null) ||
                     JSON.stringify(existing.customization || null) !==
                       JSON.stringify(srv.customization || null);
-                  if (editChanged || reactionsChanged || pollChanged || metaChanged) {
+                  const createdAtChanged = Boolean(
+                    typeof srv.createdAt === "number" &&
+                      srv.createdAt > 0 &&
+                      srv.createdAt !== existing.createdAt
+                  );
+                  if (editChanged || reactionsChanged || pollChanged || metaChanged || createdAtChanged) {
                     changed = true;
                     kept.push({
                       ...existing,
+                      ...(createdAtChanged ? { createdAt: srv.createdAt } : {}),
                       text: srv.text,
                       ...(srv.edited !== undefined ? { edited: srv.edited } : {}),
                       ...(srv.editedAt !== undefined ? { editedAt: srv.editedAt } : {}),
@@ -4552,7 +4568,13 @@ export default function ChatModal() {
         : null;
 
       const activeReply = replyingTo;
-      const sentCreatedAt = Date.now();
+      const nowLocal = Date.now();
+      const currentChMsgs = channelMessagesRef.current;
+      const lastChTs =
+        currentChMsgs.length > 0
+          ? getMsgTimestampMs(currentChMsgs[currentChMsgs.length - 1]!)
+          : 0;
+      const sentCreatedAt = Math.max(nowLocal + serverClockOffsetMsRef.current, lastChTs + 1);
       const targetChannel = activeChannel.startsWith("dm:")
         ? makeDmChannelId(cloudUser, getDmPartnerName(activeChannel, cloudUser))
         : activeChannel;
@@ -5381,16 +5403,18 @@ export default function ChatModal() {
     setCollapsedCategories((prev) => ({ ...prev, [catId]: !prev[catId] }));
   };
 
-  // Filter messages for active channel (case-insensitive for DMs) and exclude blocked authors
+  // Filter messages for active channel (case-insensitive for DMs), exclude blocked authors, and keep canonical order
   const channelMessages = useMemo(() => {
     const activeNorm = activeChannel.startsWith("dm:")
       ? activeChannel.toLowerCase()
       : activeChannel;
-    return messages.filter((m) => {
-      if (!m || !m.channel) return false;
-      const mCh = m.channel.startsWith("dm:") ? m.channel.toLowerCase() : m.channel;
-      return mCh === activeNorm && !isUserBlocked(m.author);
-    });
+    return messages
+      .filter((m) => {
+        if (!m || !m.channel) return false;
+        const mCh = m.channel.startsWith("dm:") ? m.channel.toLowerCase() : m.channel;
+        return mCh === activeNorm && !isUserBlocked(m.author);
+      })
+      .sort(compareChatMessages);
   }, [messages, activeChannel, isUserBlocked]);
 
   const channelMessagesById = useMemo(() => {
