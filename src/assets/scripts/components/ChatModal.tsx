@@ -5722,24 +5722,24 @@ export default function ChatModal() {
           body: JSON.stringify({
             username: targetUsername,
             action: unban ? "unban" : "ban",
-            reason: unban ? "unbanned by staff" : "device & shadowban by staff",
+            reason: unban ? "access restored by staff" : "moderation access pause (account & device)",
           }),
         });
         const data = await res.json().catch(() => null);
         if (!res.ok || !data?.success) {
-          notifyToast(data?.error || "failed to update device ban", "error");
+          notifyToast(data?.error || "failed to update access pause", "error");
           return;
         }
         setProfileData((prev) =>
           prev && prev.username.toLowerCase() === targetUsername.toLowerCase()
-            ? { ...prev, isShadowbanned: Boolean(data.isShadowbanned) }
+            ? { ...prev, isShadowbanned: Boolean(data.isPaused ?? data.isShadowbanned) }
             : prev
         );
         void refreshViewingUserStaffAudit(targetUsername);
         notifyToast(
           unban
-            ? `removed shadowban & device ban from @${targetUsername}`
-            : `device-banned & shadowbanned @${targetUsername}`,
+            ? `restored access for @${targetUsername} (account & device unbanned)`
+            : `paused access for @${targetUsername} (account & device blocked)`,
           "success"
         );
       } catch {
@@ -9267,7 +9267,7 @@ export default function ChatModal() {
                                 class={`chat-profile-mod-chip ${
                                   verifiedProfile?.isShadowbanned ? "" : "danger"
                                 }`}
-                                title="Device-ban & shadowban user (invalidates sessions & blocks device)"
+                                title="Pause account & device access across Operation Cookie"
                                 onClick={() =>
                                   void handleDeviceBanUser(
                                     targetName,
@@ -9275,10 +9275,10 @@ export default function ChatModal() {
                                   )
                                 }
                               >
-                                <i class="fa-solid fa-fingerprint"></i>{" "}
+                                <i class="fa-solid fa-ban"></i>{" "}
                                 {verifiedProfile?.isShadowbanned
-                                  ? "unban device"
-                                  : "device ban"}
+                                  ? "restore access"
+                                  : "pause access"}
                               </button>
                             )}
                           </div>

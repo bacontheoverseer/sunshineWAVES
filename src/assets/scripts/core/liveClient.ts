@@ -1619,7 +1619,7 @@ function closeOrUnloadIdleTab(bypassLeaveConfirm = false): void {
   }, 150);
 }
 
-function handleAccountBannedKick(reason = "Your account has been banned."): void {
+function handleAccountBannedKick(reason = "Moderation has paused your access to Operation Cookie."): void {
   idleDisconnected = true;
   currentAutoIdle = true;
   try {
@@ -1634,7 +1634,6 @@ function handleAccountBannedKick(reason = "Your account has been banned."): void
   try {
     window.dispatchEvent(new CustomEvent("sunshine-account-banned", { detail: { reason } }));
   } catch {}
-  closeOrUnloadIdleTab(false);
 }
 
 function enterIdleDisconnect(reason = "paused due to inactivity", closeTab = false): void {

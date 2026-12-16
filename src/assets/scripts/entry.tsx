@@ -10,6 +10,7 @@ import { initCustomCursor } from "./features/customCursors.ts";
 import { initCustomSiteThemes, syncSiteThemeFromStorage } from "./core/customThemes.ts";
 import { initChristmasEvent, syncChristmasEffects } from "./core/christmasEvent.ts";
 import { initChristmasPiano, syncChristmasPianoFromStorage } from "./core/christmasPiano.ts";
+import { initModerationPauseGuard } from "./core/moderationPause.ts";
 import "../css/themes.css";
 import "../css/index.css";
 import "../css/tabs.css";
@@ -64,6 +65,7 @@ function scheduleIdleLoad(callback: () => void) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  initModerationPauseGuard();
   initCustomCursor();
   initCustomSiteThemes();
   initChristmasEvent();

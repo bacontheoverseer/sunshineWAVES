@@ -128,6 +128,8 @@ interface BannedAccountRecord {
   reason?: string;
   by?: string;
   createdAt?: string;
+  deviceCount?: number;
+  deviceBanned?: boolean;
 }
 
 interface BannedDeviceRecord {
@@ -165,6 +167,7 @@ export function StaffManagerContent({
   const [accountBanReason, setAccountBanReason] = useState("");
   const [deleteAccountUser, setDeleteAccountUser] = useState("");
   const [confirmDeleteUser, setConfirmDeleteUser] = useState<string | null>(null);
+  const [migratingShadowbans, setMigratingShadowbans] = useState(false);
   const [recentLogs, setRecentLogs] = useState<StaffActionLogRecord[]>([]);
   const [recentNotes, setRecentNotes] = useState<StaffNoteRecord[]>([]);
   const [logUserFilter, setLogUserFilter] = useState("");
@@ -423,8 +426,8 @@ export function StaffManagerContent({
       notify?.(
         "success",
         cleanUser
-          ? `unbanned @${cleanUser} (removed shadowban & device ban)`
-          : `removed banned device entry`
+          ? `restored access for @${cleanUser} (unbanned account & device)`
+          : `removed paused device entry`
       );
       await loadStaff();
       onChanged?.();
@@ -432,6 +435,70 @@ export function StaffManagerContent({
       notify?.("error", "request failed");
     } finally {
       setBusyUser(null);
+    }
+  };
+
+  const handlePauseAccountAndDevice = async (username: string, reason?: string) => {
+    const clean = username.trim().replace(/^@/, "");
+    if (!clean || busyUser) return;
+    setBusyUser(`acctban:${clean.toLowerCase()}`);
+    try {
+      const res = await fetch("/api/chat/mod/ban-device", {
+        method: "POST",
+        headers: buildHeaders(),
+        body: JSON.stringify({
+          username: clean,
+          action: "ban",
+          reason: (reason || "").trim() || "moderation access pause",
+          highConfidenceSpam: true,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        notify?.("error", data?.error || "could not pause access");
+        return;
+      }
+      setAccountBanUser("");
+      setAccountBanReason("");
+      notify?.(
+        "success",
+        `paused access for @${data.username || clean} (account & device blocked)`
+      );
+      await loadStaff();
+      onChanged?.();
+    } catch {
+      notify?.("error", "request failed");
+    } finally {
+      setBusyUser(null);
+    }
+  };
+
+  const handleMigrateLegacyShadowbans = async () => {
+    if (migratingShadowbans || busyUser) return;
+    setMigratingShadowbans(true);
+    try {
+      const res = await fetch("/api/chat/mod/migrate-shadowbans", {
+        method: "POST",
+        headers: buildHeaders(),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        notify?.("error", data?.error || "failed to migrate legacy shadowbans");
+        return;
+      }
+      const count = Number(data.migratedCount || 0);
+      notify?.(
+        count > 0 ? "success" : "info",
+        count > 0
+          ? `migrated ${count} old shadowbanned user${count === 1 ? "" : "s"} to the new access pause ban`
+          : "no old shadowbanned users left to migrate"
+      );
+      await loadStaff();
+      onChanged?.();
+    } catch {
+      notify?.("error", "migration request failed");
+    } finally {
+      setMigratingShadowbans(false);
     }
   };
 
@@ -1046,6 +1113,7 @@ export function StaffManagerContent({
 
       {isMod && activeSubTab === "bans" && (() => {
         const qBan = banFilter.trim().replace(/^@/, "").toLowerCase();
+        const pausedSet = new Set(bannedAccounts.map((b) => b.username.toLowerCase()));
         const shadowSet = new Set(shadowbannedUsers.map((s) => s.username.toLowerCase()));
         const filteredAccountBans = bannedAccounts.filter((b) => {
           if (!qBan) return true;
@@ -1063,7 +1131,7 @@ export function StaffManagerContent({
         });
         const standaloneDevices = bannedDevices.filter((d) => {
           const uKey = String(d.username || "").trim().toLowerCase();
-          if (uKey && shadowSet.has(uKey)) return false;
+          if (uKey && (pausedSet.has(uKey) || shadowSet.has(uKey))) return false;
           if (!qBan) return true;
           return (
             uKey.includes(qBan) ||
@@ -1074,7 +1142,7 @@ export function StaffManagerContent({
 
         return (
           <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-            {/* Account-only Ban (no shadowban, no device ban) */}
+            {/* Moderation Access Pause (Account + Device Ban) */}
             <form
               style={{
                 display: "flex",
@@ -1088,19 +1156,19 @@ export function StaffManagerContent({
               onSubmit={(e) => {
                 e.preventDefault();
                 if (accountBanUser.trim()) {
-                  void handleAccountBanAction(accountBanUser, "ban", accountBanReason);
+                  void handlePauseAccountAndDevice(accountBanUser, accountBanReason);
                 }
               }}
             >
               <div class="chat-profile-section-title" style={{ marginBottom: 0 }}>
-                <i class="fa-solid fa-ban" /> ban account (account only · no shadowban)
+                <i class="fa-solid fa-ban" /> pause access (account &amp; device ban)
               </div>
               <div style={{ display: "flex", gap: "5px" }}>
                 <input
                   type="text"
                   class="chat-mod-input"
                   style={{ flex: 1 }}
-                  placeholder="@username to ban..."
+                  placeholder="@username to pause access..."
                   value={accountBanUser}
                   onInput={(e) => setAccountBanUser((e.target as HTMLInputElement).value)}
                 />
@@ -1118,10 +1186,48 @@ export function StaffManagerContent({
                   disabled={!accountBanUser.trim() || Boolean(busyUser)}
                   style={{ flexShrink: 0 }}
                 >
-                  ban
+                  pause access
                 </button>
               </div>
             </form>
+
+            {/* Migrate Legacy Shadowbanned Users */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "10px",
+                flexWrap: "wrap",
+                padding: "9px 10px",
+                borderRadius: "9px",
+                background: "rgba(251, 191, 36, 0.06)",
+                border: "1px solid rgba(251, 191, 36, 0.24)",
+              }}
+            >
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div class="chat-profile-section-title" style={{ marginBottom: "2px", color: "#fde68a" }}>
+                  <i class="fa-solid fa-arrows-rotate" /> legacy shadowban migration ({shadowbannedUsers.length} remaining)
+                </div>
+                <div style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
+                  convert old shadowbanned users &amp; their devices into the new full access pause ban.
+                </div>
+              </div>
+              <button
+                type="button"
+                class="chat-profile-pill-btn primary"
+                disabled={migratingShadowbans || Boolean(busyUser)}
+                style={{ flexShrink: 0 }}
+                onClick={() => void handleMigrateLegacyShadowbans()}
+              >
+                <i class={migratingShadowbans ? "fa-solid fa-spinner fa-spin" : "fa-solid fa-arrow-right-arrow-left"} />{" "}
+                {migratingShadowbans
+                  ? "migrating..."
+                  : shadowbannedUsers.length > 0
+                    ? `migrate ${shadowbannedUsers.length} user${shadowbannedUsers.length === 1 ? "" : "s"}`
+                    : "migrate old shadowbans"}
+              </button>
+            </div>
 
             {/* Specific Account Deletion */}
             <div
@@ -1190,19 +1296,19 @@ export function StaffManagerContent({
             <input
               type="text"
               class="chat-mod-input"
-              placeholder="filter banned accounts, shadowbans, or devices..."
+              placeholder="filter paused accounts or devices..."
               value={banFilter}
               onInput={(e) => setBanFilter((e.target as HTMLInputElement).value)}
             />
 
-            {/* Account-only Bans List */}
+            {/* Paused Accounts & Devices List */}
             <div>
               <div class="chat-profile-section-title" style={{ marginBottom: "6px" }}>
-                <i class="fa-solid fa-ban" /> banned accounts ({filteredAccountBans.length})
+                <i class="fa-solid fa-ban" /> paused accounts &amp; devices ({filteredAccountBans.length})
               </div>
               {filteredAccountBans.length === 0 ? (
                 <div style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
-                  no account-only bans active.
+                  no paused accounts active.
                 </div>
               ) : (
                 <div class="chat-staff-log-list">
@@ -1220,7 +1326,12 @@ export function StaffManagerContent({
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div class="chat-staff-log-top">
                           <span class="chat-staff-log-target">@{b.username}</span>
-                          <span class="chat-action-badge danger">account ban</span>
+                          <span class="chat-action-badge danger">access paused</span>
+                          {Number(b.deviceCount) > 0 && (
+                            <span class="chat-action-badge danger">
+                              {b.deviceCount} device{b.deviceCount === 1 ? "" : "s"}
+                            </span>
+                          )}
                           {b.createdAt && (
                             <span class="chat-staff-log-time">
                               {new Date(b.createdAt).toLocaleDateString()}
@@ -1228,7 +1339,7 @@ export function StaffManagerContent({
                           )}
                         </div>
                         <div class="chat-staff-log-meta">
-                          <span>{b.reason || "account banned by staff"}</span>
+                          <span>{b.reason || "moderation access pause"}</span>
                           {b.by ? <span> · by @{b.by}</span> : null}
                         </div>
                       </div>
@@ -1236,10 +1347,10 @@ export function StaffManagerContent({
                         type="button"
                         class="chat-profile-pill-btn"
                         style={{ flexShrink: 0, color: "#86efac", borderColor: "rgba(34, 197, 94, 0.35)" }}
-                        disabled={busyUser === `acctban:${b.username.toLowerCase()}`}
-                        onClick={() => void handleAccountBanAction(b.username, "unban")}
+                        disabled={busyUser === b.username.toLowerCase()}
+                        onClick={() => void handleUnbanDeviceOrShadowban({ username: b.username })}
                       >
-                        {busyUser === `acctban:${b.username.toLowerCase()}` ? "..." : "unban"}
+                        {busyUser === b.username.toLowerCase() ? "..." : "restore"}
                       </button>
                     </div>
                   ))}
@@ -1247,7 +1358,7 @@ export function StaffManagerContent({
               )}
             </div>
 
-            {/* Manual Un-shadowban / Un-device-ban */}
+            {/* Manual Restore Access */}
             <form
               style={{ display: "flex", gap: "6px" }}
               onSubmit={(e) => {
@@ -1260,7 +1371,7 @@ export function StaffManagerContent({
               <input
                 type="text"
                 class="chat-mod-input"
-                placeholder="un-shadowban / un-device-ban @username..."
+                placeholder="restore access / unban @username..."
                 value={manualUnbanUser}
                 onInput={(e) => setManualUnbanUser((e.target as HTMLInputElement).value)}
               />
@@ -1270,19 +1381,15 @@ export function StaffManagerContent({
                 disabled={!manualUnbanUser.trim() || Boolean(busyUser)}
                 style={{ flexShrink: 0 }}
               >
-                un-shadowban
+                restore access
               </button>
             </form>
 
-            <div>
-              <div class="chat-profile-section-title" style={{ marginBottom: "6px" }}>
-                <i class="fa-solid fa-user-slash" /> shadowbanned &amp; device-banned accounts ({filteredShadowbanned.length})
-              </div>
-              {filteredShadowbanned.length === 0 ? (
-                <div style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
-                  no shadowbanned accounts found.
+            {filteredShadowbanned.length > 0 && (
+              <div>
+                <div class="chat-profile-section-title" style={{ marginBottom: "6px" }}>
+                  <i class="fa-solid fa-clock-rotate-left" /> legacy shadowbanned accounts awaiting migration ({filteredShadowbanned.length})
                 </div>
-              ) : (
                 <div class="chat-staff-log-list">
                   {filteredShadowbanned.map((u) => (
                     <div
@@ -1298,6 +1405,7 @@ export function StaffManagerContent({
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div class="chat-staff-log-top">
                           <span class="chat-staff-log-target">@{u.username}</span>
+                          <span class="chat-action-badge">legacy shadowban</span>
                           {Number(u.deviceCount) > 0 && (
                             <span class="chat-action-badge danger">
                               {u.deviceCount} device{u.deviceCount === 1 ? "" : "s"}
@@ -1310,7 +1418,7 @@ export function StaffManagerContent({
                           )}
                         </div>
                         <div class="chat-staff-log-meta">
-                          <span>{u.reason || "shadowbanned & device banned"}</span>
+                          <span>{u.reason || "legacy shadowban"}</span>
                         </div>
                       </div>
                       <button
@@ -1325,8 +1433,8 @@ export function StaffManagerContent({
                     </div>
                   ))}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             {standaloneDevices.length > 0 && (
               <div>

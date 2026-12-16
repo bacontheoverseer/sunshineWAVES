@@ -867,8 +867,8 @@ export function AdminToolsTab({
                 ? `active (expires ${lookupResult.cookieMaster.expiresAt ? new Date(lookupResult.cookieMaster.expiresAt).toLocaleDateString() : "n/a"})`
                 : "inactive"}{" "}
               • pending coins: {lookupResult.pendingCoins.toLocaleString()}
-              {lookupResult.banned ? " • BANNED" : ""}
-              {lookupResult.shadowbanned ? " • SHADOWBANNED" : ""}
+              {lookupResult.banned ? " • ACCESS PAUSED" : ""}
+              {lookupResult.shadowbanned ? " • LEGACY SHADOWBAN" : ""}
               {lookupResult.timedOutUntil > Date.now() ? " • TIMED OUT" : ""}
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", color: "var(--color-sublabel)" }}>

@@ -403,40 +403,45 @@ app.use((_req, res, next) => {
   next();
 });
 
-// Immediately block banned accounts from eating site/proxy/game bandwidth
+// Immediately block paused/banned accounts & devices from using Operation Cookie APIs/proxy
 app.use((req, res, next) => {
   try {
-    if (req.path === "/api/auth/logout" || req.path === "/api/live/offline") {
+    if (
+      req.path === "/api/auth/logout" ||
+      req.path === "/api/live/offline" ||
+      req.path === "/api/moderation/access-status"
+    ) {
       return next();
     }
     const bannedCheck =
       typeof getBannedUserFromReqSync === "function" ? getBannedUserFromReqSync(req) : null;
     if (bannedCheck?.banned) {
-      if (typeof clearCloudSyncAuthCookie === "function") {
-        clearCloudSyncAuthCookie(res);
-      }
       if (req.path === "/api/live/stream") {
         res.setHeader("Content-Type", "text/event-stream");
         res.setHeader("Cache-Control", "no-cache");
         res.write(
           `data: ${JSON.stringify({
             type: "account:banned",
-            reason: bannedCheck.reason || "Your account has been banned.",
+            paused: true,
+            reason: "Moderation has paused your access to Operation Cookie.",
           })}\n\n`
         );
         return res.end();
       }
-      if (req.path.startsWith("/api/")) {
+      if (
+        req.path.startsWith("/api/") ||
+        req.path.startsWith("/!!/") ||
+        req.path.startsWith("/p/") ||
+        req.path.startsWith("/!cover!/")
+      ) {
         return res.status(403).json({
           success: false,
+          paused: true,
           banned: true,
-          error: bannedCheck.reason || "Your account has been banned.",
+          error: "Moderation has paused your access to Operation Cookie.",
         });
       }
-      res.status(403).setHeader("Content-Type", "text/html; charset=utf-8");
-      return res.end(
-        "<!doctype html><html><body style='background:#0b0f19;color:#f8fafc;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div><h2>Access Denied</h2><p>This account has been banned from Operation Cookie.</p></div></body></html>"
-      );
+      // Let the app shell & static assets load so the undismissable moderation popup displays cleanly
     }
   } catch {}
   next();
@@ -3503,17 +3508,39 @@ function isAutoFalsePositiveBanReason(reason) {
 function checkDeviceBanForSignup({ fingerprint_id = "", storage_token = "", highConfidenceSpam = false } = {}) {
   ensureChatMetaLoaded();
   const st = String(storage_token || "").trim();
-  if (!st) {
-    return { hardBlocked: false, shadowban: false, matchedEntry: null };
+  const fp = String(fingerprint_id || "").trim();
+  if (!st && !fp) {
+    return { hardBlocked: false, paused: false, shadowban: false, matchedEntry: null };
   }
-  // Only match exact browser storage_token for explicit staff device bans (never shared hardware fingerprint_id or auto-filter triggers)
-  const tokenMatch = bannedDevices.find(
-    (b) => b.storage_token && b.storage_token === st && !isAutoFalsePositiveBanReason(b.banned_reason)
-  );
+  // Match exact browser storage_token OR explicit device fingerprint from staff moderation bans
+  const tokenMatch = st
+    ? bannedDevices.find(
+        (b) => b.storage_token && b.storage_token === st && !isAutoFalsePositiveBanReason(b.banned_reason)
+      )
+    : null;
   if (tokenMatch) {
-    return { hardBlocked: false, shadowban: true, matchedEntry: tokenMatch };
+    return { hardBlocked: true, paused: true, shadowban: false, matchedEntry: tokenMatch };
   }
-  return { hardBlocked: false, shadowban: false, matchedEntry: null };
+  const fpMatch = fp
+    ? bannedDevices.find(
+        (b) =>
+          b.fingerprint_id &&
+          b.fingerprint_id === fp &&
+          Boolean(b.high_confidence_spam) &&
+          !isAutoFalsePositiveBanReason(b.banned_reason)
+      )
+    : null;
+  if (fpMatch) {
+    return { hardBlocked: true, paused: true, shadowban: false, matchedEntry: fpMatch };
+  }
+  return { hardBlocked: false, paused: false, shadowban: false, matchedEntry: null };
+}
+
+function isAccountPausedOrBanned(username) {
+  ensureChatMetaLoaded();
+  const uk = String(username || "").trim().toLowerCase();
+  if (!uk || OWNER_USERNAMES.has(uk)) return false;
+  return bannedAccounts.has(uk);
 }
 
 function isAccountShadowbanned(username) {
@@ -3738,7 +3765,7 @@ function wipeUserChatAndMentions(targetUsername) {
 
 async function banUserAndDevice(
   targetUsername,
-  { reason = "device banned by staff", highConfidenceSpam = true } = {}
+  { reason = "moderation access pause", by = "staff", highConfidenceSpam = true } = {}
 ) {
   ensureChatMetaLoaded();
   const clean = String(targetUsername || "").trim().replace(/^@/, "");
@@ -3753,11 +3780,21 @@ async function banUserAndDevice(
       storage_token: sig.storage_token,
       banned_username: clean,
       banned_reason: reason,
-      high_confidence_spam: highConfidenceSpam,
+      high_confidence_spam: Boolean(highConfidenceSpam),
     });
   }
 
-  setAccountShadowbanned(clean, true, { reason, recordDevice: false });
+  // Replace shadowban completely with hard account + device access pause
+  setAccountShadowbanned(clean, false);
+  const pauseEntry = {
+    username: clean,
+    reason,
+    by: String(by || "staff"),
+    deviceBanned: true,
+    createdAt: new Date().toISOString(),
+  };
+  bannedAccounts.set(uk, pauseEntry);
+  persistBannedAccounts();
 
   let nextTokenVer = 2;
   try {
@@ -3767,7 +3804,7 @@ async function banUserAndDevice(
       .get(clean);
     if (localRow) {
       nextTokenVer = (Number(localRow.token_version) || 1) + 1;
-      db.query("UPDATE users SET token_version = ?, is_shadowbanned = 1 WHERE id = ?").run(
+      db.query("UPDATE users SET token_version = ?, is_shadowbanned = 0 WHERE id = ?").run(
         nextTokenVer,
         localRow.id
       );
@@ -3783,7 +3820,7 @@ async function banUserAndDevice(
       if (row?.id) {
         nextTokenVer = Math.max(nextTokenVer, (Number(row.token_version) || 1) + 1);
         await aivenDb.query(
-          "UPDATE public.cloudsync_users SET token_version = $1, is_shadowbanned = TRUE WHERE id = $2",
+          "UPDATE public.cloudsync_users SET token_version = $1, is_shadowbanned = FALSE WHERE id = $2",
           [nextTokenVer, Number(row.id)]
         );
         evictCloudSyncUserRecord({ userId: row.id, username: clean });
@@ -3791,19 +3828,10 @@ async function banUserAndDevice(
     } catch {}
   }
 
-  for (const [cid, client] of liveClients.entries()) {
-    const cu = String(client?.verifiedUsername || client?.username || "").trim().toLowerCase();
-    if (cu === uk) {
-      try {
-        client.res.end();
-      } catch {}
-      liveClients.delete(cid);
-    }
-  }
-
+  kickBannedUserSessions(uk, reason);
   const wipedCount = wipeUserChatAndMentions(clean);
 
-  // Also shadowban & invalidate any other non-staff alt accounts sharing this exact storage_token or fingerprint_id
+  // Also pause & invalidate any other non-staff alt accounts sharing this exact storage_token or fingerprint_id
   const linkedAlts = new Set();
   if (sig.storage_token || sig.fingerprint_id) {
     for (const [altKey, altSig] of userDeviceMap.entries()) {
@@ -3836,7 +3864,7 @@ async function banUserAndDevice(
             linkedAlts.add(altName);
             const altNextVer = (Number(r.token_version) || 1) + 1;
             await aivenDb
-              .query("UPDATE public.cloudsync_users SET token_version = $1, is_shadowbanned = TRUE WHERE id = $2", [
+              .query("UPDATE public.cloudsync_users SET token_version = $1, is_shadowbanned = FALSE WHERE id = $2", [
                 altNextVer,
                 Number(r.id),
               ])
@@ -3847,22 +3875,24 @@ async function banUserAndDevice(
       } catch {}
     }
     for (const altName of linkedAlts) {
-      setAccountShadowbanned(altName, true, { reason: `linked alt of banned user @${clean}`, recordDevice: false });
       const altKey = String(altName).toLowerCase();
-      for (const [cid, client] of liveClients.entries()) {
-        const cu = String(client?.verifiedUsername || client?.username || "").trim().toLowerCase();
-        if (cu === altKey) {
-          try {
-            client.res.end();
-          } catch {}
-          liveClients.delete(cid);
-        }
-      }
+      setAccountShadowbanned(altName, false);
+      bannedAccounts.set(altKey, {
+        username: String(altName),
+        reason: `linked device of paused user @${clean}`,
+        by: String(by || "staff"),
+        deviceBanned: true,
+        createdAt: new Date().toISOString(),
+      });
+      kickBannedUserSessions(altKey, `linked device of paused user @${clean}`);
       wipeUserChatAndMentions(altName);
+    }
+    if (linkedAlts.size > 0) {
+      persistBannedAccounts();
     }
   }
 
-  return { bannedDevice, signature: sig, wipedCount, linkedAlts: Array.from(linkedAlts) };
+  return { bannedDevice, signature: sig, wipedCount, linkedAlts: Array.from(linkedAlts), ban: pauseEntry };
 }
 
 function getUserAccountCreatedAtMs(username) {
@@ -5500,25 +5530,44 @@ function getBannedUserFromReqSync(req) {
   try {
     ensureChatMetaLoaded();
     const rawTokens = extractRawTokenFromReqSync(req);
+    let isStaffOrOwner = false;
     for (const raw of rawTokens) {
       const claims = verifyCloudSyncJwt(raw);
       if (!claims || !claims.username) continue;
       const uk = String(claims.username).trim().toLowerCase();
-      if (!uk || OWNER_USERNAMES.has(uk)) continue;
+      if (!uk) continue;
+      if (OWNER_USERNAMES.has(uk) || staffModerators.has(uk)) {
+        isStaffOrOwner = true;
+        continue;
+      }
       if (bannedAccounts.has(uk)) {
         const info = bannedAccounts.get(uk);
         return {
           banned: true,
+          paused: true,
+          scope: "account",
           username: uk,
-          reason: info?.reason || "Your account has been banned.",
+          reason: info?.reason || "Moderation has paused your access to Operation Cookie.",
         };
       }
-      if (shadowbannedUsers.has(uk)) {
-        return {
-          banned: true,
-          username: uk,
-          reason: "Your account has been banned.",
-        };
+    }
+    if (!isStaffOrOwner) {
+      const headerFp = String(req?.headers?.["x-device-fingerprint"] || "").trim();
+      const headerSt = String(req?.headers?.["x-device-storage-token"] || "").trim();
+      if (headerFp || headerSt) {
+        const devCheck = checkDeviceBanForSignup({
+          fingerprint_id: headerFp,
+          storage_token: headerSt,
+        });
+        if (devCheck.hardBlocked || devCheck.paused) {
+          return {
+            banned: true,
+            paused: true,
+            scope: "device",
+            username: devCheck.matchedEntry?.banned_username || "",
+            reason: "Moderation has paused your access to Operation Cookie.",
+          };
+        }
       }
     }
   } catch {}
@@ -6028,6 +6077,15 @@ app.post(["/api/auth/register", "/api/auth/signup", "/signup"], async (req, res)
       storage_token: storageToken,
       highConfidenceSpam: false,
     });
+    if (banCheck.hardBlocked || banCheck.paused) {
+      return res.status(403).json({
+        success: false,
+        paused: true,
+        banned: true,
+        user: null,
+        error: "Moderation has paused your access to Operation Cookie.",
+      });
+    }
 
     if (isReservedSystemUsername(username)) {
       return res
@@ -6098,13 +6156,6 @@ app.post(["/api/auth/register", "/api/auth/signup", "/signup"], async (req, res)
       recordUserDeviceSignature(username, {
         fingerprint_id: fingerprintId,
         storage_token: storageToken,
-      });
-    }
-    if (banCheck.shadowban) {
-      setAccountShadowbanned(username, true, {
-        reason: "signup matched staff-banned device storage token",
-        recordDevice: false,
-        highConfidenceSpam: false,
       });
     }
 
@@ -6184,11 +6235,12 @@ app.post(["/api/auth/login", "/login"], async (req, res) => {
     const tokenVersion = Number(row.token_version || 1);
     const canonicalKey = canonicalUsername.toLowerCase();
     if (bannedAccounts.has(canonicalKey) && !OWNER_USERNAMES.has(canonicalKey)) {
-      const banInfo = bannedAccounts.get(canonicalKey);
       return res.status(403).json({
         success: false,
+        paused: true,
+        banned: true,
         user: null,
-        error: `this account has been banned${banInfo?.reason ? `: ${banInfo.reason}` : ""}`,
+        error: "Moderation has paused your access to Operation Cookie.",
       });
     }
     touchUserLastActive(canonicalUsername);
@@ -6201,12 +6253,21 @@ app.post(["/api/auth/login", "/login"], async (req, res) => {
         fingerprint_id: fingerprintId,
         storage_token: storageToken,
       });
-      if ((loginBanCheck.hardBlocked || loginBanCheck.shadowban) && !isStaffRoleUser(canonicalUsername)) {
-        setAccountShadowbanned(canonicalUsername, true, {
-          reason: loginBanCheck.hardBlocked
-            ? "logged in from banned device"
-            : "logged in from banned device fingerprint",
-          recordDevice: false,
+      if ((loginBanCheck.hardBlocked || loginBanCheck.paused) && !isStaffRoleUser(canonicalUsername)) {
+        bannedAccounts.set(canonicalKey, {
+          username: canonicalUsername,
+          reason: "logged in from paused device",
+          by: "system",
+          deviceBanned: true,
+          createdAt: new Date().toISOString(),
+        });
+        persistBannedAccounts();
+        return res.status(403).json({
+          success: false,
+          paused: true,
+          banned: true,
+          user: null,
+          error: "Moderation has paused your access to Operation Cookie.",
         });
       }
     }
@@ -11641,7 +11702,9 @@ app.get("/api/chat/user-profile", async (req, res) => {
       achievements: getUserAchievementsSummaryServer(canonicalKey || key),
       ...(actor.isMod
         ? {
-            isShadowbanned: isAccountShadowbanned(canonicalKey),
+            isShadowbanned: isAccountPausedOrBanned(canonicalKey) || isAccountShadowbanned(canonicalKey),
+            isPaused: isAccountPausedOrBanned(canonicalKey),
+            isLegacyShadowbanned: isAccountShadowbanned(canonicalKey),
             staffNotes: getStaffNotesForUser(key),
             staffLogs: getStaffLogsForUser(key, 60),
           }
@@ -12947,24 +13010,32 @@ app.post("/api/chat/send", async (req, res) => {
       });
     }
 
-    // Device-ban & silent shadowban check
+    // Account & Device Moderation Pause check (replaces legacy silent shadowban)
     const sendDeviceBan = !isStaffSender
       ? checkDeviceBanForSignup({
           fingerprint_id: fingerprintId || userDeviceMap.get(authorKey)?.fingerprint_id || "",
           storage_token: storageToken || userDeviceMap.get(authorKey)?.storage_token || "",
         })
-      : { hardBlocked: false, shadowban: false };
-    const isDeviceBannedSender = Boolean(sendDeviceBan.hardBlocked || sendDeviceBan.shadowban);
-    const isShadowbanned = !isStaffSender && (isAccountShadowbanned(authorKey) || isDeviceBannedSender);
-    if (isShadowbanned) {
-      if (isDeviceBannedSender && !isAccountShadowbanned(authorKey)) {
-        setAccountShadowbanned(authorName, true, {
-          reason: "auto-shadowban triggered by banned device signature on chat send",
-          recordDevice: false,
-          highConfidenceSpam: false,
+      : { hardBlocked: false, paused: false, shadowban: false };
+    const isDeviceBannedSender = Boolean(sendDeviceBan.hardBlocked || sendDeviceBan.paused);
+    const isAccountPausedSender = !isStaffSender && isAccountPausedOrBanned(authorKey);
+    if (isAccountPausedSender || isDeviceBannedSender) {
+      if (isDeviceBannedSender && authorKey && !isAccountPausedOrBanned(authorKey)) {
+        bannedAccounts.set(authorKey, {
+          username: authorName,
+          reason: "matched paused device signature",
+          by: "system",
+          deviceBanned: true,
+          createdAt: new Date().toISOString(),
         });
+        persistBannedAccounts();
       }
-      return res.status(200).json({ success: true, message: sanitizedMsg });
+      return res.status(403).json({
+        success: false,
+        paused: true,
+        banned: true,
+        error: "Moderation has paused your access to Operation Cookie.",
+      });
     }
 
     const textToModerate = [
@@ -13512,6 +13583,162 @@ app.post("/api/chat/channels/delete", async (req, res) => {
   res.json({ success: true });
 });
 
+// Client device + account moderation access status check (blocks everything with undismissable popup)
+app.post("/api/moderation/access-status", async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const fingerprintId = String(
+      req.body?.fingerprint_id || req.headers["x-device-fingerprint"] || ""
+    )
+      .trim()
+      .slice(0, 120);
+    const storageToken = String(
+      req.body?.storage_token || req.headers["x-device-storage-token"] || ""
+    )
+      .trim()
+      .slice(0, 120);
+
+    // Check raw JWT claims even if token_version was bumped by a ban
+    let claimedUsername = "";
+    let isStaffOrOwner = false;
+    const rawTokens = extractRawTokenFromReqSync(req);
+    for (const raw of rawTokens) {
+      const claims = verifyCloudSyncJwt(raw);
+      if (claims?.username) {
+        claimedUsername = String(claims.username).trim();
+        const ck = claimedUsername.toLowerCase();
+        if (OWNER_USERNAMES.has(ck) || staffModerators.has(ck)) {
+          isStaffOrOwner = true;
+        }
+        break;
+      }
+    }
+
+    if (isStaffOrOwner) {
+      res.setHeader("Cache-Control", "no-store, max-age=0");
+      return res.json({ success: true, paused: false, scope: null });
+    }
+
+    const claimedKey = claimedUsername.toLowerCase();
+    if (claimedKey && bannedAccounts.has(claimedKey)) {
+      // Ensure this device is also recorded so logging out cannot bypass the pause
+      if (fingerprintId || storageToken) {
+        const info = bannedAccounts.get(claimedKey);
+        if (info?.deviceBanned !== false) {
+          addBannedDeviceRecord({
+            fingerprint_id: fingerprintId,
+            storage_token: storageToken,
+            banned_username: claimedUsername,
+            banned_reason: info?.reason || "moderation access pause",
+            high_confidence_spam: true,
+          });
+        }
+      }
+      res.setHeader("Cache-Control", "no-store, max-age=0");
+      return res.json({ success: true, paused: true, scope: "account" });
+    }
+
+    if (fingerprintId || storageToken) {
+      if (claimedUsername && !isStaffOrOwner) {
+        recordUserDeviceSignature(claimedUsername, {
+          fingerprint_id: fingerprintId,
+          storage_token: storageToken,
+        });
+      }
+      const devCheck = checkDeviceBanForSignup({
+        fingerprint_id: fingerprintId,
+        storage_token: storageToken,
+      });
+      if (devCheck.hardBlocked || devCheck.paused) {
+        res.setHeader("Cache-Control", "no-store, max-age=0");
+        return res.json({ success: true, paused: true, scope: "device" });
+      }
+    }
+
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.json({ success: true, paused: false, scope: null });
+  } catch (err) {
+    return res.json({ success: true, paused: false, scope: null });
+  }
+});
+
+// Migrate legacy shadowbanned users to the new hard Account + Device Access Pause
+app.post(["/api/chat/mod/migrate-shadowbans", "/api/staff/migrate-shadowbans"], async (req, res) => {
+  await ensureChatMetaReadyAsync();
+  try {
+    const actor = await getModActor(req);
+    if (!actor.isMod) {
+      return res.status(403).json({ success: false, error: "Staff moderator permissions required" });
+    }
+    const csMap = await getCloudSyncUsersMapAsync().catch(() => new Map());
+    const targets = new Set(Array.from(shadowbannedUsers));
+
+    // Also pull any remaining is_shadowbanned rows from SQLite & Supabase
+    try {
+      const db = openCloudSyncDb(true);
+      const rows = db.query("SELECT username FROM users WHERE is_shadowbanned = 1").all();
+      for (const r of rows || []) {
+        const k = String(r?.username || "").trim().toLowerCase();
+        if (k) targets.add(k);
+      }
+    } catch {}
+    if (USE_SUPABASE_CLOUDSYNC && !isSupabaseDegraded()) {
+      try {
+        const sRes = await aivenDb.query(
+          "SELECT username FROM public.cloudsync_users WHERE is_shadowbanned = TRUE LIMIT 500"
+        );
+        for (const r of sRes.rows || []) {
+          const k = String(r?.username || "").trim().toLowerCase();
+          if (k) targets.add(k);
+        }
+      } catch {}
+    }
+
+    const migratedUsers = [];
+    for (const uk of targets) {
+      if (!uk || OWNER_USERNAMES.has(uk) || staffModerators.has(uk)) {
+        shadowbannedUsers.delete(uk);
+        continue;
+      }
+      const canonical = csMap.get(uk)?.username || uk;
+      // Upgrade any existing bannedDevices entries for this user so auto-shadowban reasons become active device pauses
+      for (const b of bannedDevices) {
+        if (String(b?.banned_username || "").trim().toLowerCase() === uk) {
+          b.high_confidence_spam = true;
+          if (isAutoFalsePositiveBanReason(b.banned_reason)) {
+            b.banned_reason = "migrated from legacy shadowban";
+          }
+        }
+      }
+      await banUserAndDevice(canonical, {
+        reason: "migrated from legacy shadowban",
+        by: actor.username || "staff",
+        highConfidenceSpam: true,
+      });
+      migratedUsers.push(canonical);
+    }
+    persistBannedDevices();
+    persistShadowbannedUsers();
+    persistBannedAccounts();
+    invalidateCloudSyncUsersCache();
+    recordStaffAction({
+      action: "migrate_shadowbans",
+      actor,
+      targetUsername: `${migratedUsers.length} user(s)`,
+      details: `migrated ${migratedUsers.length} legacy shadowbanned user(s) to moderation access pause`,
+    });
+    broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+    return res.json({
+      success: true,
+      migratedCount: migratedUsers.length,
+      migratedUsers,
+      remainingLegacyCount: shadowbannedUsers.size,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err?.message || "Failed to migrate shadowbans" });
+  }
+});
+
 app.post(["/api/chat/mod/ban-device", "/api/admin/ban-user"], async (req, res) => {
   await ensureChatMetaReadyAsync();
   try {
@@ -13533,7 +13760,7 @@ app.post(["/api/chat/mod/ban-device", "/api/admin/ban-user"], async (req, res) =
       return res.status(403).json({ success: false, error: "Only the owner can ban another moderator" });
     }
 
-    const reason = String(req.body?.reason || "device & shadowban by staff").trim().slice(0, 160);
+    const reason = String(req.body?.reason || "moderation access pause (account & device)").trim().slice(0, 160);
     if (unban) {
       let resolvedName = targetUsername;
       if (targetDeviceId) {
@@ -13545,9 +13772,13 @@ app.post(["/api/chat/mod/ban-device", "/api/admin/ban-user"], async (req, res) =
       const resolvedKey = resolvedName.toLowerCase();
       if (resolvedKey) {
         setAccountShadowbanned(resolvedName, false);
+        if (bannedAccounts.delete(resolvedKey)) {
+          persistBannedAccounts();
+        }
       }
       const sig = resolvedKey ? userDeviceMap.get(resolvedKey) : null;
       let removedDevices = 0;
+      const removedIds = [];
       for (let i = bannedDevices.length - 1; i >= 0; i--) {
         const b = bannedDevices[i];
         const bUser = String(b?.banned_username || "").trim().toLowerCase();
@@ -13556,18 +13787,39 @@ app.post(["/api/chat/mod/ban-device", "/api/admin/ban-user"], async (req, res) =
         const matchesToken = Boolean(sig?.storage_token && b?.storage_token === sig.storage_token);
         const matchesFp = Boolean(sig?.fingerprint_id && b?.fingerprint_id === sig.fingerprint_id);
         if (matchesId || matchesUser || matchesToken || matchesFp) {
+          removedIds.push(b);
           bannedDevices.splice(i, 1);
           removedDevices++;
         }
       }
       if (removedDevices > 0) {
         persistBannedDevices();
+        try {
+          const db = openCloudSyncDb(false);
+          for (const d of removedIds) {
+            if (d?.id) db.query("DELETE FROM banned_devices WHERE id = ?").run(d.id);
+            if (d?.storage_token) db.query("DELETE FROM banned_devices WHERE storage_token = ?").run(d.storage_token);
+          }
+        } catch {}
+        if (USE_SUPABASE_CLOUDSYNC && !isSupabaseDegraded()) {
+          for (const d of removedIds) {
+            if (d?.storage_token) {
+              void aivenDb
+                .query("DELETE FROM public.banned_devices WHERE storage_token = $1", [d.storage_token])
+                .catch(() => {});
+            } else if (d?.banned_username) {
+              void aivenDb
+                .query("DELETE FROM public.banned_devices WHERE LOWER(banned_username) = LOWER($1)", [d.banned_username])
+                .catch(() => {});
+            }
+          }
+        }
       }
       recordStaffAction({
         action: "unban_device",
         actor,
         targetUsername: resolvedName || targetDeviceId,
-        details: `removed shadowban & ${removedDevices} device ban(s)`,
+        details: `restored access & removed ${removedDevices} paused device(s)`,
       });
       invalidateCloudSyncUsersCache();
       broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
@@ -13576,14 +13828,15 @@ app.post(["/api/chat/mod/ban-device", "/api/admin/ban-user"], async (req, res) =
         username: resolvedName,
         removedDevices,
         isShadowbanned: false,
+        isPaused: false,
       });
     }
 
     const result = await banUserAndDevice(targetUsername, {
       reason,
+      by: actor.username || "staff",
       highConfidenceSpam: req.body?.highConfidenceSpam !== false,
     });
-    kickBannedUserSessions(targetKey, reason);
     recordStaffAction({
       action: "ban_device",
       actor,
@@ -13594,6 +13847,7 @@ app.post(["/api/chat/mod/ban-device", "/api/admin/ban-user"], async (req, res) =
       success: true,
       username: targetUsername,
       isShadowbanned: true,
+      isPaused: true,
       bannedDevice: result.bannedDevice,
     });
   } catch (err) {
@@ -13999,7 +14253,16 @@ app.get("/api/chat/staff", async (req, res) => {
       ? {
           recentLogs: staffActionLogs.slice(-80).reverse(),
           recentNotes: getAllStaffNotesList(100),
-          bannedAccounts: Array.from(bannedAccounts.values()).reverse(),
+          bannedAccounts: Array.from(bannedAccounts.values())
+            .reverse()
+            .map((b) => {
+              const uk = String(b?.username || "").trim().toLowerCase();
+              const deviceCount = bannedDevices.filter(
+                (d) => String(d?.banned_username || "").trim().toLowerCase() === uk
+              ).length;
+              return { ...b, deviceCount };
+            }),
+          legacyShadowbannedCount: shadowbannedUsers.size,
           shadowbannedUsers: Array.from(shadowbannedUsers).map((uk) => {
             const matchedDevices = bannedDevices.filter(
               (b) => String(b?.banned_username || "").trim().toLowerCase() === uk
