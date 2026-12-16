@@ -1584,6 +1584,13 @@ body:not(.browser-view):not(.games-view):not(.apps-view):not(.studio-view):not(.
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
+    padding-top: 76px;
+    box-sizing: border-box;
+}
+
+body:not(.browser-view):not(.games-view):not(.apps-view):not(.studio-view):not(.shop-view):not(.master-view):not(.watch-view) .main-container {
+    margin-top: auto;
+    flex-shrink: 0;
 }
 
 body:not(.browser-view):not(.games-view):not(.apps-view):not(.studio-view):not(.shop-view):not(.master-view):not(.watch-view) .footer {
@@ -1607,10 +1614,9 @@ body:not(.browser-view):not(.games-view):not(.apps-view):not(.studio-view):not(.
     pointer-events: auto;
 }
 
-@media (max-height: 780px) {
+@media (max-height: 700px) {
     body:not(.browser-view):not(.games-view):not(.apps-view):not(.studio-view):not(.shop-view):not(.master-view):not(.watch-view) .main-container {
-        margin-top: 10vh;
-        padding: 40px 32px;
+        padding: 44px 32px;
     }
 
     .home-partners {
@@ -1618,9 +1624,8 @@ body:not(.browser-view):not(.games-view):not(.apps-view):not(.studio-view):not(.
     }
 }
 
-@media (max-height: 640px) {
+@media (max-height: 580px) {
     body:not(.browser-view):not(.games-view):not(.apps-view):not(.studio-view):not(.shop-view):not(.master-view):not(.watch-view) .main-container {
-        margin-top: 64px;
         padding: 28px 20px;
     }
 
