@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "preact/hooks";
+import { previewModerationPause } from "../core/moderationPause";
 
 export type StaffNoteCategory = "general" | "warning" | "watch" | "positive";
 
@@ -1190,6 +1191,46 @@ export function StaffManagerContent({
                 </button>
               </div>
             </form>
+
+            {/* Test Access Pause Preview */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "10px",
+                flexWrap: "wrap",
+                padding: "9px 10px",
+                borderRadius: "9px",
+                background: "rgba(255,255,255,0.03)",
+                border: "1px solid rgba(255,255,255,0.08)",
+              }}
+            >
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div class="chat-profile-section-title" style={{ marginBottom: "2px" }}>
+                  <i class="fa-solid fa-flask" /> test access pause (local only)
+                </div>
+                <div style={{ fontSize: "11px", color: "var(--color-sublabel)" }}>
+                  preview the exact pause popup without banning your account or device. full lockout mode hides the exit pill (reload tab to exit).
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", flexShrink: 0 }}>
+                <button
+                  type="button"
+                  class="chat-profile-pill-btn"
+                  onClick={() => previewModerationPause({ fullLockout: false })}
+                >
+                  <i class="fa-solid fa-eye" /> preview popup
+                </button>
+                <button
+                  type="button"
+                  class="chat-profile-pill-btn danger"
+                  onClick={() => previewModerationPause({ fullLockout: true })}
+                >
+                  <i class="fa-solid fa-lock" /> full lockout test
+                </button>
+              </div>
+            </div>
 
             {/* Migrate Legacy Shadowbanned Users */}
             <div

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "preact/hooks";
+import { previewModerationPause } from "../core/moderationPause";
 
 interface EconomyConfig {
   shopPrices: Record<string, number>;
@@ -1024,6 +1025,32 @@ export function AdminToolsTab({
           </button>
         </div>
       </form>
+
+      {/* Test Access Pause Screen */}
+      <div class="admin-add-box" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+        <div style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-primary)" }}>
+          <i class="fa-solid fa-flask" /> test access pause screen (local only)
+        </div>
+        <div style={{ fontSize: "11.5px", color: "var(--color-sublabel)" }}>
+          test the undismissable moderation access pause without banning your own account or device.
+        </div>
+        <div class="admin-toolbar-row" style={{ flexWrap: "wrap" }}>
+          <button
+            type="button"
+            class="admin-btn-secondary"
+            onClick={() => previewModerationPause({ fullLockout: false })}
+          >
+            <i class="fa-solid fa-eye" /> preview popup (Esc to exit)
+          </button>
+          <button
+            type="button"
+            class="admin-btn-danger"
+            onClick={() => previewModerationPause({ fullLockout: true })}
+          >
+            <i class="fa-solid fa-lock" /> full lockout test (reload tab to exit)
+          </button>
+        </div>
+      </div>
 
       {/* Recent Admin & Staff Audit Log */}
       <div class="admin-add-box" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>

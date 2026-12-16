@@ -5,7 +5,12 @@ import {
 } from "./deviceSignature.ts";
 
 const OVERLAY_ID = "opcookie-moderation-pause-overlay";
+const PREVIEW_EXIT_ID = "opcookie-mod-pause-preview-exit";
 let isModerationPaused = false;
+let isPreviewMode = false;
+let previewFullLockout = false;
+let prevBodyOverflow: string | null = null;
+let prevBodyPointerEvents: string | null = null;
 let guardInitialized = false;
 let cachedDeviceSig: DeviceSignature | null = null;
 let domObserver: MutationObserver | null = null;
@@ -106,6 +111,59 @@ function buildOverlayElement(): HTMLDivElement {
   card.appendChild(title);
   card.appendChild(body);
   backdrop.appendChild(card);
+
+  if (isPreviewMode && !previewFullLockout) {
+    const exitBar = document.createElement("div");
+    exitBar.id = PREVIEW_EXIT_ID;
+    exitBar.style.cssText = [
+      "position: fixed",
+      "bottom: 20px",
+      "left: 50%",
+      "transform: translateX(-50%)",
+      "display: inline-flex",
+      "align-items: center",
+      "gap: 10px",
+      "padding: 8px 12px 8px 14px",
+      "border-radius: 999px",
+      "background: rgba(20, 23, 32, 0.96)",
+      "border: 1px solid rgba(255, 255, 255, 0.16)",
+      "box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5)",
+      "color: #cbd5e1",
+      "font-family: Lexend, system-ui, -apple-system, sans-serif",
+      "font-size: 12px",
+      "pointer-events: auto",
+      "z-index: 2147483647",
+    ].join(";");
+
+    const label = document.createElement("span");
+    label.textContent = "test preview (account not banned)";
+
+    const exitBtn = document.createElement("button");
+    exitBtn.type = "button";
+    exitBtn.textContent = "exit preview (Esc)";
+    exitBtn.style.cssText = [
+      "appearance: none",
+      "border: 1px solid rgba(255, 255, 255, 0.18)",
+      "background: rgba(255, 255, 255, 0.1)",
+      "color: #f8fafc",
+      "border-radius: 999px",
+      "padding: 5px 12px",
+      "font-family: inherit",
+      "font-size: 12px",
+      "font-weight: 600",
+      "cursor: pointer",
+    ].join(";");
+    exitBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      clearModerationPausePreview();
+    });
+
+    exitBar.appendChild(label);
+    exitBar.appendChild(exitBtn);
+    backdrop.appendChild(exitBar);
+  }
+
   return backdrop;
 }
 
@@ -151,6 +209,19 @@ function bindInteractionLock(): void {
   blockListenersBound = true;
   const blockEvent = (e: Event) => {
     if (!isModerationPaused) return;
+    if (isPreviewMode && !previewFullLockout) {
+      if (e.type === "keydown" && (e as KeyboardEvent).key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        e.stopPropagation();
+        clearModerationPausePreview();
+        return;
+      }
+      const target = e.target;
+      if (target instanceof Element && target.closest(`#${PREVIEW_EXIT_ID}`)) {
+        return;
+      }
+    }
     e.preventDefault();
     e.stopImmediatePropagation();
     e.stopPropagation();
@@ -173,7 +244,115 @@ function bindInteractionLock(): void {
   }
 }
 
+function startDomGuard(haltFrames: boolean): void {
+  if (domObserver || typeof MutationObserver === "undefined") return;
+  domObserver = new MutationObserver(() => {
+    if (!isModerationPaused) return;
+    const el = document.getElementById(OVERLAY_ID);
+    if (
+      !el ||
+      el.style.display === "none" ||
+      el.style.visibility === "hidden" ||
+      el.style.opacity === "0"
+    ) {
+      mountOverlayIfMissing();
+    }
+    if (haltFrames) {
+      haltBackgroundMediaAndFrames();
+    }
+  });
+  try {
+    domObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["style", "class", "hidden"],
+    });
+  } catch {}
+}
+
+export function clearModerationPausePreview(): void {
+  if (!isPreviewMode) return;
+  isPreviewMode = false;
+  previewFullLockout = false;
+  isModerationPaused = false;
+  if (domObserver) {
+    try {
+      domObserver.disconnect();
+    } catch {}
+    domObserver = null;
+  }
+  try {
+    delete document.documentElement.dataset.moderationPaused;
+    if (document.body) {
+      document.body.style.overflow = prevBodyOverflow ?? "";
+      document.body.style.pointerEvents = prevBodyPointerEvents ?? "";
+    }
+  } catch {}
+  prevBodyOverflow = null;
+  prevBodyPointerEvents = null;
+  try {
+    document.getElementById(OVERLAY_ID)?.remove();
+  } catch {}
+}
+
+export function previewModerationPause(options?: { fullLockout?: boolean }): void {
+  if (isModerationPaused && !isPreviewMode) {
+    mountOverlayIfMissing();
+    return;
+  }
+  const wantFullLockout = Boolean(options?.fullLockout);
+  if (isPreviewMode) {
+    clearModerationPausePreview();
+  }
+  isPreviewMode = true;
+  previewFullLockout = wantFullLockout;
+  isModerationPaused = true;
+  try {
+    document.documentElement.dataset.moderationPaused = "1";
+    if (document.body) {
+      prevBodyOverflow = document.body.style.overflow;
+      prevBodyPointerEvents = document.body.style.pointerEvents;
+      document.body.style.overflow = "hidden";
+      document.body.style.pointerEvents = "none";
+    }
+  } catch {}
+
+  if (wantFullLockout) {
+    haltBackgroundMediaAndFrames();
+  } else {
+    try {
+      document.querySelectorAll<HTMLMediaElement>("audio, video").forEach((m) => {
+        try {
+          m.pause();
+        } catch {}
+      });
+    } catch {}
+  }
+
+  bindInteractionLock();
+  mountOverlayIfMissing();
+  startDomGuard(wantFullLockout);
+}
+
 export function triggerModerationPause(): void {
+  if (isPreviewMode) {
+    isPreviewMode = false;
+    previewFullLockout = false;
+    try {
+      document.getElementById(PREVIEW_EXIT_ID)?.remove();
+    } catch {}
+    if (domObserver) {
+      try {
+        domObserver.disconnect();
+      } catch {}
+      domObserver = null;
+    }
+    haltBackgroundMediaAndFrames();
+    mountOverlayIfMissing();
+    startDomGuard(true);
+    return;
+  }
   if (isModerationPaused) {
     mountOverlayIfMissing();
     return;
@@ -190,30 +369,7 @@ export function triggerModerationPause(): void {
   haltBackgroundMediaAndFrames();
   bindInteractionLock();
   mountOverlayIfMissing();
-
-  if (!domObserver && typeof MutationObserver !== "undefined") {
-    domObserver = new MutationObserver(() => {
-      if (!isModerationPaused) return;
-      const el = document.getElementById(OVERLAY_ID);
-      if (
-        !el ||
-        el.style.display === "none" ||
-        el.style.visibility === "hidden" ||
-        el.style.opacity === "0"
-      ) {
-        mountOverlayIfMissing();
-      }
-      haltBackgroundMediaAndFrames();
-    });
-    try {
-      domObserver.observe(document.documentElement, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ["style", "class", "hidden"],
-      });
-    } catch {}
-  }
+  startDomGuard(true);
 }
 
 export function isModerationAccessPaused(): boolean {
