@@ -338,6 +338,22 @@ export default function App() {
               />
               <span class="home-partner-name">Twisted Education</span>
             </a>
+            <a
+              href="https://yesm-math.org"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="home-partner-card"
+              title="Visit Yesm Math"
+            >
+              <img
+                src="/assets/partners/yesm-math.png"
+                alt="Yesm Math"
+                class="home-partner-logo"
+                loading="lazy"
+                decoding="async"
+              />
+              <span class="home-partner-name">Yesm Math</span>
+            </a>
           </div>
         </div>
         <Suspense fallback={null}>
