@@ -6109,7 +6109,34 @@ export default function ChatModal() {
         if (e.target === e.currentTarget) setIsOpen(false);
       }}
     >
-      <div class="chat-app-window">
+      <div class={`chat-app-window${!cloudUser ? " chat-window-guest-locked" : ""}`}>
+        {!cloudUser && (
+          <div class="chat-guest-lock-overlay" role="dialog" aria-label="Sign in required for chat">
+            <button
+              type="button"
+              class="chat-guest-lock-close"
+              title="Close chat"
+              aria-label="Close chat"
+              onClick={() => setIsOpen(false)}
+            >
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+            <div class="chat-guest-lock-card">
+              <div class="chat-guest-lock-icon">
+                <i class="fa-solid fa-lock"></i>
+              </div>
+              <h3>sign in to access chat</h3>
+              <p>log in or sign up to read messages, view members, chat, or join voice.</p>
+              <button
+                type="button"
+                class="chat-auth-login-btn"
+                onClick={handleOpenCloudSyncModal}
+              >
+                log in / sign up
+              </button>
+            </div>
+          </div>
+        )}
         {/* ── COLUMN 1: Channels, Voice & Direct Messages Sidebar ── */}
         <div class="chat-sidebar">
           <div class="chat-sidebar-header">
@@ -8605,6 +8632,20 @@ export default function ChatModal() {
                           }}
                         >
                           log in / sign up
+                        </button>
+                      )}
+                      {!isViewingSelfGuest && isStaffUser && (
+                        <button
+                          type="button"
+                          class="chat-profile-mod-chip danger"
+                          style={{ marginTop: "14px", width: "100%", justifyContent: "center", padding: "9px 14px" }}
+                          title="Pause this guest's device access across Operation Cookie"
+                          onClick={async () => {
+                            await handleDeviceBanUser(targetName, false);
+                            closeUserProfile();
+                          }}
+                        >
+                          <i class="fa-solid fa-ban"></i> pause access (ban guest)
                         </button>
                       )}
                     </div>

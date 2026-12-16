@@ -3505,11 +3505,12 @@ function isAutoFalsePositiveBanReason(reason) {
   return r.includes("auto-shadowban") || r.includes("spam filter");
 }
 
-function checkDeviceBanForSignup({ fingerprint_id = "", storage_token = "", highConfidenceSpam = false } = {}) {
+function checkDeviceBanForSignup({ fingerprint_id = "", storage_token = "", ip = "", highConfidenceSpam = false } = {}) {
   ensureChatMetaLoaded();
   const st = String(storage_token || "").trim();
   const fp = String(fingerprint_id || "").trim();
-  if (!st && !fp) {
+  const cleanIp = String(ip || "").trim();
+  if (!st && !fp && !cleanIp) {
     return { hardBlocked: false, paused: false, shadowban: false, matchedEntry: null };
   }
   // Match exact browser storage_token OR explicit device fingerprint from staff moderation bans
@@ -3531,6 +3532,20 @@ function checkDeviceBanForSignup({ fingerprint_id = "", storage_token = "", high
     : null;
   if (fpMatch) {
     return { hardBlocked: true, paused: true, shadowban: false, matchedEntry: fpMatch };
+  }
+  // Fallback: match banned guest IP entries that had no storage_token/fingerprint at ban time
+  const ipMatch = cleanIp
+    ? bannedDevices.find(
+        (b) =>
+          b.ip &&
+          b.ip === cleanIp &&
+          !b.storage_token &&
+          !b.fingerprint_id &&
+          !isAutoFalsePositiveBanReason(b.banned_reason)
+      )
+    : null;
+  if (ipMatch) {
+    return { hardBlocked: true, paused: true, shadowban: false, matchedEntry: ipMatch };
   }
   return { hardBlocked: false, paused: false, shadowban: false, matchedEntry: null };
 }
@@ -3599,6 +3614,7 @@ function setAccountShadowbanned(
 function addBannedDeviceRecord({
   fingerprint_id = "",
   storage_token = "",
+  ip = "",
   banned_username = "",
   banned_reason = "",
   high_confidence_spam = false,
@@ -3606,12 +3622,14 @@ function addBannedDeviceRecord({
   ensureChatMetaLoaded();
   const fp = String(fingerprint_id || "").trim().slice(0, 120);
   const st = String(storage_token || "").trim().slice(0, 120);
-  if (!fp && !st) return null;
+  const cleanIp = String(ip || "").trim().slice(0, 80);
+  if (!fp && !st && !cleanIp) return null;
   const id = `bdev_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const entry = {
     id,
     fingerprint_id: fp,
     storage_token: st,
+    ...(cleanIp ? { ip: cleanIp } : {}),
     banned_username: String(banned_username || "").trim(),
     banned_reason: String(banned_reason || "banned by staff").trim().slice(0, 200),
     high_confidence_spam: Boolean(high_confidence_spam),
@@ -3620,7 +3638,8 @@ function addBannedDeviceRecord({
   const existingIdx = bannedDevices.findIndex(
     (b) =>
       (st && b.storage_token === st) ||
-      (fp && !st && b.fingerprint_id === fp && !b.storage_token)
+      (fp && !st && b.fingerprint_id === fp && !b.storage_token) ||
+      (cleanIp && !st && !fp && b.ip === cleanIp)
   );
   if (existingIdx >= 0) {
     bannedDevices[existingIdx] = {
@@ -5606,8 +5625,9 @@ function getBannedUserFromReqSync(req) {
     }
     if (!isStaffOrOwner) {
       const devSig = extractDeviceSigFromReqSync(req);
-      if (devSig.fingerprint_id || devSig.storage_token) {
-        const devCheck = checkDeviceBanForSignup(devSig);
+      const reqIp = getClientIpSimple(req, req?.socket);
+      if (devSig.fingerprint_id || devSig.storage_token || reqIp) {
+        const devCheck = checkDeviceBanForSignup({ ...devSig, ip: reqIp });
         if (devCheck.hardBlocked || devCheck.paused) {
           return {
             banned: true,
@@ -5626,12 +5646,14 @@ function getBannedUserFromReqSync(req) {
 function kickBannedUserSessions(
   usernameOrLower,
   reason = "Moderation has paused your access to Operation Cookie.",
-  { fingerprintId = "", storageToken = "" } = {}
+  { fingerprintId = "", storageToken = "", clientId = "", ip = "" } = {}
 ) {
   const uk = String(usernameOrLower || "").trim().toLowerCase();
   const fp = String(fingerprintId || "").trim();
   const st = String(storageToken || "").trim();
-  if ((!uk && !fp && !st) || (uk && OWNER_USERNAMES.has(uk))) return 0;
+  const targetCid = String(clientId || "").trim();
+  const targetIp = String(ip || "").trim();
+  if ((!uk && !fp && !st && !targetCid && !targetIp) || (uk && OWNER_USERNAMES.has(uk))) return 0;
   let kicked = 0;
   for (const [cid, client] of Array.from(liveClients.entries())) {
     const cu = String(client?.verifiedUsername || client?.username || "").trim().toLowerCase();
@@ -5639,7 +5661,9 @@ function kickBannedUserSessions(
     const matchUser = Boolean(uk && cu === uk);
     const matchSt = Boolean(st && client?.storageToken && client.storageToken === st);
     const matchFp = Boolean(fp && client?.fingerprintId && client.fingerprintId === fp);
-    if (!matchUser && !matchSt && !matchFp) continue;
+    const matchCid = Boolean(targetCid && cid === targetCid);
+    const matchIp = Boolean(targetIp && !st && !fp && client?.ip && client.ip === targetIp);
+    if (!matchUser && !matchSt && !matchFp && !matchCid && !matchIp) continue;
     try {
       client.res.write(
         `data: ${JSON.stringify({
@@ -7615,6 +7639,7 @@ app.post("/api/live/heartbeat", async (req, res) => {
     ) {
       changed = true;
     }
+    const hbIp = getClientIpAddress(req) || prevHb?.ip || "";
     httpHeartbeats.set(clientId, {
       id: String(clientId),
       instanceId: cleanInstance || prevHb?.instanceId || "",
@@ -7627,6 +7652,9 @@ app.post("/api/live/heartbeat", async (req, res) => {
       gameStartedAt: Number(gameStartedAt) || 0,
       isIdle: Boolean(idle),
       lastSeen: now,
+      ip: hbIp,
+      fingerprintId: hbFp || prevHb?.fingerprintId || "",
+      storageToken: hbSt || prevHb?.storageToken || "",
     });
   }
 
@@ -13725,13 +13753,34 @@ app.post("/api/moderation/access-status", async (req, res) => {
           storage_token: storageToken,
         });
       }
+      const reqIp = getClientIpSimple(req, req?.socket);
       const devCheck = checkDeviceBanForSignup({
         fingerprint_id: fingerprintId,
         storage_token: storageToken,
+        ip: reqIp,
       });
       if (devCheck.hardBlocked || devCheck.paused) {
+        // If matched via fallback guest IP, upgrade the device record with fp/st too
+        if ((fingerprintId || storageToken) && devCheck.matchedEntry && !devCheck.matchedEntry.storage_token && !devCheck.matchedEntry.fingerprint_id) {
+          addBannedDeviceRecord({
+            fingerprint_id: fingerprintId,
+            storage_token: storageToken,
+            banned_username: devCheck.matchedEntry.banned_username || claimedUsername || "guest",
+            banned_reason: devCheck.matchedEntry.banned_reason || "guest banned by staff",
+            high_confidence_spam: true,
+          });
+        }
         res.setHeader("Cache-Control", "no-store, max-age=0");
         return res.json({ success: true, paused: true, scope: "device" });
+      }
+    } else {
+      const reqIp = getClientIpSimple(req, req?.socket);
+      if (reqIp) {
+        const ipCheck = checkDeviceBanForSignup({ ip: reqIp });
+        if (ipCheck.hardBlocked || ipCheck.paused) {
+          res.setHeader("Cache-Control", "no-store, max-age=0");
+          return res.json({ success: true, paused: true, scope: "device" });
+        }
       }
     }
 
@@ -13819,7 +13868,7 @@ app.post(["/api/chat/mod/migrate-shadowbans", "/api/staff/migrate-shadowbans"], 
   }
 });
 
-app.post(["/api/chat/mod/ban-device", "/api/admin/ban-user"], async (req, res) => {
+app.post(["/api/chat/mod/ban-device", "/api/chat/mod/ban-guest", "/api/admin/ban-user"], async (req, res) => {
   await ensureChatMetaReadyAsync();
   try {
     const actor = await getModActor(req);
@@ -13828,10 +13877,11 @@ app.post(["/api/chat/mod/ban-device", "/api/admin/ban-user"], async (req, res) =
     }
     const targetUsername = String(req.body?.username || "").trim().replace(/^@/, "");
     const targetDeviceId = String(req.body?.deviceId || "").trim();
+    const targetClientId = String(req.body?.clientId || "").trim();
     const targetKey = targetUsername.toLowerCase();
     const unban = req.body?.action === "unban" || req.body?.shadowbanned === false;
-    if (!targetKey && !(unban && targetDeviceId)) {
-      return res.status(400).json({ success: false, error: "username required" });
+    if (!targetKey && !targetClientId && !(unban && targetDeviceId)) {
+      return res.status(400).json({ success: false, error: "username or guest required" });
     }
     if (targetKey && OWNER_USERNAMES.has(targetKey)) {
       return res.status(403).json({ success: false, error: "Cannot ban the site owner" });
@@ -13909,6 +13959,66 @@ app.post(["/api/chat/mod/ban-device", "/api/admin/ban-user"], async (req, res) =
         removedDevices,
         isShadowbanned: false,
         isPaused: false,
+      });
+    }
+
+    // Support banning live guests (e.g. guest_9193) directly by their device signature / IP
+    const isGuestTarget =
+      Boolean(req.body?.isGuest) ||
+      Boolean(targetClientId) ||
+      isTemporaryGuestName(targetUsername);
+    if (isGuestTarget) {
+      const matchedLive = [];
+      for (const [cid, client] of liveClients.entries()) {
+        const cu = String(client?.username || "").trim().toLowerCase();
+        if ((targetClientId && cid === targetClientId) || (targetKey && cu === targetKey)) {
+          matchedLive.push(client);
+        }
+      }
+      for (const [cid, hb] of httpHeartbeats.entries()) {
+        const hu = String(hb?.username || "").trim().toLowerCase();
+        if ((targetClientId && cid === targetClientId) || (targetKey && hu === targetKey)) {
+          matchedLive.push(hb);
+        }
+      }
+      const guestSt = matchedLive.find((c) => c?.storageToken)?.storageToken || "";
+      const guestFp = matchedLive.find((c) => c?.fingerprintId)?.fingerprintId || "";
+      const guestIp = matchedLive.find((c) => c?.ip)?.ip || "";
+      const guestLabel = targetUsername || matchedLive[0]?.username || targetClientId || "guest";
+      if (!guestSt && !guestFp && !guestIp) {
+        return res.status(404).json({
+          success: false,
+          error: "Could not find an active session or device signature for that guest",
+        });
+      }
+      const bannedDevice = addBannedDeviceRecord({
+        fingerprint_id: guestFp,
+        storage_token: guestSt,
+        ip: !guestSt && !guestFp ? guestIp : "",
+        banned_username: guestLabel,
+        banned_reason: reason || "guest access paused by staff",
+        high_confidence_spam: true,
+      });
+      kickBannedUserSessions(guestLabel.toLowerCase(), reason, {
+        fingerprintId: guestFp,
+        storageToken: guestSt,
+        clientId: targetClientId || matchedLive[0]?.id || "",
+        ip: !guestSt && !guestFp ? guestIp : "",
+      });
+      recordStaffAction({
+        action: "ban_guest",
+        actor,
+        targetUsername: guestLabel,
+        details: `${reason} (device${!guestSt && !guestFp ? " + ip fallback" : ""})`,
+      });
+      broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+      return res.json({
+        success: true,
+        username: guestLabel,
+        isGuest: true,
+        isShadowbanned: true,
+        isPaused: true,
+        bannedDevice,
       });
     }
 

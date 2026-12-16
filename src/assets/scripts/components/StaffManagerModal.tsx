@@ -1161,14 +1161,14 @@ export function StaffManagerContent({
               }}
             >
               <div class="chat-profile-section-title" style={{ marginBottom: 0 }}>
-                <i class="fa-solid fa-ban" /> pause access (account &amp; device ban)
+                <i class="fa-solid fa-ban" /> pause access (account, guest &amp; device ban)
               </div>
               <div style={{ display: "flex", gap: "5px" }}>
                 <input
                   type="text"
                   class="chat-mod-input"
                   style={{ flex: 1 }}
-                  placeholder="@username to pause access..."
+                  placeholder="@username or guest_xxxx to pause access..."
                   value={accountBanUser}
                   onInput={(e) => setAccountBanUser((e.target as HTMLInputElement).value)}
                 />
