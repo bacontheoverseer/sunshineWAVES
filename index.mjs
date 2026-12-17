@@ -3072,6 +3072,8 @@ function applyChatMetaKvMap(kvMap) {
         by: String(v.by || "staff").trim(),
         createdAt: String(v.createdAt || ""),
       });
+      knownUsers.delete(clean);
+      if (cloudSyncUsersCache.map) cloudSyncUsersCache.map.delete(clean);
     }
   }
   const sDevMap = kvMap.user_device_map_v1;
@@ -3557,6 +3559,13 @@ function isAccountPausedOrBanned(username) {
   return bannedAccounts.has(uk);
 }
 
+function isAccountHiddenFromDirectory(username) {
+  ensureChatMetaLoaded();
+  const uk = String(username || "").trim().toLowerCase();
+  if (!uk || OWNER_USERNAMES.has(uk)) return false;
+  return bannedAccounts.has(uk) || shadowbannedUsers.has(uk);
+}
+
 function isAccountShadowbanned(username) {
   ensureChatMetaLoaded();
   const uk = String(username || "").trim().toLowerCase();
@@ -3813,6 +3822,11 @@ async function banUserAndDevice(
   };
   bannedAccounts.set(uk, pauseEntry);
   persistBannedAccounts();
+  knownUsers.delete(uk);
+  if (cloudSyncUsersCache.map) {
+    cloudSyncUsersCache.map.delete(uk);
+  }
+  usersPageCache.clear();
 
   let nextTokenVer = 2;
   try {
@@ -3905,6 +3919,10 @@ async function banUserAndDevice(
         deviceBanned: true,
         createdAt: new Date().toISOString(),
       });
+      knownUsers.delete(altKey);
+      if (cloudSyncUsersCache.map) {
+        cloudSyncUsersCache.map.delete(altKey);
+      }
       kickBannedUserSessions(altKey, `linked device of paused user @${clean}`);
       wipeUserChatAndMentions(altName);
     }
@@ -3912,6 +3930,9 @@ async function banUserAndDevice(
       persistBannedAccounts();
     }
   }
+
+  invalidateCloudSyncUsersCache();
+  broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
 
   return { bannedDevice, signature: sig, wipedCount, linkedAlts: Array.from(linkedAlts), ban: pauseEntry };
 }
@@ -5680,8 +5701,15 @@ function kickBannedUserSessions(
   }
   for (const [cid, hb] of Array.from(httpHeartbeats.entries())) {
     const hu = String(hb?.verifiedUsername || hb?.username || "").trim().toLowerCase();
-    if (hu === uk) {
+    if (hu && (OWNER_USERNAMES.has(hu) || staffModerators.has(hu))) continue;
+    const matchUser = Boolean(uk && hu === uk);
+    const matchSt = Boolean(st && hb?.storageToken && hb.storageToken === st);
+    const matchFp = Boolean(fp && hb?.fingerprintId && hb.fingerprintId === fp);
+    const matchCid = Boolean(targetCid && cid === targetCid);
+    const matchIp = Boolean(targetIp && !st && !fp && hb?.ip && hb.ip === targetIp);
+    if (matchUser || matchSt || matchFp || matchCid || matchIp) {
       httpHeartbeats.delete(cid);
+      kicked++;
     }
   }
   if (typeof voiceRooms !== "undefined") {
@@ -6759,7 +6787,7 @@ function buildCloudSyncUsersMap(rows) {
         !clean ||
         isReservedSystemUsername(clean) ||
         deleted.has(k) ||
-        shadowbannedUsers.has(k) ||
+        isAccountHiddenFromDirectory(k) ||
         staleUsernameAliases.has(k)
       ) {
         continue;
@@ -6784,6 +6812,7 @@ function upsertUserInCaches(row, countDelta = 0) {
   const key = clean.toLowerCase();
   const numId = Number(row?.id) || 0;
   if (!clean || isReservedSystemUsername(clean) || isTemporaryGuestName(clean)) return;
+  if (isAccountHiddenFromDirectory(key)) return;
   cacheCloudSyncUserRecord(row);
   missingUserLookupCache.delete(key);
   staleUsernameAliases.delete(key);
@@ -6909,7 +6938,7 @@ async function getCloudSyncUsersMapAsync(forceRefresh = false) {
       if (cloudSyncUsersCache.map) {
         const deleted = getDeletedUsersSet();
         for (const [k, rec] of cloudSyncUsersCache.map.entries()) {
-          if (map.has(k) || deleted.has(k) || shadowbannedUsers.has(k) || staleUsernameAliases.has(k)) continue;
+          if (map.has(k) || deleted.has(k) || isAccountHiddenFromDirectory(k) || staleUsernameAliases.has(k)) continue;
           map.set(k, rec);
         }
       }
@@ -7115,6 +7144,7 @@ function touchKnownUser(username, extra = {}) {
   const clean = alias ? alias.username : rawClean;
   const key = clean.toLowerCase();
   const csMap = getCloudSyncUsersMap();
+  if (isAccountHiddenFromDirectory(key)) return;
   if (isTemporaryGuestName(clean) && !csMap.has(key)) return;
   if (cloudSyncUsersLoaded && csMap.size > 0 && !csMap.has(key) && !extra.verified) return;
 
@@ -7147,11 +7177,11 @@ function getPresenceSnapshot() {
   const usersLoaded = Boolean(!USE_SUPABASE_CLOUDSYNC || cloudSyncUsersLoaded);
   const deletedSet = getDeletedUsersSet();
 
-  // Prune stale, deleted, shadowbanned, aliased, or non-CloudSync entries once directory is loaded
+  // Prune stale, deleted, paused/banned, shadowbanned, aliased, or non-CloudSync entries once directory is loaded
   for (const [k] of knownUsers.entries()) {
     if (
       deletedSet.has(k) ||
-      shadowbannedUsers.has(k) ||
+      isAccountHiddenFromDirectory(k) ||
       staleUsernameAliases.has(k) ||
       (usersLoaded && ((csMap.size > 0 && !csMap.has(k)) || (isTemporaryGuestName(k) && !csMap.has(k))))
     ) {
@@ -7161,6 +7191,7 @@ function getPresenceSnapshot() {
 
   // Ensure every registered CloudSync user is in knownUsers (keeping canonical username)
   for (const [k, csUser] of csMap.entries()) {
+    if (deletedSet.has(k) || isAccountHiddenFromDirectory(k) || staleUsernameAliases.has(k)) continue;
     if (!knownUsers.has(k)) {
       knownUsers.set(k, {
         username: csUser.username,
@@ -7181,7 +7212,7 @@ function getPresenceSnapshot() {
     const rawClean = String(c.username || "").trim();
     if (!rawClean) return;
     const rawKey = rawClean.toLowerCase();
-    if (deletedSet.has(rawKey) || shadowbannedUsers.has(rawKey)) return;
+    if (deletedSet.has(rawKey) || isAccountHiddenFromDirectory(rawKey)) return;
 
     const alias = staleUsernameAliases.get(rawKey);
     const sessionUserId = Number(c.userId) || 0;
@@ -7191,7 +7222,18 @@ function getPresenceSnapshot() {
       csRecord = csById.get(sessionUserId);
     }
     const key = csRecord ? csRecord.username.toLowerCase() : rawKey;
-    if (deletedSet.has(key) || shadowbannedUsers.has(key)) return;
+    if (deletedSet.has(key) || isAccountHiddenFromDirectory(key)) return;
+    if (!OWNER_USERNAMES.has(key) && !staffModerators.has(key)) {
+      if (
+        checkDeviceBanForSignup({
+          fingerprint_id: c.fingerprintId || "",
+          storage_token: c.storageToken || "",
+          ip: c.ip || "",
+        }).paused
+      ) {
+        return;
+      }
+    }
 
     const hasVerifiedSession = Boolean(
       c.verifiedUsername && (c.verifiedUsername === rawKey || c.verifiedUsername === key)
@@ -7265,13 +7307,14 @@ function getPresenceSnapshot() {
   const offlineUsers = [];
   const seenOfflineKeys = new Set();
   for (const [key, u] of knownUsers.entries()) {
-    if (deletedSet.has(key) || shadowbannedUsers.has(key) || staleUsernameAliases.has(key)) continue;
+    if (deletedSet.has(key) || isAccountHiddenFromDirectory(key) || staleUsernameAliases.has(key)) continue;
     const csRecord = csMap.get(key);
     if (csRecord?.id > 0 && onlineByAccount.has(`id:${csRecord.id}`)) continue;
     if (onlineUsernameKeys.has(key) || onlineByAccount.has(`name:${key}`)) continue;
     const prof = userProfiles.get(key) || {};
     const canonicalName = csRecord ? csRecord.username : u.username;
     const canonicalKey = canonicalName.toLowerCase();
+    if (isAccountHiddenFromDirectory(canonicalKey)) continue;
     if (onlineUsernameKeys.has(canonicalKey) || seenOfflineKeys.has(canonicalKey)) continue;
     seenOfflineKeys.add(canonicalKey);
     const timeoutEntry = getActiveTimeout(canonicalKey);
@@ -7319,11 +7362,26 @@ function getPresenceSnapshot() {
     });
   }
 
-  const registeredUsers = Array.from(csMap.values()).map((u) => u.username);
+  const registeredUsers = Array.from(csMap.values())
+    .filter((u) => !isAccountHiddenFromDirectory(u.username))
+    .map((u) => u.username);
+  const hiddenKeys = new Set();
+  for (const k of bannedAccounts.keys()) {
+    if (!OWNER_USERNAMES.has(k)) hiddenKeys.add(k);
+  }
+  for (const k of shadowbannedUsers.keys()) {
+    if (!OWNER_USERNAMES.has(k)) hiddenKeys.add(k);
+  }
+  const visibleAccountCount =
+    offlineUsers.length + onlineUsers.filter((u) => !u.isGuest && !u.isAiBot).length;
+  const adjustedTotalUsersCount = Math.max(
+    visibleAccountCount,
+    Math.max(0, getCloudSyncUsersCountSync(csMap) - hiddenKeys.size)
+  );
   return {
     snapshotAt: now,
     usersLoaded,
-    totalUsersCount: getCloudSyncUsersCountSync(csMap),
+    totalUsersCount: adjustedTotalUsersCount,
     onlineUsers,
     offlineUsers,
     registeredUsers,
@@ -10942,7 +11000,7 @@ app.get(["/api/users", "/api/cloudsync/users"], async (req, res) => {
           (u) =>
             u.username &&
             !isReservedSystemUsername(u.username) &&
-            !shadowbannedUsers.has(u.username.toLowerCase())
+            !isAccountHiddenFromDirectory(u.username)
         );
         const payload = {
           success: true,
@@ -13250,7 +13308,7 @@ app.get("/api/chat/search", async (req, res) => {
     for (let i = chatHistory.length - 1; i >= 0 && results.length < limit; i--) {
       const msg = chatHistory[i];
       if (!msg || !canAccessChannel(msg.channel)) continue;
-      if (msg.author && shadowbannedUsers.has(String(msg.author).toLowerCase()) && !actor.isMod) continue;
+      if (msg.author && isAccountHiddenFromDirectory(msg.author) && !actor.isMod) continue;
 
       const ch = String(msg.channel || "");
       const isDmOrGrp = ch.startsWith("dm:") || ch.startsWith("group:") || ch.startsWith("grp:") || ch.startsWith("clan:");
@@ -13952,6 +14010,7 @@ app.post(["/api/chat/mod/ban-device", "/api/chat/mod/ban-guest", "/api/admin/ban
         details: `restored access & removed ${removedDevices} paused device(s)`,
       });
       invalidateCloudSyncUsersCache();
+      await getCloudSyncUsersMapAsync(true).catch(() => null);
       broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
       return res.json({
         success: true,
@@ -14079,6 +14138,8 @@ app.post("/api/chat/mod/ban-account", async (req, res) => {
         targetUsername: canonicalName,
         details: "unbanned account",
       });
+      invalidateCloudSyncUsersCache();
+      await getCloudSyncUsersMapAsync(true).catch(() => null);
       broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
       return res.json({ success: true, username: canonicalName, isBanned: false });
     }
@@ -14091,6 +14152,11 @@ app.post("/api/chat/mod/ban-account", async (req, res) => {
     };
     bannedAccounts.set(targetKey, entry);
     persistBannedAccounts();
+    knownUsers.delete(targetKey);
+    if (cloudSyncUsersCache.map) {
+      cloudSyncUsersCache.map.delete(targetKey);
+    }
+    invalidateCloudSyncUsersCache();
     kickBannedUserSessions(targetKey, reason);
     recordStaffAction({
       action: "ban_account",
@@ -21325,6 +21391,7 @@ async function runAutomaticAccountHygieneAsync() {
       persistChatTimeouts();
       persistShadowbannedUsers();
       invalidateCloudSyncUsersCache();
+      await getCloudSyncUsersMapAsync(true).catch(() => null);
       broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
       console.log(
         `[account-hygiene] Cleanup complete: removed ${deletedSpam} spam/gibberish account(s), ${deletedInactive} inactive (1y+) account(s).`
