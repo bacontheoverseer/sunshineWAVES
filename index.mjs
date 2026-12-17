@@ -3039,14 +3039,22 @@ function applyChatMetaKvMap(kvMap) {
     }
   }
   const sBannedDevs = kvMap.banned_devices_v1;
+  let purgedFalseAutoBans = false;
   if (Array.isArray(sBannedDevs)) {
     const byId = new Map();
     for (const item of [...bannedDevices, ...sBannedDevs]) {
       if (!item || typeof item !== "object") continue;
-      if (isAutoFalsePositiveBanReason(item.banned_reason)) continue;
+      if (isAutoFalsePositiveBanReason(item.banned_reason)) {
+        purgedFalseAutoBans = true;
+        continue;
+      }
       const fp = String(item.fingerprint_id || "").trim();
       const st = String(item.storage_token || "").trim();
-      if (!fp && !st) continue;
+      // Drop IP-only fallback entries (school NAT IPs are shared by many innocent users)
+      if (!fp && !st) {
+        purgedFalseAutoBans = true;
+        continue;
+      }
       const id = String(item.id || `${fp}:${st}`);
       byId.set(id, {
         id,
@@ -3058,6 +3066,7 @@ function applyChatMetaKvMap(kvMap) {
         created_at: item.created_at || new Date().toISOString(),
       });
     }
+    if (byId.size !== sBannedDevs.length) purgedFalseAutoBans = true;
     bannedDevices.splice(0, bannedDevices.length, ...Array.from(byId.values()).slice(-1000));
   }
   const sShadow = kvMap.shadowbanned_users_v1;
@@ -3072,6 +3081,14 @@ function applyChatMetaKvMap(kvMap) {
     for (const [k, v] of Object.entries(sBannedAccts)) {
       const clean = String(k || "").trim().toLowerCase();
       if (!clean || OWNER_USERNAMES.has(clean) || !v || typeof v !== "object") continue;
+      const byStr = String(v.by || "staff").trim().toLowerCase();
+      const reasonStr = String(v.reason || "").trim();
+      // Automatically clear false-positive auto-propagated bans while keeping all manual staff bans
+      if (byStr === "system" || byStr === "automod" || isAutoFalsePositiveBanReason(reasonStr)) {
+        bannedAccounts.delete(clean);
+        purgedFalseAutoBans = true;
+        continue;
+      }
       bannedAccounts.set(clean, {
         username: String(v.username || clean).trim(),
         reason: String(v.reason || "account banned by staff").trim().slice(0, 160),
@@ -3081,6 +3098,12 @@ function applyChatMetaKvMap(kvMap) {
       knownUsers.delete(clean);
       if (cloudSyncUsersCache.map) cloudSyncUsersCache.map.delete(clean);
     }
+  }
+  if (purgedFalseAutoBans) {
+    try {
+      persistBannedAccounts();
+      persistBannedDevices();
+    } catch {}
   }
   const sDevMap = kvMap.user_device_map_v1;
   if (sDevMap && typeof sDevMap === "object") {
@@ -3364,19 +3387,20 @@ function resolveLockedGuestIdentity(
   const fpKey = fp ? `fp:${fp}` : "";
   const stKey = st ? `st:${st}` : "";
 
-  // Priority: hardware/browser fingerprint -> persistent storage token -> HttpOnly guest cookie -> allocate once
+  // Priority: persistent storage token -> HttpOnly guest cookie -> hardware fingerprint fallback -> allocate once
+  // Checking storage_token/cookie first prevents identical school Chromebooks/iPads from colliding on fp.
   let locked = "";
-  const fpEntry = fpKey ? deviceGuestIdMap.get(fpKey) : null;
   const stEntry = stKey ? deviceGuestIdMap.get(stKey) : null;
-  if (fpEntry?.guestId) {
-    locked = fpEntry.guestId;
-  } else if (stEntry?.guestId) {
+  const fpEntry = fpKey ? deviceGuestIdMap.get(fpKey) : null;
+  if (stEntry?.guestId) {
     locked = stEntry.guestId;
   } else if (cookieGuest) {
     const owner = guestIdOwnerMap.get(cookieGuest);
-    if (!owner || owner === fpKey || owner === stKey) {
+    if (!owner || owner === stKey || owner === fpKey) {
       locked = cookieGuest;
     }
+  } else if (fpEntry?.guestId && !stKey) {
+    locked = fpEntry.guestId;
   }
 
   let dirty = false;
@@ -3413,18 +3437,18 @@ function resolveLockedGuestIdentity(
     persistDeviceGuestIdMap();
   }
 
-  // Keep any other open tabs on the same computer unified under this locked guest ID
-  if (fp || st) {
+  // Keep any other open tabs on the same browser unified under this locked guest ID
+  if (st) {
     for (const c of liveClients.values()) {
       if (c.verifiedUsername) continue;
-      if ((fp && c.fingerprintId === fp) || (st && c.storageToken === st)) {
-        if (c.username !== locked) c.username = locked;
+      if (c.storageToken === st && c.username !== locked) {
+        c.username = locked;
       }
     }
     for (const hb of httpHeartbeats.values()) {
       if (hb.verifiedUsername) continue;
-      if ((fp && hb.fingerprintId === fp) || (st && hb.storageToken === st)) {
-        if (hb.username !== locked) hb.username = locked;
+      if (hb.storageToken === st && hb.username !== locked) {
+        hb.username = locked;
       }
     }
   }
@@ -3702,18 +3726,24 @@ function recordUserDeviceSignature(username, { fingerprint_id = "", storage_toke
 
 function isAutoFalsePositiveBanReason(reason) {
   const r = String(reason || "").trim().toLowerCase();
-  return r.includes("auto-shadowban") || r.includes("spam filter");
+  return (
+    r.includes("auto-shadowban") ||
+    r.includes("spam filter") ||
+    r.includes("logged in from paused device") ||
+    r.includes("matched paused device signature") ||
+    r.includes("linked device of paused user")
+  );
 }
 
 function checkDeviceBanForSignup({ fingerprint_id = "", storage_token = "", ip = "", highConfidenceSpam = false } = {}) {
   ensureChatMetaLoaded();
   const st = String(storage_token || "").trim();
   const fp = String(fingerprint_id || "").trim();
-  const cleanIp = String(ip || "").trim();
-  if (!st && !fp && !cleanIp) {
+  if (!st && !fp) {
     return { hardBlocked: false, paused: false, shadowban: false, matchedEntry: null };
   }
-  // Match exact browser storage_token OR explicit device fingerprint from staff moderation bans
+  // Match ONLY exact browser storage_token (unique per computer/browser, stored in localStorage + IndexedDB + HttpOnly cookie).
+  // Never cross-match identical school Chromebook/iPad fingerprint_ids or shared school NAT IPs!
   const tokenMatch = st
     ? bannedDevices.find(
         (b) => b.storage_token && b.storage_token === st && !isAutoFalsePositiveBanReason(b.banned_reason)
@@ -3722,30 +3752,19 @@ function checkDeviceBanForSignup({ fingerprint_id = "", storage_token = "", ip =
   if (tokenMatch) {
     return { hardBlocked: true, paused: true, shadowban: false, matchedEntry: tokenMatch };
   }
-  const fpMatch = fp
-    ? bannedDevices.find(
-        (b) =>
-          b.fingerprint_id &&
-          b.fingerprint_id === fp &&
-          !isAutoFalsePositiveBanReason(b.banned_reason)
-      )
-    : null;
+  // Only fall back to fingerprint_id when BOTH the client and banned record have no storage_token at all
+  const fpMatch =
+    !st && fp
+      ? bannedDevices.find(
+          (b) =>
+            !b.storage_token &&
+            b.fingerprint_id &&
+            b.fingerprint_id === fp &&
+            !isAutoFalsePositiveBanReason(b.banned_reason)
+        )
+      : null;
   if (fpMatch) {
     return { hardBlocked: true, paused: true, shadowban: false, matchedEntry: fpMatch };
-  }
-  // Fallback: match banned guest IP entries that had no storage_token/fingerprint at ban time
-  const ipMatch = cleanIp
-    ? bannedDevices.find(
-        (b) =>
-          b.ip &&
-          b.ip === cleanIp &&
-          !b.storage_token &&
-          !b.fingerprint_id &&
-          !isAutoFalsePositiveBanReason(b.banned_reason)
-      )
-    : null;
-  if (ipMatch) {
-    return { hardBlocked: true, paused: true, shadowban: false, matchedEntry: ipMatch };
   }
   return { hardBlocked: false, paused: false, shadowban: false, matchedEntry: null };
 }
@@ -4064,46 +4083,32 @@ async function banUserAndDevice(
   });
   const wipedCount = wipeUserChatAndMentions(clean);
 
-  // Also pause & invalidate any other non-staff alt accounts sharing this exact storage_token or fingerprint_id
+  // Only link alt accounts sharing the EXACT same storage_token (never fingerprint_id, which collides on identical school Chromebooks/iPads)
   const linkedAlts = new Set();
-  if (sig.storage_token || sig.fingerprint_id) {
+  if (sig.storage_token) {
     for (const [altKey, altSig] of userDeviceMap.entries()) {
       if (!altKey || altKey === uk || OWNER_USERNAMES.has(altKey) || staffModerators.has(altKey)) continue;
-      const matchesToken = sig.storage_token && altSig?.storage_token === sig.storage_token;
-      const matchesFp = highConfidenceSpam && sig.fingerprint_id && altSig?.fingerprint_id === sig.fingerprint_id;
-      if (matchesToken || matchesFp) linkedAlts.add(altKey);
+      if (altSig?.storage_token === sig.storage_token) linkedAlts.add(altKey);
     }
     if (USE_SUPABASE_CLOUDSYNC && !isSupabaseDegraded()) {
       try {
-        const clauses = [];
-        const params = [];
-        if (sig.storage_token) {
-          params.push(sig.storage_token);
-          clauses.push(`last_storage_token = $${params.length}`);
-        }
-        if (highConfidenceSpam && sig.fingerprint_id) {
-          params.push(sig.fingerprint_id);
-          clauses.push(`last_fingerprint_id = $${params.length}`);
-        }
-        if (clauses.length > 0) {
-          const altRes = await aivenDb.query(
-            `SELECT id, username, token_version FROM public.cloudsync_users WHERE ${clauses.join(" OR ")} LIMIT 50`,
-            params
-          );
-          for (const r of altRes.rows || []) {
-            const altName = String(r.username || "").trim();
-            const altKey = altName.toLowerCase();
-            if (!altKey || altKey === uk || OWNER_USERNAMES.has(altKey) || staffModerators.has(altKey)) continue;
-            linkedAlts.add(altName);
-            const altNextVer = (Number(r.token_version) || 1) + 1;
-            await aivenDb
-              .query("UPDATE public.cloudsync_users SET token_version = $1, is_shadowbanned = FALSE WHERE id = $2", [
-                altNextVer,
-                Number(r.id),
-              ])
-              .catch(() => {});
-            evictCloudSyncUserRecord({ userId: r.id, username: altName });
-          }
+        const altRes = await aivenDb.query(
+          `SELECT id, username, token_version FROM public.cloudsync_users WHERE last_storage_token = $1 LIMIT 10`,
+          [sig.storage_token]
+        );
+        for (const r of altRes.rows || []) {
+          const altName = String(r.username || "").trim();
+          const altKey = altName.toLowerCase();
+          if (!altKey || altKey === uk || OWNER_USERNAMES.has(altKey) || staffModerators.has(altKey)) continue;
+          linkedAlts.add(altName);
+          const altNextVer = (Number(r.token_version) || 1) + 1;
+          await aivenDb
+            .query("UPDATE public.cloudsync_users SET token_version = $1, is_shadowbanned = FALSE WHERE id = $2", [
+              altNextVer,
+              Number(r.id),
+            ])
+            .catch(() => {});
+          evictCloudSyncUserRecord({ userId: r.id, username: altName });
         }
       } catch {}
     }
@@ -4112,7 +4117,7 @@ async function banUserAndDevice(
       setAccountShadowbanned(altName, false);
       bannedAccounts.set(altKey, {
         username: String(altName),
-        reason: `linked device of paused user @${clean}`,
+        reason: `same browser alt of paused user @${clean}`,
         by: String(by || "staff"),
         deviceBanned: true,
         createdAt: new Date().toISOString(),
@@ -4121,7 +4126,7 @@ async function banUserAndDevice(
       if (cloudSyncUsersCache.map) {
         cloudSyncUsersCache.map.delete(altKey);
       }
-      kickBannedUserSessions(altKey, `linked device of paused user @${clean}`);
+      kickBannedUserSessions(altKey, `same browser alt of paused user @${clean}`);
       wipeUserChatAndMentions(altName);
     }
     if (linkedAlts.size > 0) {
@@ -5879,10 +5884,9 @@ function kickBannedUserSessions(
     if (cu && (OWNER_USERNAMES.has(cu) || staffModerators.has(cu))) continue;
     const matchUser = Boolean(uk && cu === uk);
     const matchSt = Boolean(st && client?.storageToken && client.storageToken === st);
-    const matchFp = Boolean(fp && client?.fingerprintId && client.fingerprintId === fp);
+    const matchFp = Boolean(!st && !client?.storageToken && fp && client?.fingerprintId && client.fingerprintId === fp);
     const matchCid = Boolean(targetCid && cid === targetCid);
-    const matchIp = Boolean(targetIp && !st && !fp && client?.ip && client.ip === targetIp);
-    if (!matchUser && !matchSt && !matchFp && !matchCid && !matchIp) continue;
+    if (!matchUser && !matchSt && !matchFp && !matchCid) continue;
     try {
       client.res.write(
         `data: ${JSON.stringify({
@@ -5902,10 +5906,9 @@ function kickBannedUserSessions(
     if (hu && (OWNER_USERNAMES.has(hu) || staffModerators.has(hu))) continue;
     const matchUser = Boolean(uk && hu === uk);
     const matchSt = Boolean(st && hb?.storageToken && hb.storageToken === st);
-    const matchFp = Boolean(fp && hb?.fingerprintId && hb.fingerprintId === fp);
+    const matchFp = Boolean(!st && !hb?.storageToken && fp && hb?.fingerprintId && hb.fingerprintId === fp);
     const matchCid = Boolean(targetCid && cid === targetCid);
-    const matchIp = Boolean(targetIp && !st && !fp && hb?.ip && hb.ip === targetIp);
-    if (matchUser || matchSt || matchFp || matchCid || matchIp) {
+    if (matchUser || matchSt || matchFp || matchCid) {
       httpHeartbeats.delete(cid);
       kicked++;
     }
@@ -6564,14 +6567,7 @@ app.post(["/api/auth/login", "/login"], async (req, res) => {
         storage_token: storageToken,
       });
       if ((loginBanCheck.hardBlocked || loginBanCheck.paused) && !isStaffRoleUser(canonicalUsername)) {
-        bannedAccounts.set(canonicalKey, {
-          username: canonicalUsername,
-          reason: "logged in from paused device",
-          by: "system",
-          deviceBanned: true,
-          createdAt: new Date().toISOString(),
-        });
-        persistBannedAccounts();
+        // Block the paused device without auto-banning unrelated accounts in bannedAccounts
         return res.status(403).json({
           success: false,
           paused: true,
@@ -7450,11 +7446,9 @@ function getPresenceSnapshot() {
     const resolvedId = Number(csRecord?.id || sessionUserId || 0);
     const guestDeviceDedup =
       isNumberedGuest && !csRecord
-        ? c.fingerprintId
-          ? `gfp:${c.fingerprintId}`
-          : c.storageToken
-            ? `gst:${c.storageToken}`
-            : `name:${canonicalKey}`
+        ? c.storageToken
+          ? `gst:${c.storageToken}`
+          : `name:${canonicalKey}`
         : "";
     const dedupKey = resolvedId > 0 ? `id:${resolvedId}` : guestDeviceDedup || `name:${canonicalKey}`;
     onlineUsernameKeys.add(canonicalKey);
@@ -7571,23 +7565,10 @@ function getPresenceSnapshot() {
   const registeredUsers = Array.from(csMap.values())
     .filter((u) => !isAccountHiddenFromDirectory(u.username))
     .map((u) => u.username);
-  const hiddenKeys = new Set();
-  for (const k of bannedAccounts.keys()) {
-    if (!OWNER_USERNAMES.has(k)) hiddenKeys.add(k);
-  }
-  for (const k of shadowbannedUsers.keys()) {
-    if (!OWNER_USERNAMES.has(k)) hiddenKeys.add(k);
-  }
-  const visibleAccountCount =
-    offlineUsers.length + onlineUsers.filter((u) => !u.isGuest && !u.isAiBot).length;
-  const adjustedTotalUsersCount = Math.max(
-    visibleAccountCount,
-    Math.max(0, getCloudSyncUsersCountSync(csMap) - hiddenKeys.size)
-  );
   return {
     snapshotAt: now,
     usersLoaded,
-    totalUsersCount: adjustedTotalUsersCount,
+    totalUsersCount: getCloudSyncUsersCountSync(csMap),
     onlineUsers,
     offlineUsers,
     registeredUsers,
@@ -13443,16 +13424,6 @@ app.post("/api/chat/send", async (req, res) => {
     const isDeviceBannedSender = Boolean(sendDeviceBan.hardBlocked || sendDeviceBan.paused);
     const isAccountPausedSender = !isStaffSender && isAccountPausedOrBanned(authorKey);
     if (isAccountPausedSender || isDeviceBannedSender) {
-      if (isDeviceBannedSender && authorKey && !isAccountPausedOrBanned(authorKey)) {
-        bannedAccounts.set(authorKey, {
-          username: authorName,
-          reason: "matched paused device signature",
-          by: "system",
-          deviceBanned: true,
-          createdAt: new Date().toISOString(),
-        });
-        persistBannedAccounts();
-      }
       return res.status(403).json({
         success: false,
         paused: true,
@@ -14077,34 +14048,13 @@ app.post("/api/moderation/access-status", async (req, res) => {
           storage_token: storageToken,
         });
       }
-      const reqIp = getClientIpSimple(req, req?.socket);
       const devCheck = checkDeviceBanForSignup({
         fingerprint_id: fingerprintId,
         storage_token: storageToken,
-        ip: reqIp,
       });
       if (devCheck.hardBlocked || devCheck.paused) {
-        // If matched via fallback guest IP, upgrade the device record with fp/st too
-        if ((fingerprintId || storageToken) && devCheck.matchedEntry && !devCheck.matchedEntry.storage_token && !devCheck.matchedEntry.fingerprint_id) {
-          addBannedDeviceRecord({
-            fingerprint_id: fingerprintId,
-            storage_token: storageToken,
-            banned_username: devCheck.matchedEntry.banned_username || claimedUsername || "guest",
-            banned_reason: devCheck.matchedEntry.banned_reason || "guest banned by staff",
-            high_confidence_spam: true,
-          });
-        }
         res.setHeader("Cache-Control", "no-store, max-age=0");
         return res.json({ success: true, paused: true, scope: "device" });
-      }
-    } else {
-      const reqIp = getClientIpSimple(req, req?.socket);
-      if (reqIp) {
-        const ipCheck = checkDeviceBanForSignup({ ip: reqIp });
-        if (ipCheck.hardBlocked || ipCheck.paused) {
-          res.setHeader("Cache-Control", "no-store, max-age=0");
-          return res.json({ success: true, paused: true, scope: "device" });
-        }
       }
     }
 
@@ -14316,18 +14266,16 @@ app.post(["/api/chat/mod/ban-device", "/api/chat/mod/ban-guest", "/api/admin/ban
       }
       const guestSt = matchedLive.find((c) => c?.storageToken)?.storageToken || "";
       const guestFp = matchedLive.find((c) => c?.fingerprintId)?.fingerprintId || "";
-      const guestIp = matchedLive.find((c) => c?.ip)?.ip || "";
       const guestLabel = targetUsername || matchedLive[0]?.username || targetClientId || "guest";
-      if (!guestSt && !guestFp && !guestIp) {
+      if (!guestSt && !guestFp) {
         return res.status(404).json({
           success: false,
-          error: "Could not find an active session or device signature for that guest",
+          error: "Could not find a device signature for that guest yet (try again in a few seconds)",
         });
       }
       const bannedDevice = addBannedDeviceRecord({
         fingerprint_id: guestFp,
         storage_token: guestSt,
-        ip: !guestSt && !guestFp ? guestIp : "",
         banned_username: guestLabel,
         banned_reason: reason || "guest access paused by staff",
         high_confidence_spam: true,
@@ -14336,13 +14284,12 @@ app.post(["/api/chat/mod/ban-device", "/api/chat/mod/ban-guest", "/api/admin/ban
         fingerprintId: guestFp,
         storageToken: guestSt,
         clientId: targetClientId || matchedLive[0]?.id || "",
-        ip: !guestSt && !guestFp ? guestIp : "",
       });
       recordStaffAction({
         action: "ban_guest",
         actor,
         targetUsername: guestLabel,
-        details: `${reason} (device${!guestSt && !guestFp ? " + ip fallback" : ""})`,
+        details: `${reason} (device)`,
       });
       broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
       return res.json({
@@ -21690,12 +21637,7 @@ server.listen(PORT, "0.0.0.0", () => {
   });
   void getCloudSyncUsersMapAsync().catch(() => {});
   void ensureChatMetaReadyAsync().catch(() => {});
-  setTimeout(() => {
-    void runAutomaticAccountHygieneAsync();
-  }, 20000);
-  setInterval(() => {
-    void runAutomaticAccountHygieneAsync();
-  }, 6 * 60 * 60 * 1000);
+  // Automatic account deletion disabled to prevent false-positive username/inactivity account drops.
 
   if (NODE_ENV === "development") {
     spawnServices();
