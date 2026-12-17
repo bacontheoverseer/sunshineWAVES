@@ -424,7 +424,15 @@ export async function ensureScramjetReady(): Promise<void> {
   healUltravioletIdb();
   const w = window as unknown as Record<string, unknown>;
   w["ensureScramjetReady"] = ensureScramjetReady;
-  if (localStorage.getItem("backend") !== "ultraviolet") {
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+  const isIosWebKit =
+    /(iPad|iPhone|iPod)/i.test(ua) ||
+    (typeof navigator !== "undefined" &&
+      navigator.platform === "MacIntel" &&
+      (navigator.maxTouchPoints || 0) > 1);
+  // On iOS/iPadOS WebKit, defer Scramjet WASM bootstrap until a proxy URL is actually requested
+  // so homepage/chat/games tabs stay well below Safari's strict Jetsam RAM limit.
+  if (!isIosWebKit && localStorage.getItem("backend") !== "ultraviolet") {
     w["scramjetReady"] = ensureScramjetReady();
   } else {
     w["scramjetReady"] = Promise.resolve();

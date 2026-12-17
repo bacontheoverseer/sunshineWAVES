@@ -74,8 +74,13 @@ document.addEventListener("DOMContentLoaded", () => {
     const nav = navigator as Navigator & { deviceMemory?: number };
     const isReducedMotion =
       window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
+    const ua = navigator.userAgent || "";
+    const isIosWebKit =
+      /(iPad|iPhone|iPod)/i.test(ua) ||
+      (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1);
     const isLowPower =
       isReducedMotion ||
+      isIosWebKit ||
       (navigator.hardwareConcurrency || 8) <= 4 ||
       (nav.deviceMemory || 8) <= 4;
     if (isLowPower) {

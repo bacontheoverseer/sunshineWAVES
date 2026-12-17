@@ -254,6 +254,9 @@
         if (typeof Promise !== "undefined" && Promise.prototype && Promise.prototype.then) {
           var origThen = Promise.prototype.then;
           Promise.prototype.then = function (onFulfilled, onRejected) {
+            if (_acDepth === 0 && (!_adsInjected || !document.currentScript)) {
+              return origThen.call(this, onFulfilled, onRejected);
+            }
             if (_acDepth > 0 || isAcCaller()) {
               return origThen.call(
                 this,
@@ -346,11 +349,11 @@
           } catch (_e) {}
         }
         Node.prototype.appendChild = function (node) {
-          tagIfAdNode(node);
+          if (_acDepth > 0 || _adsInjected) tagIfAdNode(node);
           return origAppend.call(this, node);
         };
         Node.prototype.insertBefore = function (node, ref) {
-          tagIfAdNode(node);
+          if (_acDepth > 0 || _adsInjected) tagIfAdNode(node);
           return origInsert.call(this, node, ref);
         };
         if (typeof Element !== "undefined" && Element.prototype) {

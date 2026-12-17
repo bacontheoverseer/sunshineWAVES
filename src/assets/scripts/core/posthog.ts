@@ -11,12 +11,23 @@ function reportMissing(name: string) {
   }
 }
 
+function isTouchMobileOrTablet(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/(iPad|iPhone|iPod|Android|Mobile)/i.test(ua)) return true;
+  if (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1) return true;
+  return false;
+}
+
 if (token && host) {
+  const mobile = isTouchMobileOrTablet();
   posthog.init(token, {
     api_host: host,
     defaults: "2026-01-30",
     // Global error handler: wraps window.onerror and onunhandledrejection
     capture_exceptions: true,
+    // Disable heavy rrweb DOM session recording on iPad/mobile to prevent WebKit Jetsam OOM tab reloads
+    disable_session_recording: mobile,
   });
 } else {
   if (!token) reportMissing("VITE_PUBLIC_POSTHOG_PROJECT_TOKEN");

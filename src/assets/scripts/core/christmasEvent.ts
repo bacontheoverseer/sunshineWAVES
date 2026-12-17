@@ -344,7 +344,12 @@ function startSnowfall(): void {
   snowResizeHandler = resize;
   window.addEventListener("resize", resize);
 
-  const count = Math.min(95, Math.max(40, Math.floor(window.innerWidth / 16)));
+  const lowPower =
+    document.documentElement.classList.contains("low-power-device") ||
+    document.documentElement.classList.contains("chromebook-mode");
+  const count = lowPower
+    ? Math.min(28, Math.max(16, Math.floor(window.innerWidth / 42)))
+    : Math.min(95, Math.max(40, Math.floor(window.innerWidth / 16)));
   const flakes = Array.from({ length: count }, () => ({
     x: Math.random() * window.innerWidth,
     y: Math.random() * window.innerHeight,
@@ -355,12 +360,15 @@ function startSnowfall(): void {
     alpha: 0.45 + Math.random() * 0.5,
   }));
 
-  const tick = () => {
+  let lastFrameMs = 0;
+  const minFrameMs = lowPower ? 34 : 0; // ~30fps cap on iPad/mobile/low-power devices
+  const tick = (ts: number) => {
     if (!document.getElementById("christmas-snowfall-canvas")) {
       stopSnowfall();
       return;
     }
-    if (!document.hidden) {
+    if (!document.hidden && (!minFrameMs || ts - lastFrameMs >= minFrameMs)) {
+      lastFrameMs = ts;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       for (const f of flakes) {
         f.phase += 0.015;

@@ -4,6 +4,7 @@ export const DEVICE_STORAGE_TOKEN_KEY = "sunshine_device_storage_token_v1";
 export const DEVICE_IDB_NAME = "sunshine_device_sig_db";
 const DEVICE_IDB_STORE = "tokens";
 const DEVICE_IDB_KEY = "device_token";
+const DEVICE_IDB_GUEST_KEY = "locked_guest_id";
 
 export interface DeviceSignature {
   fingerprint_id: string;
@@ -32,7 +33,7 @@ function generateUuidV4(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
-function readIdbToken(): Promise<string | null> {
+function readIdbKey(key: string): Promise<string | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
   return new Promise((resolve) => {
     let settled = false;
@@ -60,7 +61,7 @@ function readIdbToken(): Promise<string | null> {
         try {
           const tx = db.transaction(DEVICE_IDB_STORE, "readonly");
           const store = tx.objectStore(DEVICE_IDB_STORE);
-          const getReq = store.get(DEVICE_IDB_KEY);
+          const getReq = store.get(key);
           getReq.onsuccess = () => {
             window.clearTimeout(timer);
             const val = typeof getReq.result === "string" && getReq.result.trim() ? getReq.result.trim() : null;
@@ -91,8 +92,8 @@ function readIdbToken(): Promise<string | null> {
   });
 }
 
-function writeIdbToken(token: string): Promise<void> {
-  if (typeof indexedDB === "undefined" || !token) return Promise.resolve();
+function writeIdbKey(key: string, value: string): Promise<void> {
+  if (typeof indexedDB === "undefined" || !value) return Promise.resolve();
   return new Promise((resolve) => {
     let settled = false;
     const finish = () => {
@@ -119,7 +120,7 @@ function writeIdbToken(token: string): Promise<void> {
         try {
           const tx = db.transaction(DEVICE_IDB_STORE, "readwrite");
           const store = tx.objectStore(DEVICE_IDB_STORE);
-          store.put(token, DEVICE_IDB_KEY);
+          store.put(value, key);
           tx.oncomplete = () => {
             window.clearTimeout(timer);
             try {
@@ -147,6 +148,59 @@ function writeIdbToken(token: string): Promise<void> {
       finish();
     }
   });
+}
+
+function readIdbToken(): Promise<string | null> {
+  return readIdbKey(DEVICE_IDB_KEY);
+}
+
+function writeIdbToken(token: string): Promise<void> {
+  return writeIdbKey(DEVICE_IDB_KEY, token);
+}
+
+export function readLockedGuestIdFromIdb(): Promise<string | null> {
+  return readIdbKey(DEVICE_IDB_GUEST_KEY);
+}
+
+export function writeLockedGuestIdToIdb(guestId: string): Promise<void> {
+  const clean = String(guestId || "").trim().toLowerCase();
+  if (!/^guest_\d{4,5}$/.test(clean)) return Promise.resolve();
+  return writeIdbKey(DEVICE_IDB_GUEST_KEY, clean);
+}
+
+export function getOrCreateStorageTokenSync(): string {
+  if (cachedStorageToken) return cachedStorageToken;
+  try {
+    const ls = localStorage.getItem(DEVICE_STORAGE_TOKEN_KEY)?.trim();
+    if (ls) {
+      cachedStorageToken = ls;
+      return ls;
+    }
+  } catch {}
+  try {
+    const ss = sessionStorage.getItem(DEVICE_STORAGE_TOKEN_KEY)?.trim();
+    if (ss) {
+      cachedStorageToken = ss;
+      return ss;
+    }
+  } catch {}
+  const fresh = generateUuidV4();
+  cachedStorageToken = fresh;
+  try {
+    localStorage.setItem(DEVICE_STORAGE_TOKEN_KEY, fresh);
+  } catch {}
+  try {
+    sessionStorage.setItem(DEVICE_STORAGE_TOKEN_KEY, fresh);
+  } catch {}
+  void writeIdbToken(fresh);
+  return fresh;
+}
+
+export function getCachedDeviceSignatureSync(): DeviceSignature {
+  return {
+    fingerprint_id: cachedVisitorId || "",
+    storage_token: cachedStorageToken || getOrCreateStorageTokenSync(),
+  };
 }
 
 async function resolvePersistentStorageToken(): Promise<string> {

@@ -1,6 +1,8 @@
 import {
   DEVICE_STORAGE_TOKEN_KEY,
+  getCachedDeviceSignatureSync,
   getDeviceSignature,
+  writeLockedGuestIdToIdb,
   type DeviceSignature,
 } from "./deviceSignature.ts";
 
@@ -25,8 +27,9 @@ function readSyncStorageToken(): string {
 }
 
 export function getCachedDeviceSigSync(): DeviceSignature {
-  const st = cachedDeviceSig?.storage_token || readSyncStorageToken();
-  const fp = cachedDeviceSig?.fingerprint_id || "";
+  const syncSig = getCachedDeviceSignatureSync();
+  const st = cachedDeviceSig?.storage_token || readSyncStorageToken() || syncSig.storage_token;
+  const fp = cachedDeviceSig?.fingerprint_id || syncSig.fingerprint_id || "";
   return { fingerprint_id: fp, storage_token: st };
 }
 
@@ -384,6 +387,10 @@ export async function checkModerationAccessStatus(): Promise<boolean> {
     try {
       token = localStorage.getItem("auth_token") || "";
     } catch {}
+    let existingGuestName = "";
+    try {
+      existingGuestName = localStorage.getItem("cookie_guest_name") || "";
+    } catch {}
     const res = await fetch("/api/moderation/access-status", {
       method: "POST",
       credentials: "same-origin",
@@ -397,9 +404,20 @@ export async function checkModerationAccessStatus(): Promise<boolean> {
       body: JSON.stringify({
         fingerprint_id: sig.fingerprint_id,
         storage_token: sig.storage_token,
+        guest_username: existingGuestName,
       }),
     });
     const data = await res.json().catch(() => null);
+    if (typeof data?.guestUsername === "string" && /^guest_\d{4,5}$/i.test(data.guestUsername.trim())) {
+      const locked = data.guestUsername.trim().toLowerCase();
+      try {
+        if (localStorage.getItem("cookie_guest_name") !== locked) {
+          localStorage.setItem("cookie_guest_name", locked);
+          window.dispatchEvent(new CustomEvent("sunshine-guest-identity-changed", { detail: { username: locked } }));
+        }
+      } catch {}
+      void writeLockedGuestIdToIdb(locked);
+    }
     if (data?.paused) {
       triggerModerationPause();
       return true;

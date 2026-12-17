@@ -1654,7 +1654,9 @@ const ENV_STAFF_MODS = (process.env.STAFF_MODERATORS || "")
 const liveClients = new Map();
 const httpHeartbeats = new Map(); // clientId -> { id, instanceId, username, verifiedUsername, page, game, isPlayingGame, gameStartedAt, isIdle, lastSeen }
 const LIVE_SSE_PRESENCE_TTL_MS = 360000; // Covers Chrome 5-min background throttling; req.on("close") & /offline still clear closed tabs immediately
-const HTTP_HEARTBEAT_PRESENCE_TTL_MS = 65000; // Keeps HTTP-heartbeating tabs online across throttled timers or SSE reconnects
+const HTTP_HEARTBEAT_PRESENCE_TTL_MS = 95000; // Keeps HTTP-heartbeating tabs online across mobile throttled timers or SSE reconnects
+const SSE_DISCONNECT_GRACE_MS = 35000; // Prevents join/leave flicker during brief SSE drops or mobile wakeups
+const PAGE_RELOAD_GRACE_MS = 12000; // Prevents leave/join flicker during normal page reloads
 const knownUsers = new Map(); // usernameLower -> { username, lastSeen, game, isPlayingGame, gameStartedAt }
 const userProfiles = new Map(); // usernameLower -> { bio, statusText, customization, updatedAt }
 const userAchievements = new Map(); // usernameLower -> Array<{ id, game, title, description, source, icon, unlockedAt }>
@@ -1781,6 +1783,9 @@ const bannedDevices = []; // Array<{ id, fingerprint_id, storage_token, banned_u
 const shadowbannedUsers = new Set(); // Set<usernameLower>
 const bannedAccounts = new Map(); // usernameLower -> { username, reason, by, createdAt }
 const userDeviceMap = new Map(); // usernameLower -> { fingerprint_id, storage_token, updatedAt }
+const deviceGuestIdMap = new Map(); // "fp:<id>" | "st:<tok>" -> { guestId: "guest_XXXX", updatedAt }
+const guestIdOwnerMap = new Map(); // "guest_xxxx" -> primaryKey
+let deviceGuestIdPersistTimer = null;
 const userCreatedAtMap = new Map(); // usernameLower -> timestampMs
 const userRecoveryMap = new Map(); // usernameLower -> { questionId, answerNorm, updatedAt }
 const recoveryAttemptTracker = new Map(); // key -> { count, windowStart }
@@ -1939,6 +1944,7 @@ const CHAT_META_KV_KEYS = [
   "shadowbanned_users_v1",
   "banned_accounts_v1",
   "user_device_map_v1",
+  "device_guest_ids_v1",
   "user_created_at_v1",
   "user_last_active_v1",
   "user_recovery_questions_v1",
@@ -3088,6 +3094,23 @@ function applyChatMetaKvMap(kvMap) {
       });
     }
   }
+  const sGuestMap = kvMap.device_guest_ids_v1;
+  if (sGuestMap && typeof sGuestMap === "object") {
+    for (const [dk, val] of Object.entries(sGuestMap)) {
+      const cleanDk = String(dk || "").trim().slice(0, 140);
+      if (!cleanDk || (!cleanDk.startsWith("fp:") && !cleanDk.startsWith("st:"))) continue;
+      const rawGuest = typeof val === "string" ? val : val?.guestId;
+      const cleanGuest = String(rawGuest || "").trim().toLowerCase();
+      if (!/^guest_\d{4,5}$/.test(cleanGuest)) continue;
+      deviceGuestIdMap.set(cleanDk, {
+        guestId: cleanGuest,
+        updatedAt: Number(val?.updatedAt) || Date.now(),
+      });
+      if (!guestIdOwnerMap.has(cleanGuest)) {
+        guestIdOwnerMap.set(cleanGuest, cleanDk);
+      }
+    }
+  }
   const sCreatedMap = kvMap.user_created_at_v1;
   if (sCreatedMap && typeof sCreatedMap === "object") {
     for (const [uk, ts] of Object.entries(sCreatedMap)) {
@@ -3152,6 +3175,7 @@ function ensureChatMetaLoaded() {
     shadowbanned_users_v1: kvGetJson("shadowbanned_users_v1", []),
     banned_accounts_v1: kvGetJson("banned_accounts_v1", {}),
     user_device_map_v1: kvGetJson("user_device_map_v1", {}),
+    device_guest_ids_v1: kvGetJson("device_guest_ids_v1", {}),
     user_created_at_v1: kvGetJson("user_created_at_v1", {}),
     user_last_active_v1: kvGetJson("user_last_active_v1", {}),
     user_recovery_questions_v1: kvGetJson("user_recovery_questions_v1", {}),
@@ -3238,6 +3262,180 @@ function persistUserDeviceMap() {
     if (++count >= 5000) break;
   }
   kvSetJson("user_device_map_v1", out);
+}
+
+function persistDeviceGuestIdMap() {
+  if (deviceGuestIdPersistTimer) return;
+  deviceGuestIdPersistTimer = setTimeout(() => {
+    deviceGuestIdPersistTimer = null;
+    try {
+      const entries = Array.from(deviceGuestIdMap.entries())
+        .sort((a, b) => (Number(b[1]?.updatedAt) || 0) - (Number(a[1]?.updatedAt) || 0))
+        .slice(0, 8000);
+      const out = {};
+      for (const [k, v] of entries) {
+        out[k] = v;
+      }
+      kvSetJson("device_guest_ids_v1", out);
+    } catch {}
+  }, 1500);
+  if (typeof deviceGuestIdPersistTimer.unref === "function") {
+    deviceGuestIdPersistTimer.unref();
+  }
+}
+
+function extractGuestIdCookieFromReqSync(req) {
+  try {
+    let raw = "";
+    if (req?.cookies?.op_guest_id) raw = String(req.cookies.op_guest_id).trim();
+    else if (typeof req?.headers?.cookie === "string") {
+      const m = req.headers.cookie.match(/(?:^|;\s*)op_guest_id=([^;]+)/);
+      if (m && m[1]) raw = decodeURIComponent(m[1].trim());
+    }
+    const clean = raw.toLowerCase();
+    return /^guest_\d{4,5}$/.test(clean) ? clean : "";
+  } catch {
+    return "";
+  }
+}
+
+function setGuestIdCookie(res, req, guestId) {
+  try {
+    if (!res || res.headersSent || !guestId || !/^guest_\d{4,5}$/i.test(guestId)) return;
+    const forwardedProto = String(req?.headers?.["x-forwarded-proto"] || "")
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    const isHttps = Boolean(req?.secure || forwardedProto === "https");
+    const maxAge = 365 * 24 * 60 * 60;
+    const base = `Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${isHttps ? "; Secure" : ""}`;
+    const cookieStr = `op_guest_id=${encodeURIComponent(guestId.toLowerCase())}; ${base}`;
+    const prev = res.getHeader("Set-Cookie");
+    if (!prev) {
+      res.setHeader("Set-Cookie", [cookieStr]);
+    } else if (Array.isArray(prev)) {
+      if (!prev.some((c) => String(c).startsWith("op_guest_id="))) {
+        res.setHeader("Set-Cookie", [...prev, cookieStr]);
+      }
+    } else if (!String(prev).startsWith("op_guest_id=")) {
+      res.setHeader("Set-Cookie", [String(prev), cookieStr]);
+    }
+  } catch {}
+}
+
+function allocateDeterministicGuestId(seed, requestedGuestName = "") {
+  const reqClean = String(requestedGuestName || "").trim().toLowerCase();
+  if (/^guest_\d{4}$/.test(reqClean) && !guestIdOwnerMap.has(reqClean)) {
+    return reqClean;
+  }
+  const hashHex = crypto
+    .createHash("sha256")
+    .update(String(seed || Math.random().toString()))
+    .digest("hex");
+  const startNum = (parseInt(hashHex.slice(0, 8), 16) % 9000) + 1000;
+  for (let offset = 0; offset < 9000; offset++) {
+    const num = ((startNum - 1000 + offset) % 9000) + 1000;
+    const candidate = `guest_${num}`;
+    if (!guestIdOwnerMap.has(candidate)) {
+      return candidate;
+    }
+  }
+  const extStart = (parseInt(hashHex.slice(8, 16), 16) % 90000) + 10000;
+  for (let offset = 0; offset < 90000; offset++) {
+    const num = ((extStart - 10000 + offset) % 90000) + 10000;
+    const candidate = `guest_${num}`;
+    if (!guestIdOwnerMap.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `guest_${startNum}`;
+}
+
+function resolveLockedGuestIdentity(
+  req,
+  res,
+  { fingerprintId = "", storageToken = "", requestedGuestName = "" } = {}
+) {
+  ensureChatMetaLoaded();
+  const reqSig = extractDeviceSigFromReqSync(req);
+  const fp = String(fingerprintId || reqSig.fingerprint_id || "").trim().slice(0, 120);
+  const st = String(storageToken || reqSig.storage_token || "").trim().slice(0, 120);
+  const cookieGuest = extractGuestIdCookieFromReqSync(req);
+  const fpKey = fp ? `fp:${fp}` : "";
+  const stKey = st ? `st:${st}` : "";
+
+  // Priority: hardware/browser fingerprint -> persistent storage token -> HttpOnly guest cookie -> allocate once
+  let locked = "";
+  const fpEntry = fpKey ? deviceGuestIdMap.get(fpKey) : null;
+  const stEntry = stKey ? deviceGuestIdMap.get(stKey) : null;
+  if (fpEntry?.guestId) {
+    locked = fpEntry.guestId;
+  } else if (stEntry?.guestId) {
+    locked = stEntry.guestId;
+  } else if (cookieGuest) {
+    const owner = guestIdOwnerMap.get(cookieGuest);
+    if (!owner || owner === fpKey || owner === stKey) {
+      locked = cookieGuest;
+    }
+  }
+
+  let dirty = false;
+  if (!locked) {
+    const seed = fp || st || `${getClientIpSimple(req, req?.socket)}|${String(req?.headers?.["user-agent"] || "")}|${requestedGuestName}`;
+    locked = allocateDeterministicGuestId(seed, requestedGuestName);
+    dirty = true;
+  }
+
+  const now = Date.now();
+  const primaryKey = fpKey || stKey;
+  if (fpKey) {
+    const prev = deviceGuestIdMap.get(fpKey);
+    if (!prev || prev.guestId !== locked) {
+      deviceGuestIdMap.set(fpKey, { guestId: locked, updatedAt: now });
+      dirty = true;
+    } else if (now - (prev.updatedAt || 0) > 6 * 60 * 60 * 1000) {
+      prev.updatedAt = now;
+    }
+  }
+  if (stKey) {
+    const prev = deviceGuestIdMap.get(stKey);
+    if (!prev || prev.guestId !== locked) {
+      deviceGuestIdMap.set(stKey, { guestId: locked, updatedAt: now });
+      dirty = true;
+    } else if (now - (prev.updatedAt || 0) > 6 * 60 * 60 * 1000) {
+      prev.updatedAt = now;
+    }
+  }
+  if (primaryKey && !guestIdOwnerMap.has(locked)) {
+    guestIdOwnerMap.set(locked, primaryKey);
+  }
+  if (dirty && primaryKey) {
+    persistDeviceGuestIdMap();
+  }
+
+  // Keep any other open tabs on the same computer unified under this locked guest ID
+  if (fp || st) {
+    for (const c of liveClients.values()) {
+      if (c.verifiedUsername) continue;
+      if ((fp && c.fingerprintId === fp) || (st && c.storageToken === st)) {
+        if (c.username !== locked) c.username = locked;
+      }
+    }
+    for (const hb of httpHeartbeats.values()) {
+      if (hb.verifiedUsername) continue;
+      if ((fp && hb.fingerprintId === fp) || (st && hb.storageToken === st)) {
+        if (hb.username !== locked) hb.username = locked;
+      }
+    }
+  }
+
+  if (res) {
+    setGuestIdCookie(res, req, locked);
+    if (fp || st) {
+      setDeviceSigCookies(res, req, { fingerprint_id: fp, storage_token: st });
+    }
+  }
+  return locked;
 }
 
 function persistUserCreatedAtMap() {
@@ -7238,7 +7436,7 @@ function getPresenceSnapshot() {
     const hasVerifiedSession = Boolean(
       c.verifiedUsername && (c.verifiedUsername === rawKey || c.verifiedUsername === key)
     );
-    const isNumberedGuest = /^guest_\d{4}$/i.test(rawClean);
+    const isNumberedGuest = /^guest_\d{4,5}$/i.test(rawClean);
     if (isTemporaryGuestName(rawClean) && !isNumberedGuest && !csMap.has(key) && !hasVerifiedSession) return;
     if (!isNumberedGuest && usersLoaded && csMap.size > 0 && !csMap.has(key)) {
       const allowDegraded = isSupabaseDegraded() && !isTemporaryGuestName(rawClean);
@@ -7250,7 +7448,15 @@ function getPresenceSnapshot() {
     const canonicalName = csRecord ? csRecord.username : rawClean;
     const canonicalKey = canonicalName.toLowerCase();
     const resolvedId = Number(csRecord?.id || sessionUserId || 0);
-    const dedupKey = resolvedId > 0 ? `id:${resolvedId}` : `name:${canonicalKey}`;
+    const guestDeviceDedup =
+      isNumberedGuest && !csRecord
+        ? c.fingerprintId
+          ? `gfp:${c.fingerprintId}`
+          : c.storageToken
+            ? `gst:${c.storageToken}`
+            : `name:${canonicalKey}`
+        : "";
+    const dedupKey = resolvedId > 0 ? `id:${resolvedId}` : guestDeviceDedup || `name:${canonicalKey}`;
     onlineUsernameKeys.add(canonicalKey);
     onlineUsernameKeys.add(rawKey);
 
@@ -7525,6 +7731,21 @@ app.get("/api/live/stream", async (req, res) => {
   ]);
   if (req.destroyed || req.socket?.destroyed) return;
 
+  if (authUser) {
+    upsertUserInCaches({ id: authUser.id, username: authUser.username });
+  }
+  const clientId = (req.query.id || Math.random().toString(36).substring(2, 10)).toString();
+  const instanceId = String(req.query.instance || "").trim().slice(0, 64);
+  const streamDevSig = extractDeviceSigFromReqSync(req);
+  const requestedGuest = String(req.query.user || "").trim();
+  const username = authUser
+    ? authUser.username
+    : resolveLockedGuestIdentity(req, res, {
+        fingerprintId: streamDevSig.fingerprint_id,
+        storageToken: streamDevSig.storage_token,
+        requestedGuestName: requestedGuest,
+      });
+
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
@@ -7533,20 +7754,11 @@ app.get("/api/live/stream", async (req, res) => {
     res.flushHeaders();
   }
 
-  if (authUser) {
-    upsertUserInCaches({ id: authUser.id, username: authUser.username });
-  }
-  const clientId = (req.query.id || Math.random().toString(36).substring(2, 10)).toString();
-  const instanceId = String(req.query.instance || "").trim().slice(0, 64);
-  const username = authUser
-    ? authUser.username
-    : (req.query.user || "Guest-" + clientId.substring(0, 4)).toString();
   const page = (req.query.page || "/").toString().slice(0, 200);
   const game = (req.query.game || "Browsing").toString().slice(0, 120);
   const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "127.0.0.1")
     .toString()
     .replace(/^::ffff:/, "");
-  const streamDevSig = extractDeviceSigFromReqSync(req);
 
   const clientRecord = {
     res,
@@ -7579,20 +7791,35 @@ app.get("/api/live/stream", async (req, res) => {
   const cleanupSseClient = () => {
     if (liveClients.get(clientId) === clientRecord) {
       liveClients.delete(clientId);
+      // Keep a short reconnect grace entry in httpHeartbeats so brief SSE drops,
+      // Fly.io proxy recycles, and mobile Safari background/wake never cause join/leave flicker.
+      const now = Date.now();
       const activeHb = httpHeartbeats.get(clientId);
-      if (
-        !activeHb ||
-        (instanceId && activeHb.instanceId === instanceId && Date.now() - (activeHb.lastSeen || 0) > 15000) ||
-        Date.now() - (activeHb.lastSeen || 0) > HTTP_HEARTBEAT_PRESENCE_TTL_MS
-      ) {
-        httpHeartbeats.delete(clientId);
-      }
+      const graceLastSeen = Math.max(
+        activeHb?.lastSeen || 0,
+        now - Math.max(0, HTTP_HEARTBEAT_PRESENCE_TTL_MS - SSE_DISCONNECT_GRACE_MS)
+      );
+      httpHeartbeats.set(clientId, {
+        id: String(clientId),
+        instanceId: clientRecord.instanceId || activeHb?.instanceId || "",
+        userId: clientRecord.userId || activeHb?.userId || 0,
+        username: clientRecord.username,
+        verifiedUsername: clientRecord.verifiedUsername,
+        page: clientRecord.page || "/",
+        game: clientRecord.game || "browsing",
+        isPlayingGame: false,
+        gameStartedAt: 0,
+        isIdle: true,
+        lastSeen: graceLastSeen,
+        ip: clientRecord.ip || activeHb?.ip || "",
+        fingerprintId: clientRecord.fingerprintId || activeHb?.fingerprintId || "",
+        storageToken: clientRecord.storageToken || activeHb?.storageToken || "",
+      });
       touchKnownUser(clientRecord.username, {
         isPlayingGame: false,
         gameStartedAt: 0,
         verified: Boolean(clientRecord.verifiedUsername),
       });
-      broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
     }
   };
 
@@ -7600,9 +7827,18 @@ app.get("/api/live/stream", async (req, res) => {
   res.on("error", cleanupSseClient);
   req.on("close", cleanupSseClient);
 
-  // Initial handshake
-  res.write(`data: ${JSON.stringify({ type: "connected", clientId, username })}\n\n`);
-  broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+  // Initial handshake (includes server-locked guest username so the client stays synced)
+  res.write(`data: ${JSON.stringify({ type: "connected", clientId, username, isGuest: !authUser })}\n\n`);
+  const snap = getPresenceSnapshot();
+  const onlineSig = snap.onlineUsers
+    .map((u) => `${u.username.toLowerCase()}:${u.isIdle ? 1 : 0}:${u.game || ""}`)
+    .sort()
+    .join("|");
+  const nextKey = `${onlineSig}::${snap.usersLoaded ? snap.registeredUsers.length : "pending"}`;
+  if (nextKey !== lastBroadcastOnlineKey) {
+    lastBroadcastOnlineKey = nextKey;
+    broadcastToClients({ type: "presence-event", ...snap }, "all");
+  }
 });
 
 app.post("/api/live/heartbeat", async (req, res) => {
@@ -7624,7 +7860,13 @@ app.post("/api/live/heartbeat", async (req, res) => {
   const now = Date.now();
   const cleanInstance = String(instanceId || "").trim().slice(0, 64);
   const rawUser = String(username || "").trim();
-  const effectiveUser = authUser ? authUser.username : rawUser;
+  const effectiveUser = authUser
+    ? authUser.username
+    : resolveLockedGuestIdentity(req, res, {
+        fingerprintId: hbFp,
+        storageToken: hbSt,
+        requestedGuestName: rawUser,
+      });
   const verifiedLower = authUser ? authUser.username.toLowerCase() : null;
   const authUserId = authUser ? Number(authUser.id) || 0 : 0;
   if (authUser) {
@@ -7717,9 +7959,18 @@ app.post("/api/live/heartbeat", async (req, res) => {
   }
 
   if (changed) {
-    broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+    const snap = getPresenceSnapshot();
+    const onlineSig = snap.onlineUsers
+      .map((u) => `${u.username.toLowerCase()}:${u.isIdle ? 1 : 0}:${u.game || ""}`)
+      .sort()
+      .join("|");
+    const nextKey = `${onlineSig}::${snap.usersLoaded ? snap.registeredUsers.length : "pending"}`;
+    if (nextKey !== lastBroadcastOnlineKey) {
+      lastBroadcastOnlineKey = nextKey;
+      broadcastToClients({ type: "presence-event", ...snap }, "all");
+    }
   }
-  res.json({ success: true });
+  res.json({ success: true, guestUsername: authUser ? null : effectiveUser });
 });
 
 // Auto-kick idle SSE clients so forgotten background tabs don't keep Fly.io machines from suspending
@@ -7794,14 +8045,29 @@ app.post("/api/live/offline", (req, res) => {
           });
         }
         liveClients.delete(clientId);
-        hadAny = true;
-      }
-      if (hbRec && hbMatches) {
-        httpHeartbeats.delete(clientId);
-        hadAny = true;
-      }
-      if (hadAny) {
-        broadcastToClients({ type: "presence-event", ...getPresenceSnapshot() }, "all");
+        // Short reload grace window so a normal page refresh doesn't flicker leave/join
+        const reloadLastSeen = Date.now() - Math.max(0, HTTP_HEARTBEAT_PRESENCE_TTL_MS - PAGE_RELOAD_GRACE_MS);
+        httpHeartbeats.set(clientId, {
+          id: String(clientId),
+          instanceId: rec.instanceId || "",
+          userId: rec.userId || 0,
+          username: rec.username,
+          verifiedUsername: rec.verifiedUsername,
+          page: rec.page || "/",
+          game: "browsing",
+          isPlayingGame: false,
+          gameStartedAt: 0,
+          isIdle: true,
+          lastSeen: reloadLastSeen,
+          ip: rec.ip || "",
+          fingerprintId: rec.fingerprintId || "",
+          storageToken: rec.storageToken || "",
+        });
+      } else if (hbRec && hbMatches) {
+        hbRec.lastSeen = Math.min(
+          hbRec.lastSeen || Date.now(),
+          Date.now() - Math.max(0, HTTP_HEARTBEAT_PRESENCE_TTL_MS - PAGE_RELOAD_GRACE_MS)
+        );
       }
     }
   } catch {}
@@ -13842,8 +14108,16 @@ app.post("/api/moderation/access-status", async (req, res) => {
       }
     }
 
+    const guestUsername = !claimedUsername
+      ? resolveLockedGuestIdentity(req, res, {
+          fingerprintId,
+          storageToken,
+          requestedGuestName: String(req.body?.guest_username || "").trim(),
+        })
+      : null;
+
     res.setHeader("Cache-Control", "no-store, max-age=0");
-    return res.json({ success: true, paused: false, scope: null });
+    return res.json({ success: true, paused: false, scope: null, guestUsername });
   } catch (err) {
     return res.json({ success: true, paused: false, scope: null });
   }

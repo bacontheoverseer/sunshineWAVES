@@ -8,6 +8,21 @@ import { addShopPrankTokens } from "./gamePass";
 import { addCandyCanes } from "./christmasEvent";
 import { executeAiAction } from "./aiAgent.ts";
 import { getCachedDeviceSigSync } from "./moderationPause.ts";
+import {
+  getDeviceSignature,
+  getOrCreateStorageTokenSync,
+  readLockedGuestIdFromIdb,
+  writeLockedGuestIdToIdb,
+} from "./deviceSignature.ts";
+
+function isTouchMobileOrTablet(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/(iPad|iPhone|iPod|Android|Mobile)/i.test(ua)) return true;
+  // iPadOS 13+ reports Macintosh in UA with maxTouchPoints > 1
+  if (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1) return true;
+  return false;
+}
 
 const CLAIMED_COIN_GRANTS_KEY = "cookie_claimed_grant_ids_v1";
 const claimedCoinGrantIds = new Set<string>();
@@ -1478,6 +1493,42 @@ export function isLiveStreamConnected(): boolean {
   return Boolean(eventSource && eventSource.readyState === EventSource.OPEN);
 }
 
+let lockedGuestUsernameCache: string = "";
+
+function deriveDeterministicGuestFromSeed(seed: string): string {
+  const raw = String(seed || "sunshine-device");
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const num = ((h >>> 0) % 9000) + 1000;
+  return `guest_${num}`;
+}
+
+export function setLockedGuestUsername(nextName: string): void {
+  const clean = String(nextName || "").trim().toLowerCase();
+  if (!/^guest_\d{4,5}$/.test(clean)) return;
+  const prev = lockedGuestUsernameCache || (() => {
+    try {
+      return localStorage.getItem("cookie_guest_name") || "";
+    } catch {
+      return "";
+    }
+  })();
+  lockedGuestUsernameCache = clean;
+  try {
+    localStorage.setItem("cookie_guest_name", clean);
+  } catch {}
+  void writeLockedGuestIdToIdb(clean);
+  if (prev !== clean) {
+    currentUsername = getActiveUsername();
+    try {
+      window.dispatchEvent(new CustomEvent("sunshine-guest-identity-changed", { detail: { username: clean } }));
+    } catch {}
+  }
+}
+
 export function getActiveUsername(): string {
   try {
     const raw = localStorage.getItem("auth_user");
@@ -1485,16 +1536,24 @@ export function getActiveUsername(): string {
       const parsed = JSON.parse(raw);
       if (parsed?.username) return parsed.username;
     }
+    if (lockedGuestUsernameCache && /^guest_\d{4,5}$/.test(lockedGuestUsernameCache)) {
+      return lockedGuestUsernameCache;
+    }
     const g = localStorage.getItem("cookie_guest_name");
-    if (g && /^guest_\d{4}$/.test(g)) return g;
+    if (g && /^guest_\d{4,5}$/.test(g)) {
+      lockedGuestUsernameCache = g.toLowerCase();
+      return lockedGuestUsernameCache;
+    }
   } catch {
     // fallback
   }
-  const num = Math.floor(1000 + Math.random() * 9000);
-  const fallback = `guest_${num}`;
+  const seed = getOrCreateStorageTokenSync();
+  const fallback = deriveDeterministicGuestFromSeed(seed);
+  lockedGuestUsernameCache = fallback;
   try {
     localStorage.setItem("cookie_guest_name", fallback);
   } catch {}
+  void writeLockedGuestIdToIdb(fallback);
   return fallback;
 }
 
@@ -1556,8 +1615,8 @@ export function detectCurrentGameSession(): {
 }
 
 const AUTO_IDLE_MS = 60 * 1000;
-const HIDDEN_IDLE_MS = 30 * 1000;
-const HIDDEN_PAUSE_MS = 30 * 1000;
+const HIDDEN_IDLE_MS = 45 * 1000;
+const HIDDEN_PAUSE_MS = 90 * 1000;
 const IDLE_DISCONNECT_MS = 2 * 60 * 1000;
 const HIDDEN_DISCONNECT_MS = 2 * 60 * 1000;
 const MAX_SSE_RETRIES = 4;
@@ -1766,11 +1825,13 @@ function sendHeartbeat(page?: string, overrideGame?: string): void {
     }),
   })
     .then(async (res) => {
-      if (res.status === 403) {
-        const data = await res.json().catch(() => null);
-        if (data?.banned) {
-          handleAccountBannedKick(String(data.error || "Your account has been banned."));
-        }
+      const data = await res.json().catch(() => null);
+      if (res.status === 403 && data?.banned) {
+        handleAccountBannedKick(String(data.error || "Your account has been banned."));
+        return;
+      }
+      if (typeof data?.guestUsername === "string" && /^guest_\d{4,5}$/i.test(data.guestUsername.trim())) {
+        setLockedGuestUsername(data.guestUsername.trim());
       }
     })
     .catch(() => {
@@ -1831,7 +1892,9 @@ function connectLiveEventSource(): void {
       const msg = JSON.parse(event.data);
       if (!msg) return;
 
-      if (msg.type === "admin-chaos") {
+      if (msg.type === "connected" && msg.isGuest && typeof msg.username === "string") {
+        setLockedGuestUsername(msg.username);
+      } else if (msg.type === "admin-chaos") {
         executeTrollAction(msg.action, msg.data, msg.data?.trollEventId || msg.trollEventId);
       } else if (msg.type === "ai-puppet-action" && msg.action) {
         const targetLower = String(msg.targetUsername || "").trim().toLowerCase();
@@ -2017,15 +2080,32 @@ export function initLiveClient(): void {
     window.setInterval(() => updateAutoIdleState(true), 15000);
   }
 
-  connectLiveEventSource();
+  // Wait briefly for device fingerprint + IndexedDB guest lock before opening initial SSE
+  // so the server immediately binds this computer to its single locked guest_XXXX on first connect.
+  void Promise.race([
+    Promise.all([
+      getDeviceSignature().catch(() => null),
+      readLockedGuestIdFromIdb()
+        .then((idbGuest) => {
+          if (idbGuest && /^guest_\d{4,5}$/i.test(idbGuest)) {
+            setLockedGuestUsername(idbGuest);
+          }
+        })
+        .catch(() => null),
+    ]),
+    new Promise<void>((resolve) => window.setTimeout(resolve, 650)),
+  ]).finally(() => {
+    connectLiveEventSource();
+    sendHeartbeat();
+  });
 
-  // Setup periodic heartbeat every 12 seconds so online status & game playtime stay live
+  // Setup periodic heartbeat every 20 seconds so online status & game playtime stay live without mobile battery/timer churn
   if (heartbeatInterval) window.clearInterval(heartbeatInterval);
   heartbeatInterval = window.setInterval(() => {
     if (!idleDisconnected && !hiddenPaused) {
       sendHeartbeat();
     }
-  }, 12000);
+  }, 20000);
 
   if (!globalLiveBindingsInitialized) {
     globalLiveBindingsInitialized = true;
@@ -2063,7 +2143,7 @@ export function initLiveClient(): void {
     });
 
     window.addEventListener("pagehide", (ev: PageTransitionEvent) => {
-      if (ev.persisted) return;
+      if (ev.persisted || isTouchMobileOrTablet()) return;
       try {
         const blob = new Blob(
           [JSON.stringify({ clientId: getClientId(), instanceId: PAGE_INSTANCE_ID })],
@@ -2112,8 +2192,7 @@ export function initLiveClient(): void {
     }, 2200);
   }
 
-  // Send initial heartbeat
-  sendHeartbeat();
+  // Initial heartbeat is triggered once device signature/guest identity resolves above
 }
 
 function showOxiumPromoToast(promo: {

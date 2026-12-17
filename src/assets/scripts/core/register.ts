@@ -1,5 +1,13 @@
 import { isServiceWorkerSupportedContext } from "./utils.ts";
 
+function isIosWebKitDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/(iPad|iPhone|iPod)/i.test(ua)) return true;
+  if (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1) return true;
+  return false;
+}
+
 type ConnectionState =
   | "IDLE"
   | "CONNECTING"
@@ -155,8 +163,14 @@ class sunshineConnectionManager {
   start(): void {
     if (!this.preFlightChecks()) return;
     this.loadConfig();
-    this.initializeApp();
-    this.startHealthCheck();
+    // On iOS/iPadOS WebKit, defer heavy BareMux/Scramjet/WASM worker boot until the user actually
+    // opens a proxied URL (via waitForTransport) so we don't trigger WebKit's ~300MB tab reload limit.
+    if (!isIosWebKitDevice()) {
+      this.initializeApp();
+      this.startHealthCheck();
+    } else {
+      this.updateStatus("ready (on-demand proxy)", "info");
+    }
     this.setupEventListeners();
   }
 
@@ -596,8 +610,8 @@ class sunshineConnectionManager {
         throw new Error("transport was set but verification failed");
       }
 
-      // Pre-warm Ultraviolet SW scope in the background so Scramjet -> UV fallback is instant
-      if (scope === "/b/s/r/") {
+      // Pre-warm Ultraviolet SW scope in the background on desktop so Scramjet -> UV fallback is instant
+      if (scope === "/b/s/r/" && !isIosWebKitDevice()) {
         void this.ensureServiceWorkerReady({ scope: "/b/u/r/", timeoutMs: 8000 }).catch(() => {});
       }
 
@@ -638,11 +652,13 @@ class sunshineConnectionManager {
   }
 
   startHealthCheck(): void {
-    if (this._httpFallbackMode) return;
+    if (this._httpFallbackMode || isIosWebKitDevice()) return;
     if (this.healthCheckInterval) clearInterval(this.healthCheckInterval);
     let isChecking = false;
     this.healthCheckInterval = setInterval(async () => {
       if (document.hidden) return;
+      // Only run proxy/Wisp health checks while the user is actually using the proxy browser view
+      if (!document.body.classList.contains("browser-view")) return;
       if (
         isChecking ||
         this._isRecovering ||
@@ -688,7 +704,7 @@ class sunshineConnectionManager {
       } finally {
         isChecking = false;
       }
-    }, 8000);
+    }, 60000);
   }
 
   async recoverOnWake(options?: { forceReapply?: boolean }): Promise<void> {
@@ -849,6 +865,7 @@ class sunshineConnectionManager {
         const hiddenDurationMs = this._hiddenAtMs ? Date.now() - this._hiddenAtMs : 0;
         this._tabWasHiddenWhileConnected = false;
         this._hiddenAtMs = 0;
+        if (!document.body.classList.contains("browser-view")) return;
         const shouldForceReapply = resumeFromHidden && hiddenDurationMs >= 25000;
         if (shouldForceReapply && this.state === STATES.CONNECTED) {
           this._resetTransportReady();

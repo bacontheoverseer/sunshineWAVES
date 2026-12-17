@@ -1665,6 +1665,13 @@ export default function ChatModal() {
   const [serverOfflineUsers, setServerOfflineUsers] = useState<OnlineUser[]>([]);
   const [registeredCloudSyncUsers, setRegisteredCloudSyncUsers] = useState<string[]>([]);
   const [serverTotalUsersCount, setServerTotalUsersCount] = useState<number>(0);
+  const [guestIdentityRev, setGuestIdentityRev] = useState<number>(0);
+
+  useEffect(() => {
+    const onGuestChanged = () => setGuestIdentityRev((n) => n + 1);
+    window.addEventListener("sunshine-guest-identity-changed", onGuestChanged);
+    return () => window.removeEventListener("sunshine-guest-identity-changed", onGuestChanged);
+  }, []);
 
   // User Profile Modal & Staff/Mod state
   const [viewingProfileUsername, setViewingProfileUsername] = useState<string | null>(null);
@@ -5433,6 +5440,7 @@ export default function ChatModal() {
 
   // Combine online users from current user + live server presence
   const onlineUsers = useMemo(() => {
+    void guestIdentityRev;
     const map = new Map<string, OnlineUser>();
     const selfName = cloudUser || getActiveUsername();
     const selfLower = selfName.toLowerCase();
@@ -5520,6 +5528,7 @@ export default function ChatModal() {
     selfClan,
     selfTimeout,
     selfIdle,
+    guestIdentityRev,
   ]);
 
   // Offline users: registered CloudSync users who are not currently online
