@@ -23369,60 +23369,174 @@ async function resolveSoundCloudTranscodingToResponse(track, cid) {
 
 async function findBestFullSoundCloudMatch(title, artist, expectedDurationSec = 0) {
   const cleanTitle = String(title || "")
-    .replace(/\s*[\(\[](?:feat\.?|ft\.?|with|remaster|deluxe|explicit|clean|official)[^\)\]]*[\)\]]/gi, "")
+    .replace(/\s*[\(\[](?:feat\.?|ft\.?|with|remaster(?:ed)?|deluxe|explicit|clean|official|single|radio|album|bonus|from\s+[^\)\]]*)[^\)\]]*[\)\]]/gi, "")
+    .replace(/\s*[-–—]\s*(?:remaster(?:ed)?|\d{4}\s+remaster|radio\s+edit|single\s+version|album\s+version).*$/i, "")
     .trim();
   const cleanArtist = String(artist || "").trim();
-  const q = `${cleanTitle} ${cleanArtist}`.trim();
-  if (!q) return null;
+  if (!cleanTitle) return null;
 
-  const { r, cid } = await scApiFetch(`/search/tracks?q=${encodeURIComponent(q)}&limit=25`);
-  if (!r.ok) return null;
-  const data = await r.json();
-  const titleLower = cleanTitle.toLowerCase();
-  const artistLower = cleanArtist.toLowerCase();
-  const wantsRemixOrCover = /remix|slowed|reverb|sped up|nightcore|cover|karaoke|instrumental|type beat/i.test(q);
+  const norm = (s) =>
+    String(s || "")
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
 
-  let bestTrack = null;
-  let bestScore = -1e9;
+  const titleNorm = norm(cleanTitle);
+  const artistNorm = norm(cleanArtist);
+  const primaryArtist = artistNorm.split(/\s+(?:feat|ft|x|and|with)\s+|[,&]/)[0].trim() || artistNorm;
+  const origCombined = norm(`${title} ${artist}`);
 
-  for (const raw of data?.collection || []) {
-    if (!raw || raw.kind !== "track" || raw.policy === "BLOCK" || raw.policy === "SNIP") continue;
-    const tr = pickFullUnencryptedTranscoding(raw);
-    if (!tr) continue;
+  const UNWANTED_RE =
+    /\b(remix|remixes|rmx|flip|edit|mashup|bootleg|rework|refix|club mix|extended mix|vip|sped up|speed up|slowed|reverb|nightcore|daycore|8d|bass boosted|cover|acoustic|live|karaoke|instrumental|type beat|beat|lofi|lo fi|lo-fi|phonk|tiktok|parody|ai cover|ai version|piano|guitar|violin|orchestra|karaoke|tribute|ringtone|pitched|chopped|screwed|jersey club|hardstyle|techno|house mix|drill)\b/i;
+  const wantsSpecial = UNWANTED_RE.test(origCombined);
+
+  const queries = [`${cleanTitle} ${cleanArtist}`.trim()];
+  if (cleanArtist) queries.push(`${cleanTitle} ${primaryArtist} original`.trim());
+
+  let cid = "";
+  const pool = new Map();
+  for (const q of queries) {
+    try {
+      const res = await scApiFetch(`/search/tracks?q=${encodeURIComponent(q)}&limit=35`);
+      cid = res.cid;
+      if (!res.r.ok) continue;
+      const data = await res.json();
+      for (const raw of data?.collection || []) {
+        if (!raw || raw.kind !== "track" || !raw.id || raw.policy === "BLOCK") continue;
+        if (!pool.has(raw.id)) pool.set(raw.id, raw);
+      }
+      if (pool.size >= 30) break;
+    } catch {}
+  }
+
+  const scoreCandidate = (raw, isDirectUnencrypted) => {
     const dur = Math.round(Number(raw.duration || 0) / 1000);
-    if (dur < 55) continue; // skip snippets/intros
+    if (dur < 45) return -1e9;
 
-    const tLow = String(raw.title || "").toLowerCase();
-    const uLow = String(raw.user?.username || "").toLowerCase();
+    const rawTitle = String(raw.title || "");
+    const rawUser = String(raw.user?.username || "");
+    const tNorm = norm(rawTitle);
+    const uNorm = norm(rawUser);
+
     let score = 0;
 
-    if (tLow.includes(titleLower)) score += 60;
-    if (artistLower && (tLow.includes(artistLower) || uLow.includes(artistLower))) score += 45;
+    // 1. Title similarity
+    if (tNorm === titleNorm || tNorm === `${artistNorm} ${titleNorm}` || tNorm === `${titleNorm} ${artistNorm}`) {
+      score += 130;
+    } else if (tNorm.includes(titleNorm)) {
+      score += 85;
+      // Penalize extra noise words in title (e.g. "Song Name (Random DJ Remix 2025)")
+      const extraChars = Math.max(0, tNorm.length - titleNorm.length - artistNorm.length);
+      score -= Math.min(45, Math.floor(extraChars * 0.9));
+    } else {
+      // Check word overlap
+      const tWords = titleNorm.split(" ").filter((w) => w.length > 1);
+      const matched = tWords.filter((w) => tNorm.includes(w)).length;
+      if (tWords.length > 0 && matched / tWords.length < 0.65) {
+        return -1e9; // Completely wrong song
+      }
+      score += 30;
+    }
+
+    // 2. Artist match (huge bonus if uploaded by the actual artist)
+    if (primaryArtist) {
+      if (uNorm === primaryArtist || uNorm === artistNorm) {
+        score += 140;
+      } else if (uNorm.includes(primaryArtist) || primaryArtist.includes(uNorm)) {
+        score += 85;
+      } else if (tNorm.includes(primaryArtist)) {
+        score += 55;
+      } else {
+        score -= 45;
+      }
+    }
+
+    // 3. Duration match against real studio length
     if (expectedDurationSec > 45) {
       const diff = Math.abs(dur - expectedDurationSec);
-      if (diff <= 8) score += 55;
-      else if (diff <= 20) score += 30;
-      else if (diff <= 45) score += 10;
-      else score -= Math.min(50, diff / 4);
+      if (diff <= 5) score += 110;
+      else if (diff <= 12) score += 75;
+      else if (diff <= 22) score += 35;
+      else if (diff <= 40) score -= 20;
+      else score -= 95;
     }
-    if (!wantsRemixOrCover) {
-      if (/karaoke|instrumental|8d audio|cover by|piano cover|guitar cover|nightcore|sped up|slowed|reverb|type beat/i.test(tLow)) {
-        score -= 80;
-      }
-      if (/remix|mashup|edit|flip|bootleg/i.test(tLow)) {
-        score -= 35;
-      }
-    }
-    score += Math.min(25, Math.log10(Math.max(10, Number(raw.playback_count || 10))) * 4);
 
-    if (score > bestScore) {
-      bestScore = score;
-      bestTrack = raw;
+    // 4. Heavy penalty for remixes / covers / edits / weird uploads unless explicitly searched
+    if (!wantsSpecial) {
+      if (UNWANTED_RE.test(rawTitle)) score -= 240;
+      if (/\b(remix|remixes|covers?|karaoke|nightcore|slowed|sped up|dj\s|bootleg|edits?)\b/i.test(rawUser)) {
+        score -= 160;
+      }
+    }
+
+    // 5. Mild popularity tie-breaker + prefer direct unencrypted when quality is comparable
+    score += Math.min(20, Math.log10(Math.max(10, Number(raw.playback_count || 10))) * 3.5);
+    if (isDirectUnencrypted) score += 25;
+
+    return score;
+  };
+
+  let bestDirect = null;
+  let bestDirectScore = -1e9;
+  let bestWidget = null;
+  let bestWidgetScore = -1e9;
+
+  for (const raw of pool.values()) {
+    const dur = Math.round(Number(raw.duration || 0) / 1000);
+    const isSnipped = Boolean(raw.policy === "SNIP" || dur <= 35);
+    if (isSnipped) continue;
+
+    const tr = pickFullUnencryptedTranscoding(raw);
+    if (tr) {
+      const sc = scoreCandidate(raw, true);
+      if (sc > bestDirectScore) {
+        bestDirectScore = sc;
+        bestDirect = raw;
+      }
+    } else if (Array.isArray(raw.media?.transcodings) && raw.media.transcodings.length > 0) {
+      const sc = scoreCandidate(raw, false);
+      if (sc > bestWidgetScore) {
+        bestWidgetScore = sc;
+        bestWidget = raw;
+      }
     }
   }
 
-  if (!bestTrack) return null;
-  return await resolveSoundCloudTranscodingToResponse(bestTrack, cid);
+  // If the best direct unencrypted track is a clean original match, stream it natively (EQ + visualizer + 0 ads)
+  if (bestDirect && (bestDirectScore >= 80 || bestDirectScore >= bestWidgetScore - 60)) {
+    const directRes = await resolveSoundCloudTranscodingToResponse(bestDirect, cid);
+    if (directRes) return directRes;
+  }
+
+  // If the only clean original is DRM-protected (not snipped!), play the real original via hidden SoundCloud Widget
+  if (bestWidget && bestWidgetScore >= 60) {
+    return {
+      ok: true,
+      mode: "widget",
+      trackId: Number(bestWidget.id),
+      permalinkUrl: bestWidget.permalink_url || `https://api.soundcloud.com/tracks/${bestWidget.id}`,
+      duration: Math.round(Number(bestWidget.duration || 0) / 1000),
+    };
+  }
+
+  // Last fallback: try bestDirect even if lower confidence, then bestWidget
+  if (bestDirect && bestDirectScore > -100) {
+    const directRes = await resolveSoundCloudTranscodingToResponse(bestDirect, cid);
+    if (directRes) return directRes;
+  }
+  if (bestWidget && bestWidgetScore > -100) {
+    return {
+      ok: true,
+      mode: "widget",
+      trackId: Number(bestWidget.id),
+      permalinkUrl: bestWidget.permalink_url || `https://api.soundcloud.com/tracks/${bestWidget.id}`,
+      duration: Math.round(Number(bestWidget.duration || 0) / 1000),
+    };
+  }
+
+  return null;
 }
 
 app.get("/api/music/play", async (req, res) => {
