@@ -67,11 +67,12 @@ const GameCard = memo(function GameCard({
   const luminToken = isLuminCover ? game.coverUrl.slice(LUMIN_IMG_PREFIX.length) : "";
   const cardRef = useRef<HTMLElement>(null);
   const [inView, setInView] = useState<boolean>(!isLuminCover);
+  const hasNoCover = !isLuminCover && !game.coverUrl;
   const [resolvedCover, setResolvedCover] = useState<string>(() =>
     isLuminCover ? (getCachedLuminImageUrl(luminToken) ?? "") : game.coverUrl,
   );
-  const [loaded, setLoaded] = useState(false);
-  const [errored, setErrored] = useState(false);
+  const [loaded, setLoaded] = useState(hasNoCover);
+  const [errored, setErrored] = useState(hasNoCover);
   const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
@@ -102,13 +103,16 @@ const GameCard = memo(function GameCard({
   }, [isLuminCover, luminToken]);
 
   useEffect(() => {
-    setLoaded(false);
-    setErrored(false);
     setRetryCount(0);
     if (!isLuminCover) {
+      const missing = !game.coverUrl;
+      setLoaded(missing);
+      setErrored(missing);
       setResolvedCover(game.coverUrl);
       return;
     }
+    setLoaded(false);
+    setErrored(false);
     const cached = getCachedLuminImageUrl(luminToken);
     if (cached) {
       setResolvedCover(cached);

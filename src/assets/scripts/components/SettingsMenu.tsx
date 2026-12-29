@@ -530,6 +530,7 @@ export default function SettingsMenu() {
     "kazwire",
     "doszone",
     "playables",
+    "ultimate game stash",
   ];
   const allThemes = [
     "default",
@@ -1137,6 +1138,7 @@ export default function SettingsMenu() {
               <p>kazwire - game source</p>
               <p>dos.zone - classic dos games source</p>
               <p>playables - game source</p>
+              <p>ultimate game stash - game source</p>
               <p>easyfun.gg - cloud games source</p>
               <p>discord - profile decorations, effects, frames &amp; nameplates</p>
               <p>klipy - chat gif search &amp; picker</p>

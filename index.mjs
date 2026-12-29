@@ -17484,6 +17484,341 @@ app.use("/api/playables", async (req, res) => {
   }
 });
 
+// ==================== ULTIMATE GAME STASH (bubbls/ugs-singlefile) ====================
+let ugsGamesCache = { data: null, fetchedAt: 0 };
+let ugsGamesInFlight = null;
+
+const UGS_EXCLUDED_FILES = new Set([
+  "altsingle.html",
+  "codeorg.html",
+  "esm.html",
+  "npm.html",
+  "skypack.html",
+  "unpkg.html",
+  "aasinglefile.html",
+]);
+
+const UGS_COMMON_WORDS = new Set([
+  "the", "of", "and", "in", "to", "for", "with", "on", "at", "by", "from", "up", "out", "over", "under", "into",
+  "vs", "til", "till", "day", "days", "night", "nights", "time", "minutes", "seconds", "hours", "year", "years",
+  "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "hundred", "million", "zero",
+  "mini", "mega", "super", "ultra", "hyper", "turbo", "neo", "retro", "classic", "deluxe", "ultimate", "extreme",
+  "pro", "lite", "plus", "remix", "redux", "remastered", "edition", "special", "gold", "silver", "dark", "light",
+  "black", "white", "red", "blue", "green", "yellow", "pink", "purple", "orange", "shadow", "neon", "cyber",
+  "pixel", "block", "blocks", "blocky", "cube", "craft", "mine", "miner", "mining", "world", "worlds", "land",
+  "island", "city", "town", "village", "castle", "kingdom", "empire", "forest", "jungle", "desert", "ocean",
+  "sea", "sky", "space", "star", "stars", "galaxy", "planet", "moon", "sun", "earth", "hell", "heaven", "room",
+  "rooms", "house", "home", "school", "office", "prison", "bank", "shop", "store", "farm", "park", "arena",
+  "battle", "battles", "war", "wars", "fight", "fighter", "fighters", "fighting", "brawl", "clash", "combat",
+  "strike", "attack", "defense", "defence", "tower", "towers", "siege", "raid", "quest", "adventure", "adventures",
+  "legend", "legends", "hero", "heroes", "knight", "knights", "king", "queen", "prince", "princess", "lord",
+  "dragon", "dragons", "monster", "monsters", "demon", "demons", "ghost", "ghosts", "zombie", "zombies", "alien",
+  "aliens", "robot", "robots", "ninja", "ninjas", "samurai", "pirate", "pirates", "wizard", "mage", "witch",
+  "vampire", "skeleton", "slime", "goblin", "orc", "troll", "giant", "boss", "bosses", "enemy", "enemies",
+  "stick", "stickman", "ragdoll", "cat", "cats", "dog", "dogs", "duck", "ducks", "bird", "birds", "chicken",
+  "pig", "pigs", "piggies", "cow", "sheep", "wolf", "bear", "lion", "tiger", "shark", "fish", "frog", "monkey",
+  "panda", "pandas", "penguin", "penguins", "capybara", "horse", "snake", "snakes", "spider", "bug", "bugs",
+  "game", "games", "play", "player", "players", "party", "club", "cup", "league", "tour", "championship",
+  "run", "runner", "dash", "jump", "jumper", "hop", "climb", "climber", "fly", "flying", "glide", "fall", "drop",
+  "roll", "rolling", "bounce", "swing", "slide", "drift", "drifting", "race", "racer", "racers", "racing",
+  "drive", "driver", "driving", "ride", "rider", "parking", "parkour", "escape", "escaping", "break", "breaking",
+  "breakout", "crush", "smash", "blast", "blaster", "boom", "shoot", "shooter", "shooting", "shot", "sniper",
+  "snipers", "gun", "guns", "bullet", "bullets", "cannon", "bomb", "bomber", "tank", "tanks", "plane", "planes",
+  "jet", "ship", "boat", "car", "cars", "truck", "trucks", "bus", "taxi", "bike", "moto", "motor", "train",
+  "soccer", "football", "basketball", "baseball", "tennis", "golf", "hockey", "boxing", "wrestle", "wrestling",
+  "volleyball", "bowling", "pool", "billiards", "chess", "checkers", "cards", "solitaire", "mahjong", "poker",
+  "bingo", "dice", "tetris", "pacman", "pinball", "pong", "arcade", "puzzle", "puzzles", "maze", "mazes", "quiz",
+  "riddle", "word", "words", "math", "number", "numbers", "memory", "match", "merge", "sort", "stack", "slice",
+  "slices", "cut", "draw", "paint", "color", "colors", "music", "rhythm", "beat", "beats", "piano", "guitar",
+  "click", "clicker", "tap", "idle", "tycoon", "simulator", "sim", "manager", "builder", "maker", "editor",
+  "creator", "survival", "survive", "survivor", "survivors", "dungeon", "dungeons", "rogue", "roguelike",
+  "horror", "scary", "creepy", "dead", "death", "die", "kill", "killer", "murder", "blood", "evil", "madness",
+  "chaos", "fury", "rage", "rush", "blitz", "storm", "fire", "flame", "ice", "frost", "snow", "winter", "summer",
+  "spring", "autumn", "water", "lava", "sand", "stone", "rock", "iron", "steel", "metal", "wood", "grass",
+  "ball", "balls", "bubble", "bubbles", "candy", "cookie", "cookies", "cake", "cupcake", "cupcakes", "pizza",
+  "burger", "burgers", "taco", "sushi", "cream", "papas", "papa", "mario", "luigi", "sonic", "pokemon", "zelda",
+  "kirby", "metroid", "mega", "man", "bros", "brother", "brothers", "kid", "kids", "boy", "girl", "guy", "guys",
+  "man", "men", "woman", "baby", "santa", "christmas", "halloween", "easter", "april", "fools", "happy", "angry",
+  "sad", "bad", "good", "evil", "crazy", "wild", "mad", "funny", "weird", "tiny", "little", "small", "big",
+  "huge", "tall", "short", "fast", "speed", "quick", "slow", "hard", "hardest", "impossible", "easy", "free",
+  "new", "old", "first", "last", "final", "end", "endless", "infinite", "infinity", "real", "true", "fake",
+  "secret", "hidden", "lost", "forgotten", "abandoned", "broken", "cursed", "haunted", "magic", "magical",
+  "power", "powers", "force", "energy", "laser", "plasma", "sonic", "atomic", "nuclear", "quantum", "gravity",
+  "portal", "portals", "dimension", "void", "abyss", "core", "edge", "peak", "hill", "mountain", "valley",
+  "bridge", "road", "highway", "street", "alley", "subway", "rooftop", "roof", "wall", "floor", "ceiling",
+  "door", "doors", "key", "keys", "lock", "box", "crate", "chest", "coin", "coins", "gem", "gems", "gold",
+  "treasure", "loot", "sword", "blade", "axe", "bow", "arrow", "shield", "armor", "helmet", "boots", "ring",
+  "life", "lives", "heart", "hearts", "soul", "souls", "mind", "brain", "dream", "dreams", "nightmare",
+  "story", "tale", "tales", "chronicles", "saga", "revenge", "return", "rise", "dawn", "dusk", "eclipse",
+  "geometry", "flappy", "temple", "fruit", "subway", "surfers", "among", "us", "fall", "brawl", "royale",
+  "fort", "nite", "craft", "roblox", "fnaf", "fnf", "friday", "funkin", "baldi", "granny", "slender", "bendy",
+  "cuphead", "undertale", "deltarune", "hollow", "celeste", "terraria", "doom", "quake", "wolfenstein", "duke",
+  "halo", "cod", "gta", "auto", "theft", "grand", "vice", "san", "andreas", "drift", "hunters", "boss",
+  "retro", "bowl", "college", "basket", "random", "volley", "soccer", "boxing", "tennis", "table", "golf",
+  "achievement", "unlocked", "earn", "learn", "wheely", "wheelie", "dadish", "ovo", "vex", "bloxorz", "fancy",
+  "pants", "fireboy", "watergirl", "amigo", "pancho", "bob", "robber", "snail", "henry", "stickmin", "stealing",
+  "diamond", "infiltrating", "airship", "fleeing", "complex", "completing", "mission", "duck", "bloons", "td",
+  "monkey", "mart", "bitlife", "slope", "tunnel", "cookie", "idle", "breakout", "paper", "agar", "slither",
+  "diep", "krunker", "shell", "shockers", "smash", "karts", "kart", "poly", "track", "snow", "rider", "moto",
+  "pool", "spooky", "only", "level", "this", "is", "all", "more", "most", "less", "next", "back", "down",
+  "left", "right", "high", "low", "top", "bottom", "front", "side", "inside", "outside", "around", "through",
+  "across", "away", "here", "there", "where", "when", "what", "who", "why", "how", "my", "your", "our", "his",
+  "her", "its", "their", "no", "not", "yes", "dont", "cant", "wont", "get", "got", "go", "going", "gone",
+  "come", "coming", "make", "making", "take", "taking", "give", "find", "keep", "let", "put", "set", "try",
+  "use", "work", "move", "turn", "stop", "start", "open", "close", "save", "help", "hold", "pull", "push",
+  "hit", "kick", "punch", "slap", "bite", "eat", "feed", "cook", "bake", "serve", "build", "destroy", "grow",
+  "die", "live", "walk", "walking", "talk", "talking", "look", "see", "watch", "hear", "feel", "think", "know",
+  "want", "need", "like", "love", "hate", "fear", "win", "lose", "beat", "chase", "hunt", "hunter", "hide",
+  "seek", "catch", "throw", "toss", "flip", "spin", "twist", "dodge", "avoid", "collect", "upgrade", "unlock",
+  "nes", "snes", "gba", "gbc", "gb", "n64", "nds", "ds", "ps1", "psx", "psp", "smd", "gen", "genesis", "sega",
+  "atari", "dos", "flash", "webgl", "html5", "io", "lol", "2d", "3d", "hd", "vr", "fps", "rpg", "mmorpg",
+  "pvp", "pve", "ai", "bot", "bots", "online", "offline", "multiplayer", "coop", "solo", "demo", "beta", "alpha",
+]);
+
+function segmentUgsLowerToken(tok) {
+  if (!tok || tok.length < 6 || !/^[a-z]+$/.test(tok)) return [tok];
+  const n = tok.length;
+  // DP to split concatenated lowercase words into known dictionary words cleanly
+  const dp = new Array(n + 1).fill(null);
+  dp[0] = { score: 0, words: [] };
+  for (let i = 0; i < n; i++) {
+    if (!dp[i]) continue;
+    const maxLen = Math.min(n - i, 16);
+    for (let len = 2; len <= maxLen; len++) {
+      const piece = tok.slice(i, i + len);
+      if (UGS_COMMON_WORDS.has(piece)) {
+        // Reward longer real dictionary matches and slightly penalize fragment count
+        const nextScore = dp[i].score + len * len - 1;
+        if (!dp[i + len] || nextScore > dp[i + len].score) {
+          dp[i + len] = { score: nextScore, words: [...dp[i].words, piece] };
+        }
+      }
+    }
+  }
+  if (dp[n] && dp[n].words.length >= 2) {
+    return dp[n].words;
+  }
+  // Suffix peel for platform/edition tags like "...nes", "...gba", "...snes", "...io"
+  const suffixMatch = tok.match(/^([a-z]{4,})(snes|nes|gba|gbc|n64|nds|psx|ps1|psp|remix|deluxe|classic|lite|pro|io|lol|hd|3d|2d)$/);
+  if (suffixMatch) {
+    const head = segmentUgsLowerToken(suffixMatch[1]);
+    return [...head, suffixMatch[2]];
+  }
+  return [tok];
+}
+
+function formatUgsFilenameTitle(fileName) {
+  let base = String(fileName || "").trim();
+  base = base.replace(/\.(html?|htm)$/i, "");
+  if (/^cl/i.test(base) && base.length > 2) {
+    base = base.slice(2);
+  }
+  base = base.replace(/_/g, " ").trim();
+  if (!base) return String(fileName || "Untitled Game");
+
+  // If the filename already contains spaces (e.g. "A Walk in The Forest (v10)"), preserve author spacing
+  if (/\s/.test(base)) {
+    return base.replace(/\s+/g, " ").trim();
+  }
+
+  // Insert spaces at camelCase, acronym, hyphen, and letter<->digit boundaries (keeping 2d/3d/1v1/n64 intact)
+  let spaced = base
+    .replace(/-/g, " ")
+    .replace(/^(\d+)(in|on)(\d+)/i, "$1 $2 $3 ")
+    .replace(/^(\d+v\d+)([a-zA-Z])/i, "$1 $2")
+    .replace(/^([23]d)([a-zA-Z])/i, "$1 $2")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/(?<![a-zA-Z])(\d+)(?=[a-zA-Z])/g, (m, d, offset, str) => {
+      const rest = str.slice(offset + d.length).toLowerCase();
+      if (/^(d\b|st\b|nd\b|rd\b|th\b|v\d+)/.test(rest)) return d;
+      return `${d} `;
+    })
+    .replace(/([a-zA-Z])(\d+)$/g, (m, ch, d) => {
+      if (/^[nvx]$/i.test(ch)) return m;
+      return `${ch} ${d}`;
+    })
+    .replace(/([a-z])(\d+)([a-z])/gi, (m, a, d, b) => {
+      if ((d === "2" || d === "3") && /^d$/i.test(b)) return `${a} ${d}${b}`;
+      if (d === "1" && /^v$/i.test(a)) return m;
+      return `${a} ${d} ${b}`;
+    });
+
+  const rawTokens = spaced.split(/\s+/).filter(Boolean);
+  const expanded = [];
+  for (const tok of rawTokens) {
+    if (/^[a-z]{6,}$/.test(tok)) {
+      expanded.push(...segmentUgsLowerToken(tok));
+    } else {
+      expanded.push(tok);
+    }
+  }
+
+  const ACRONYMS = new Set([
+    "2D", "3D", "IO", "TD", "FPS", "RPG", "VS", "NES", "SNES", "GBA", "GBC", "GB",
+    "N64", "NDS", "DS", "PS1", "PSX", "PSP", "HD", "VR", "AI", "GTA", "COD", "FNAF",
+    "FNF", "LOL", "PVP", "PVE", "UFO", "BMX", "ATV", "WW2", "WWII", "USA", "NYC", "DIY",
+  ]);
+  const SMALL = new Set(["of", "the", "and", "in", "to", "for", "at", "by", "on", "a", "an", "or"]);
+
+  return expanded
+    .map((w, idx) => {
+      const up = w.toUpperCase();
+      if (ACRONYMS.has(up)) return up;
+      if (/^\d+[a-z]{1,2}\d*$/i.test(w)) {
+        if (/^\d+d$/i.test(w)) return w.toUpperCase();
+        return w.toLowerCase();
+      }
+      if (idx > 0 && SMALL.has(w.toLowerCase())) return w.toLowerCase();
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    })
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function fetchUgsGamesCatalog() {
+  if (
+    Array.isArray(ugsGamesCache.data) &&
+    ugsGamesCache.data.length > 0 &&
+    Date.now() - ugsGamesCache.fetchedAt < CCPORTED_CACHE_TTL_MS
+  ) {
+    return ugsGamesCache.data;
+  }
+  if (ugsGamesInFlight) return ugsGamesInFlight;
+  ugsGamesInFlight = (async () => {
+    const H = getGithubApiHeaders();
+    const fileNames = new Set();
+
+    // 1. Primary: GitHub git tree for bubbls/ugs-singlefile
+    try {
+      const treeResp = await fetch(
+        "https://api.github.com/repos/bubbls/ugs-singlefile/git/trees/main?recursive=1",
+        { headers: H, signal: AbortSignal.timeout(15000) },
+      );
+      if (treeResp.ok) {
+        const treeJson = await treeResp.json();
+        for (const item of Array.isArray(treeJson?.tree) ? treeJson.tree : []) {
+          if (item?.type !== "blob" || !item?.path) continue;
+          const p = String(item.path);
+          if (!p.startsWith("UGS-Files/")) continue;
+          const rel = p.slice("UGS-Files/".length);
+          if (!rel || rel.includes("/") || !/\.(html|htm)$/i.test(rel)) continue;
+          if (UGS_EXCLUDED_FILES.has(rel.toLowerCase())) continue;
+          fileNames.add(rel);
+        }
+      }
+    } catch {}
+
+    // 2. Fallback: parse games.js from jsDelivr / raw.githubusercontent if GitHub API is rate-limited
+    if (fileNames.size === 0) {
+      for (const listUrl of [
+        "https://cdn.jsdelivr.net/gh/bubbls/ugs-singlefile@main/games.js",
+        "https://raw.githubusercontent.com/bubbls/ugs-singlefile/main/games.js",
+      ]) {
+        try {
+          const r = await fetch(listUrl, {
+            headers: { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" },
+            signal: AbortSignal.timeout(15000),
+          });
+          if (!r.ok) continue;
+          const text = await r.text();
+          const arrMatch = text.match(/let\s+files\s*=\s*\[([\s\S]*?)\];/);
+          if (!arrMatch) continue;
+          const itemRe = /"([^"]+)"/g;
+          let m;
+          while ((m = itemRe.exec(arrMatch[1])) !== null) {
+            let entry = String(m[1] || "").trim();
+            if (!entry) continue;
+            if (!/\.[a-z0-9]+$/i.test(entry)) entry += ".html";
+            if (!/\.(html|htm)$/i.test(entry)) continue;
+            if (UGS_EXCLUDED_FILES.has(entry.toLowerCase())) continue;
+            fileNames.add(entry);
+          }
+          if (fileNames.size > 0) break;
+        } catch {}
+      }
+    }
+
+    const out = [];
+    const seenIds = new Set();
+    for (const fileName of fileNames) {
+      const id = fileName.replace(/\.(html|htm)$/i, "");
+      const idKey = id.toLowerCase();
+      if (!id || seenIds.has(idKey)) continue;
+      seenIds.add(idKey);
+      const name = formatUgsFilenameTitle(fileName);
+      out.push({
+        id,
+        name,
+        author: "Ultimate Game Stash",
+        playUrl: `/api/ugs/${encodeURIComponent(fileName)}`,
+        cover: "",
+        isExternal: false,
+      });
+    }
+
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    if (out.length > 0) {
+      ugsGamesCache = { data: out, fetchedAt: Date.now() };
+    }
+    return out;
+  })().finally(() => {
+    ugsGamesInFlight = null;
+  });
+  return ugsGamesInFlight;
+}
+
+app.get("/api/ugs/games.json", async (_req, res) => {
+  return serveCatalogWithFallback(res, "ugs", () => ugsGamesCache, fetchUgsGamesCatalog);
+});
+
+app.use("/api/ugs", async (req, res) => {
+  if (req.method !== "GET" && req.method !== "HEAD") return res.status(405).end();
+  let rawPath = String(req.path || "").replace(/^\/+/, "");
+  try {
+    rawPath = decodeURIComponent(rawPath);
+  } catch {}
+  if (!rawPath || rawPath.includes("..") || rawPath.includes("\\") || rawPath.includes("/")) {
+    return res.status(400).send("Invalid UGS game path");
+  }
+  const encodedFile = encodeURIComponent(rawPath);
+  const cdnUrl = `https://cdn.jsdelivr.net/gh/bubbls/ugs-singlefile@main/UGS-Files/${encodedFile}`;
+  const rawUrl = `https://raw.githubusercontent.com/bubbls/ugs-singlefile/main/UGS-Files/${encodedFile}`;
+  try {
+    let upstream = await fetch(cdnUrl, {
+      method: req.method,
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!upstream.ok) {
+      upstream = await fetch(rawUrl, {
+        method: req.method,
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; OperationCookie/1.0)" },
+        signal: AbortSignal.timeout(20000),
+      });
+    }
+    if (!upstream.ok) return res.status(upstream.status).send("UGS game file not found");
+    const ext = path.extname(rawPath).toLowerCase();
+    const mime =
+      ext === ".html" || ext === ".htm"
+        ? "text/html; charset=utf-8"
+        : THREEKHO_MIME_BY_EXT[ext] || upstream.headers.get("content-type") || "application/octet-stream";
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    if (req.method === "HEAD") return res.status(200).end();
+    if (ext === ".html" || ext === ".htm") {
+      const html = await upstream.text();
+      return res.status(200).send(html);
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    return res.status(200).send(buf);
+  } catch (err) {
+    return res.status(502).send(err?.message || "Failed to fetch UGS game");
+  }
+});
+
 // EasyFun.gg Android cloud games catalog (cached in memory for 30m)
 const EASYFUN_FALLBACK_GAMES = [
   { id: "roblox", name: "Roblox", playUrl: "https://www.easyfun.gg/cloud-games/roblox.html", cover: "https://res.ldrescdn.com/rms/ldplayer/process/img/251c47ffa26347b7860aedc9c02511211724903692.png?x-oss-process=image/format,webp/quality,Q_75/resize,w_384" },

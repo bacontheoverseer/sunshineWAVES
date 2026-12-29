@@ -31,6 +31,7 @@ interface SourceConfig {
   kazwire: { games: string };
   doszone: { games: string };
   playables: { games: string };
+  "ultimate game stash": { games: string };
 }
 
 type SourceKey = keyof SourceConfig;
@@ -204,6 +205,9 @@ const SOURCE_CONFIG: SourceConfig = {
   playables: {
     games: "/api/playables/games.json",
   },
+  "ultimate game stash": {
+    games: "/api/ugs/games.json",
+  },
 };
 
 const ALL_SOURCE_KEYS: SourceKey[] = [
@@ -223,6 +227,7 @@ const ALL_SOURCE_KEYS: SourceKey[] = [
   "kazwire",
   "doszone",
   "playables",
+  "ultimate game stash",
 ];
 
 export function isCombineGameSourcesEnabled(): boolean {
@@ -237,7 +242,8 @@ let allGames: GameEntry[] = [];
 let gameDataPromise: Promise<GameEntry[]> | null = null;
 
 function getSourceKey(): SourceKey {
-  const source = localStorage.getItem("gameSource") || "selenite";
+  let source = localStorage.getItem("gameSource") || "selenite";
+  if (source === "ugs") source = "ultimate game stash";
   if (!ALL_SOURCE_KEYS.includes(source as SourceKey)) {
     return "selenite";
   }
@@ -250,11 +256,11 @@ function getActiveCacheScope(): CacheScopeKey {
   return isCombineGameSourcesEnabled() ? "all" : getSourceKey();
 }
 
-const GAMES_DISK_CACHE = "sunshine-games-v18";
+const GAMES_DISK_CACHE = "sunshine-games-v19";
 const GAMES_CACHE_TTL_MS = 30 * 60 * 1000;
 
 function getCacheKey(scope: CacheScopeKey = getActiveCacheScope()): string {
-  return `sunshine-game-cache-v18-${scope}`;
+  return `sunshine-game-cache-v19-${scope}`;
 }
 
 function getPersistentCacheRequestUrl(scope: CacheScopeKey): string {
@@ -795,6 +801,10 @@ export function fetchGameData(onProgress?: (games: GameEntry[]) => void): Promis
     kazwire: () => fetchWithTimeout(SOURCE_CONFIG.kazwire.games, 18000).then(ok).then((d) => mapScrapedSourceGames(d, "kazwire", "kazwire")),
     doszone: () => fetchWithTimeout(SOURCE_CONFIG.doszone.games, 18000).then(ok).then((d) => mapScrapedSourceGames(d, "doszone", "dos.zone")),
     playables: () => fetchWithTimeout(SOURCE_CONFIG.playables.games, 18000).then(ok).then((d) => mapScrapedSourceGames(d, "playables", "playables")),
+    "ultimate game stash": () =>
+      fetchWithTimeout(SOURCE_CONFIG["ultimate game stash"].games, 20000)
+        .then(ok)
+        .then((d) => mapScrapedSourceGames(d, "ultimate game stash", "ultimate game stash")),
   };
 
   const fetchSourceReliable = async (key: SourceKey): Promise<GameEntry[]> => {
@@ -840,16 +850,24 @@ export function fetchGameData(onProgress?: (games: GameEntry[]) => void): Promis
         for (const g of batch) {
           if (blockedSet.has(`${g.sourceKey}:${g.id}`)) continue;
           const normName = canonicalGameKey(g.name);
+          const compactName = normName.replace(/\s+/g, "");
           const dedupKey =
             g.sourceKey === "easyfun"
               ? `easyfun:${g.id}`
-              : normName || `${g.sourceKey}:${g.gameUrl}`;
+              : compactName || normName || `${g.sourceKey}:${g.gameUrl}`;
           const existing = byDedupKey.get(dedupKey);
-          const preferredSource = preferredMap[dedupKey];
+          const preferredSource = preferredMap[normName] || preferredMap[dedupKey];
           if (!existing) {
             byDedupKey.set(dedupKey, g);
             changed = true;
           } else if (preferredSource && g.sourceKey === preferredSource && existing.sourceKey !== preferredSource) {
+            byDedupKey.set(dedupKey, g);
+            changed = true;
+          } else if (
+            !existing.coverUrl &&
+            Boolean(g.coverUrl) &&
+            existing.sourceKey !== preferredSource
+          ) {
             byDedupKey.set(dedupKey, g);
             changed = true;
           } else if (g.sourceKey === "wasm.rip" && existing.sourceKey !== "wasm.rip" && existing.sourceKey !== preferredSource) {
