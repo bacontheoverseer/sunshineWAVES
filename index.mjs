@@ -236,11 +236,14 @@ function recordProxyTargetHost(hostname, blocked = false) {
   }
 }
 
-// Configure Wisp server options with generous stream limits for fast browsing
+// Configure Wisp server options with generous stream limits for fast browsing.
+// Note: wisp-js@0.4.1 filter.mjs iterates `for (let stream of connection.streams)` when
+// stream_limit_per_host !== -1, which throws TypeError because connection.streams is a plain object `{}`!
+// Keep stream_limit_per_host = -1 so streams never crash silently in wisp-js.
 try {
   if (wisp && wisp.options) {
     wisp.options.hostname_blacklist = [];
-    wisp.options.stream_limit_per_host = 64;
+    wisp.options.stream_limit_per_host = -1;
     wisp.options.stream_limit_total = 256;
   }
 } catch {}
@@ -7920,7 +7923,7 @@ app.post("/api/live/heartbeat", async (req, res) => {
     ) {
       changed = true;
     }
-    const hbIp = getClientIpAddress(req) || prevHb?.ip || "";
+    const hbIp = getClientIpSimple(req) || prevHb?.ip || "";
     httpHeartbeats.set(clientId, {
       id: String(clientId),
       instanceId: cleanInstance || prevHb?.instanceId || "",

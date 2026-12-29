@@ -53,6 +53,28 @@ function executeBang(query: string): string | null {
     : bangData.url;
 }
 
+function isSameOriginOrLocalUrl(rawUrl: string): boolean {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return false;
+  if (
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("about:") ||
+    trimmed.startsWith("blob:") ||
+    trimmed.startsWith("data:")
+  ) {
+    return true;
+  }
+  try {
+    if (typeof window !== "undefined") {
+      const parsed = new URL(trimmed, window.location.origin);
+      if (parsed.origin === window.location.origin) {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
 function generateSearchUrl(query: string): string {
   query = query.trim();
   const searchEngine = localStorage.getItem("searchEngine") ?? "duckduckgo";
@@ -63,6 +85,13 @@ function generateSearchUrl(query: string): string {
     return searchEngine === "duckduckgo"
       ? "https://duckduckgo.com/?q=&ia=web"
       : baseUrl;
+  if (query.startsWith("/")) {
+    try {
+      return new URL(query, window.location.origin).href;
+    } catch {
+      return query;
+    }
+  }
   if (/^[a-zA-Z]+:\/\//.test(query)) {
     try {
       new URL(query);
@@ -89,6 +118,16 @@ function generateSearchUrl(query: string): string {
 }
 
 async function getUrl(url: string): Promise<string> {
+  // Never wrap same-origin or local paths (/api/ugs/*, /api/radon/*, /api/kazwire/*,
+  // /api/doszone/*, /api/playables/*, /api/ccported/*, /api/3kh0/*, /assets/gs/*, /!!/*, /p/*)
+  // in Scramjet or Ultraviolet — Scramjet aborts on same-origin fetches.
+  if (isSameOriginOrLocalUrl(url)) {
+    try {
+      return new URL(url, window.location.origin).href;
+    } catch {
+      return url;
+    }
+  }
   if (!isServiceWorkerSupportedContext()) {
     return encodeHttpProxyUrl(url);
   }
@@ -180,6 +219,18 @@ export async function handleSearch(
     }
     return;
   }
+  // Same-origin / server-served game routes (/api/ugs/*, /api/radon/*, /api/kazwire/*,
+  // /api/doszone/*, /api/playables/*, /api/ccported/*, /api/3kh0/*, /assets/gs/*, /!!/*, /p/*)
+  // must NEVER be sent through Scramjet or Ultraviolet.
+  if (isSameOriginOrLocalUrl(searchURL)) {
+    let directUrl = searchURL;
+    try {
+      directUrl = new URL(searchURL, window.location.origin).href;
+    } catch {}
+    navigateIframeTo(activeTab.iframe, directUrl);
+    return;
+  }
+
   const isGame =
     /jsdelivr|googleusercontent|githack|selenite|edunet|velara|vsembed|vidsrc\.me|gn-math\.dev|truffled/.test(
       searchURL,
@@ -222,9 +273,7 @@ export async function handleSearch(
       activeTab.iframe.setAttribute("allow", mergedAllow);
     }
 
-    const finalUrlToLoad = searchURL.includes("/assets/gs/")
-      ? new URL(searchURL, window.location.origin).href
-      : await getUrl(searchURL);
+    const finalUrlToLoad = await getUrl(searchURL);
 
     navigateIframeTo(activeTab.iframe, finalUrlToLoad);
   }

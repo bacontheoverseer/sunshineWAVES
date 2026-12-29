@@ -1224,10 +1224,16 @@ function updateTabDetails(iframe: HTMLIFrameElement): void {
       newTitle === "404" &&
       (!!doc.getElementById("msgBox") ||
         bodyText.includes("Your content will be available very soon"));
+    const isScramjetErrorPage =
+      (newTitle === "Error" || bodyText.includes("Scramjet v") || !!doc.getElementById("errorTitle")) &&
+      (bodyText.includes("There was an error loading") ||
+        bodyText.includes("Uh oh!") ||
+        bodyText.includes("attempted to fetch from same origin"));
     const isProxyTransientError =
       (newTitle === "Scramjet" && bodyText.includes("Initializing proxy")) ||
       ((newTitle === "Error" || newTitle === "504") &&
-        bodyText.includes("gateway timeout"));
+        bodyText.includes("gateway timeout")) ||
+      isScramjetErrorPage;
     const currentUrl = iframe.dataset.manualUrl || iframe.src;
     const isProxyTarget = !!getProxyScopeFromUrl(currentUrl);
     const shouldRecoverProxy =
@@ -1253,6 +1259,13 @@ function updateTabDetails(iframe: HTMLIFrameElement): void {
 
     if (shouldRecoverProxy) {
       const isCurrentScramjet = getProxyScopeFromUrl(currentUrl) === "/b/s/r/";
+      // If Scramjet rendered a hard error page ("Uh oh! There was an error loading..."),
+      // immediately switch to Ultraviolet instead of retrying the same failing Scramjet load.
+      if (isCurrentScramjet && isScramjetErrorPage) {
+        if (trySwitchScramjetToUvFallback(iframe, currentUrl, "scramjet error page")) {
+          return;
+        }
+      }
       const MAX_RELOADS = isCurrentScramjet ? 2 : RETRY_IFRAME_BACKOFF_MS.length;
       const reloadCount = parseInt(iframe.dataset.reloadCount || "0", 10);
       if (isCurrentScramjet && reloadCount >= MAX_RELOADS) {

@@ -439,6 +439,24 @@ self.addEventListener("fetch", (event) => {
 
   const realUrl = unwrapUrl(url);
 
+  // Defense-in-depth: if a proxied /b/s/r/ or /b/u/r/ request ever wraps a same-origin URL
+  // (e.g. /api/ugs/*, /api/radon/*, /assets/gs/*), redirect directly to the local URL instead
+  // of letting Scramjet abort with "attempted to fetch from same origin".
+  if (
+    realUrl &&
+    (url.pathname.startsWith("/b/s/r/") || url.pathname.startsWith("/b/u/r/"))
+  ) {
+    try {
+      const realParsed = new URL(realUrl);
+      if (realParsed.origin === self.location.origin) {
+        if (isNavigate) {
+          return event.respondWith(Response.redirect(realParsed.href, 302));
+        }
+        return event.respondWith(fetch(realParsed.href, { credentials: "same-origin" }));
+      }
+    } catch (e) {}
+  }
+
   if (url.pathname.startsWith(MOCHI_PREFIX)) {
     let afterPrefix = url.pathname.slice(MOCHI_PREFIX.length);
     if (afterPrefix.startsWith("http")) return;
