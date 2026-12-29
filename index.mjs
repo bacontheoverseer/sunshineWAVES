@@ -21660,21 +21660,32 @@ const LINK_SLUG_WORDS = [
   "study-guide", "essay", "homework", "journal", "vocab", "summary",
 ];
 
+const DEFAULT_VPS_LINK_TARGET = String(process.env.LINKS_TARGET_URL || "https://162-35-58-55.sslip.io").trim();
+
 function createDefaultLinkGenState() {
   const savedConfigs = [];
-  const envTarget = String(process.env.LINKS_TARGET_URL || "").trim();
+  const envTarget = DEFAULT_VPS_LINK_TARGET;
   const envGhToken = String(process.env.GITHUB_LINKS_TOKEN || "").trim();
   const envGhRepo = String(process.env.GITHUB_LINKS_REPO || "").trim();
   const envGhBranch = String(process.env.GITHUB_LINKS_BRANCH || "main").trim();
   const envOracle = String(process.env.ORACLE_PAR_URL || "").trim();
   if (envTarget) {
     savedConfigs.push({
-      id: "env-target",
+      id: "vps-target-sslip",
       type: "target",
-      label: "default site",
+      label: "vps (sslip.io)",
       targetUrl: envTarget,
       isPrimary: true,
-      locked: true,
+      locked: false,
+      createdAt: Date.now(),
+    });
+    savedConfigs.push({
+      id: "vps-target-nip",
+      type: "target",
+      label: "vps (nip.io backup)",
+      targetUrl: "https://162.35.58.55.nip.io",
+      isPrimary: false,
+      locked: false,
       createdAt: Date.now(),
     });
   }
@@ -21847,13 +21858,13 @@ function randomSchoolFilename(ext) {
 function resolveLinkTargetUrl(req, state, overrideTarget) {
   const primaryTarget = getPrimaryLinkConfig(state, "target");
   const candidate = String(
-    overrideTarget || primaryTarget?.targetUrl || process.env.LINKS_TARGET_URL || "",
+    overrideTarget || primaryTarget?.targetUrl || DEFAULT_VPS_LINK_TARGET || "",
   ).trim();
   if (candidate && /^https?:\/\//i.test(candidate)) {
     return candidate.replace(/\/+$/, "");
   }
   const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim();
-  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "analytics.bakeryos.net").split(",")[0].trim();
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "162-35-58-55.sslip.io").split(",")[0].trim();
   return `${proto}://${host}`;
 }
 
