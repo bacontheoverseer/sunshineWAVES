@@ -3179,3 +3179,63 @@ html.chromebook-mode body.studio-view.game-active-perf-mode .studio-quickstart-b
     line-height: 1.45;
     color: var(--text-secondary, #cbd5e1);
 }
+
+
+/* ==================== ANTI-SQUISH LAYOUT GUARDS (TOP BAR + LINKS GENERATOR) ==================== */
+#top-left-stuff,
+#top-right-stuff {
+    height: 42px;
+}
+
+#top-left-stuff > *,
+#top-right-stuff > *,
+.top-cat-wrap {
+    flex-shrink: 0;
+}
+
+.top-cat-trigger,
+#links-generator-btn {
+    box-sizing: border-box !important;
+    height: 42px !important;
+    min-height: 42px !important;
+    padding: 0 14px !important;
+    line-height: 1 !important;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.top-cat-trigger i,
+#links-generator-btn i,
+.icon-btn i,
+.links-gen-icon,
+.links-gen-close,
+.links-gen-hist-btn,
+.links-gen-step-num,
+.links-gen-badge,
+.links-gen-confirm-icon,
+.links-gen-offline-banner-left i,
+.links-gen-tool-card i,
+.top-cat-item-icon {
+    flex-shrink: 0;
+    line-height: 1;
+}
+
+.links-gen-badge,
+.links-gen-step-pill,
+.links-gen-mini-btn,
+.links-gen-secondary-btn,
+.links-gen-primary-btn,
+.links-gen-tiny-copy {
+    white-space: nowrap;
+}
+
+.links-gen-step-footer .links-gen-primary-btn {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+}
+
+.links-gen-title-wrap,
+.links-gen-offline-banner-left {
+    min-width: 0;
+}

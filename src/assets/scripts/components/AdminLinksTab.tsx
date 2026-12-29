@@ -131,7 +131,7 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
       <div class="admin-card" style={{ padding: "14px", borderRadius: "12px", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)" }}>
         <h3 style={{ margin: "0 0 8px", fontSize: "14px" }}>saved provider configs ({savedConfigs.length})</h3>
         <p style={{ margin: "0 0 12px", fontSize: "12px", opacity: 0.7 }}>
-          saved to cloudsync database — persists across refreshes and restarts. lock rows to protect them, or set any row as primary.
+          saved to aiven database — persists across refreshes and restarts. lock rows to protect them, or set any row as primary.
         </p>
 
         {savedConfigs.length === 0 ? (
@@ -179,16 +179,21 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
                   onClick={() => void sendUpdate({ setPrimaryConfigId: row.id }, "updated primary config!")}
                   style={{
                     fontSize: "11px",
-                    padding: "4px 8px",
+                    padding: "5px 9px",
                     borderRadius: "7px",
                     border: "1px solid rgba(255,255,255,0.14)",
                     background: row.isPrimary ? "rgba(34,197,94,0.2)" : "rgba(255,255,255,0.06)",
                     color: row.isPrimary ? "#86efac" : "#fff",
                     cursor: row.isPrimary ? "default" : "pointer",
+                    flexShrink: 0,
+                    whiteSpace: "nowrap",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
                   }}
                 >
-                  <i class="fa-solid fa-star" style={{ marginRight: "4px" }}></i>
-                  {row.isPrimary ? "primary" : "set primary"}
+                  <i class="fa-solid fa-star"></i>
+                  <span>{row.isPrimary ? "primary" : "set primary"}</span>
                 </button>
 
                 <button
@@ -197,16 +202,21 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
                   onClick={() => void sendUpdate({ toggleLockConfigId: row.id }, row.locked ? "unlocked row" : "locked row")}
                   style={{
                     fontSize: "11px",
-                    padding: "4px 8px",
+                    padding: "5px 9px",
                     borderRadius: "7px",
                     border: "1px solid rgba(255,255,255,0.14)",
                     background: row.locked ? "rgba(251,191,36,0.18)" : "rgba(255,255,255,0.06)",
                     color: row.locked ? "#fde68a" : "#fff",
                     cursor: "pointer",
+                    flexShrink: 0,
+                    whiteSpace: "nowrap",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
                   }}
                 >
-                  <i class={`fa-solid ${row.locked ? "fa-lock" : "fa-lock-open"}`} style={{ marginRight: "4px" }}></i>
-                  {row.locked ? "locked" : "lock"}
+                  <i class={`fa-solid ${row.locked ? "fa-lock" : "fa-lock-open"}`}></i>
+                  <span>{row.locked ? "locked" : "lock"}</span>
                 </button>
 
                 <button
@@ -216,13 +226,17 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
                   title={row.locked ? "Unlock row first to delete" : "Delete row"}
                   style={{
                     fontSize: "11px",
-                    padding: "4px 8px",
+                    padding: "5px 9px",
                     borderRadius: "7px",
                     border: "1px solid rgba(239,68,68,0.3)",
                     background: "rgba(239,68,68,0.12)",
                     color: "#fca5a5",
                     opacity: row.locked ? 0.35 : 1,
                     cursor: row.locked ? "not-allowed" : "pointer",
+                    flexShrink: 0,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
                   }}
                 >
                   <i class="fa-solid fa-trash"></i>

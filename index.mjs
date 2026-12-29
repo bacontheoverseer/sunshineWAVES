@@ -22041,7 +22041,8 @@ app.get("/s-link/:slug", (req, res) => {
   return res.status(200).send(entry.svg);
 });
 
-app.get("/api/links/providers", (req, res) => {
+app.get("/api/links/providers", async (req, res) => {
+  await ensureChatMetaReadyAsync().catch(() => {});
   const state = getLinkGenState();
   const activePool = state.mirrorPool.filter((m) => m && m.active !== false);
   const ghCfg = getPrimaryLinkConfig(state, "jsdelivr");
@@ -22242,7 +22243,8 @@ app.post("/api/links/report-blocked", (req, res) => {
   return res.json({ ok: true });
 });
 
-app.get("/api/admin/links/config", verifyAdmin, (_req, res) => {
+app.get("/api/admin/links/config", verifyAdmin, async (_req, res) => {
+  await ensureChatMetaReadyAsync().catch(() => {});
   const state = getLinkGenState();
   res.json({
     ok: true,
@@ -22252,7 +22254,8 @@ app.get("/api/admin/links/config", verifyAdmin, (_req, res) => {
   });
 });
 
-app.post("/api/admin/links/config", verifyAdmin, (req, res) => {
+app.post("/api/admin/links/config", verifyAdmin, async (req, res) => {
+  await ensureChatMetaReadyAsync().catch(() => {});
   const state = getLinkGenState();
   const body = req.body || {};
 
@@ -22391,6 +22394,11 @@ app.post("/api/admin/links/config", verifyAdmin, (req, res) => {
   }
 
   const saved = saveLinkGenState(state);
+  if (USE_SUPABASE_CLOUDSYNC && typeof persistKvKeyToSupabaseAsync === "function") {
+    await persistKvKeyToSupabaseAsync(LINK_GEN_KV_KEY).catch((e) => {
+      console.warn("[links] Aiven app_kv sync warning:", e?.message || e);
+    });
+  }
   res.json({
     ok: true,
     savedConfigs: (saved.savedConfigs || []).map(sanitizeConfigRowForAdmin),
