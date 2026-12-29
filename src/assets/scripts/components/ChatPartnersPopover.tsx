@@ -185,14 +185,28 @@ export function ChatPartnerCard({
 }) {
   const [, setTick] = useState(0);
 
+  const musicAudioKey =
+    card.type === "music" ? `card:${card.previewUrl || card.title}:${card.artist}` : "";
+
   useEffect(() => {
     if (card.type !== "music") return;
     const listener = () => setTick((n) => n + 1);
     partnerAudioListeners.add(listener);
     return () => {
       partnerAudioListeners.delete(listener);
+      // Stop playback immediately when this message is deleted or the chat window closes
+      if (activePartnerAudio && activePartnerAudioKey === musicAudioKey) {
+        try {
+          activePartnerAudio.pause();
+          activePartnerAudio.currentTime = 0;
+          activePartnerAudio.src = "";
+        } catch {}
+        activePartnerAudio = null;
+        activePartnerAudioKey = null;
+        notifyPartnerAudioListeners();
+      }
     };
-  }, [card.type]);
+  }, [card.type, musicAudioKey]);
 
   const [artErrored, setArtErrored] = useState(false);
 

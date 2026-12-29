@@ -3,18 +3,23 @@ import Hls from "hls.js";
 import { setActiveListeningTrack } from "../core/liveClient.ts";
 
 export interface MusicTrack {
-  id: number;
+  id: string;
+  scId?: number | null;
+  source?: "chart" | "soundcloud";
   title: string;
   artist: string;
-  artistAvatar?: string;
+  album?: string;
   artwork: string;
   duration: number;
   genre?: string;
   plays?: number;
-  likes?: number;
   permalinkUrl?: string;
-  isPreview?: boolean;
-  isDrmOnly?: boolean;
+}
+
+interface HomeShelf {
+  id: string;
+  title: string;
+  items: MusicTrack[];
 }
 
 interface SyncedLyricLine {
@@ -40,26 +45,27 @@ const EQ_PRESETS: Record<EqPresetKey, { label: string; gains: number[] }> = {
   bright: { label: "bright", gains: [1, 0, 1, 4, 6] },
 };
 
-const GENRES = [
-  { id: "trending", label: "trending" },
-  { id: "hip-hop", label: "hip-hop" },
-  { id: "lofi", label: "lo-fi" },
-  { id: "electronic", label: "electronic" },
-  { id: "pop", label: "pop" },
-  { id: "rnb", label: "r&b" },
-  { id: "phonk", label: "phonk" },
-  { id: "rock", label: "rock" },
-  { id: "anime", label: "anime ost" },
+const SIDEBAR_GENRES = [
+  { id: "trending", label: "top charts", icon: "fa-fire" },
+  { id: "hip-hop", label: "hip-hop & rap", icon: "fa-microphone-lines" },
+  { id: "pop", label: "pop hits", icon: "fa-star" },
+  { id: "rnb", label: "r&b & soul", icon: "fa-record-vinyl" },
+  { id: "electronic", label: "electronic", icon: "fa-bolt" },
+  { id: "rock", label: "rock", icon: "fa-guitar" },
+  { id: "alternative", label: "alternative", icon: "fa-compact-disc" },
+  { id: "lofi", label: "lo-fi beats", icon: "fa-mug-hot" },
+  { id: "phonk", label: "phonk", icon: "fa-wave-square" },
+  { id: "anime", label: "anime ost", icon: "fa-tv" },
 ] as const;
 
-const LIKED_TRACKS_KEY = "cookie_music_liked_v1";
+const LIKED_TRACKS_KEY = "cookie_music_liked_v2";
 
 function loadLikedTracks(): MusicTrack[] {
   try {
     const raw = localStorage.getItem(LIKED_TRACKS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.slice(0, 100) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 150) : [];
   } catch {
     return [];
   }
@@ -67,7 +73,7 @@ function loadLikedTracks(): MusicTrack[] {
 
 function saveLikedTracks(tracks: MusicTrack[]): void {
   try {
-    localStorage.setItem(LIKED_TRACKS_KEY, JSON.stringify(tracks.slice(0, 100)));
+    localStorage.setItem(LIKED_TRACKS_KEY, JSON.stringify(tracks.slice(0, 150)));
   } catch {}
 }
 
@@ -76,13 +82,6 @@ function formatTime(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${m}:${s < 10 ? "0" : ""}${s}`;
-}
-
-function formatPlays(n?: number): string {
-  if (!n || n <= 0) return "";
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}m`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
 }
 
 function parseLrc(lrc: string): SyncedLyricLine[] {
@@ -103,11 +102,17 @@ function parseLrc(lrc: string): SyncedLyricLine[] {
 }
 
 export default function MusicStreamView() {
-  const [tab, setTab] = useState<"discover" | "liked">("discover");
-  const [genre, setGenre] = useState<string>("trending");
+  const [view, setView] = useState<"home" | "genre" | "liked" | "search">("home");
+  const [activeGenre, setActiveGenre] = useState<string>("trending");
   const [searchInput, setSearchInput] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
-  const [tracks, setTracks] = useState<MusicTrack[]>([]);
+  const [searchScope, setSearchScope] = useState<"all" | "soundcloud">("all");
+
+  // Catalog state
+  const [shelves, setShelves] = useState<HomeShelf[]>([]);
+  const [genreTracks, setGenreTracks] = useState<MusicTrack[]>([]);
+  const [searchTracks, setSearchTracks] = useState<MusicTrack[]>([]);
+  const [searchScTracks, setSearchScTracks] = useState<MusicTrack[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [liked, setLiked] = useState<MusicTrack[]>(() => loadLikedTracks());
@@ -128,7 +133,7 @@ export default function MusicStreamView() {
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState<"off" | "one">("off");
 
-  // BetterSoundCloud-inspired panels & audio FX
+  // Drawer & FX state
   const [drawer, setDrawer] = useState<"none" | "lyrics" | "eq" | "queue">("none");
   const [eqPreset, setEqPreset] = useState<EqPresetKey>("flat");
   const [eqGains, setEqGains] = useState<number[]>([0, 0, 0, 0, 0]);
@@ -152,49 +157,91 @@ export default function MusicStreamView() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const vizRafRef = useRef<number>(0);
 
-  const likedIds = useMemo(() => new Set(liked.map((t) => t.id)), [liked]);
+  const likedIds = useMemo(() => new Set(liked.map((t) => String(t.id))), [liked]);
 
   const toggleLike = useCallback((track: MusicTrack, e?: Event) => {
     if (e) e.stopPropagation();
     setLiked((prev) => {
-      const exists = prev.some((t) => t.id === track.id);
-      const next = exists ? prev.filter((t) => t.id !== track.id) : [track, ...prev];
+      const exists = prev.some((t) => String(t.id) === String(track.id));
+      const next = exists ? prev.filter((t) => String(t.id) !== String(track.id)) : [track, ...prev];
       saveLikedTracks(next);
       return next;
     });
   }, []);
 
-  // Load discover or search results
-  const loadCatalog = useCallback(async (q: string, g: string) => {
+  // Load main Discover home shelves
+  const loadHome = useCallback(async () => {
+    if (shelves.length > 0) return;
     setLoading(true);
     setError("");
     try {
-      const url = q.trim()
-        ? `/api/music/search?q=${encodeURIComponent(q.trim())}`
-        : `/api/music/discover?genre=${encodeURIComponent(g)}`;
-      const r = await fetch(url);
+      const r = await fetch("/api/music/home");
       const d = await r.json();
       if (!r.ok || d?.ok === false) {
-        setError(d?.error || "Could not load tracks from SoundCloud");
-        setTracks([]);
+        setError(d?.error || "Could not load music charts");
       } else {
-        setTracks(Array.isArray(d?.items) ? d.items : []);
+        setShelves(Array.isArray(d?.shelves) ? d.shelves : []);
       }
     } catch {
-      setError("Network error while loading SoundCloud tracks");
-      setTracks([]);
+      setError("Network error while loading music charts");
+    } finally {
+      setLoading(false);
+    }
+  }, [shelves.length]);
+
+  // Load genre tracklist
+  const loadGenre = useCallback(async (g: string) => {
+    setLoading(true);
+    setError("");
+    try {
+      const r = await fetch(`/api/music/discover?genre=${encodeURIComponent(g)}`);
+      const d = await r.json();
+      if (!r.ok || d?.ok === false) {
+        setError(d?.error || "Could not load genre tracks");
+        setGenreTracks([]);
+      } else {
+        setGenreTracks(Array.isArray(d?.items) ? d.items : []);
+      }
+    } catch {
+      setError("Network error while loading genre");
+      setGenreTracks([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // Load search results (studio songs + SoundCloud)
+  const loadSearch = useCallback(async (q: string, scope: "all" | "soundcloud") => {
+    if (!q.trim()) return;
+    setLoading(true);
+    setError("");
+    try {
+      const r = await fetch(`/api/music/search?q=${encodeURIComponent(q.trim())}&mode=${scope}`);
+      const d = await r.json();
+      if (!r.ok || d?.ok === false) {
+        setError(d?.error || "Search failed");
+        setSearchTracks([]);
+        setSearchScTracks([]);
+      } else {
+        setSearchTracks(Array.isArray(d?.items) ? d.items : []);
+        setSearchScTracks(Array.isArray(d?.scItems) ? d.scItems : []);
+      }
+    } catch {
+      setError("Network error while searching");
+      setSearchTracks([]);
+      setSearchScTracks([]);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (tab === "discover") {
-      void loadCatalog(activeQuery, genre);
-    }
-  }, [tab, activeQuery, genre, loadCatalog]);
+    if (view === "home") void loadHome();
+    else if (view === "genre") void loadGenre(activeGenre);
+    else if (view === "search" && activeQuery) void loadSearch(activeQuery, searchScope);
+  }, [view, activeGenre, activeQuery, searchScope, loadHome, loadGenre, loadSearch]);
 
-  // Setup Web Audio API graph (EQ + Analyser for visualizer)
+  // Web Audio API graph (5-band EQ + Analyser)
   const ensureAudioGraph = useCallback(() => {
     const audio = audioRef.current;
     if (!audio || sourceConnectedRef.current) return;
@@ -227,12 +274,9 @@ export default function MusicStreamView() {
       filtersRef.current = filters;
       analyserRef.current = analyser;
       sourceConnectedRef.current = true;
-    } catch {
-      // Fallback gracefully if AudioContext unavailable
-    }
+    } catch {}
   }, [eqGains]);
 
-  // Apply EQ gains live
   useEffect(() => {
     filtersRef.current.forEach((f, idx) => {
       try {
@@ -241,7 +285,6 @@ export default function MusicStreamView() {
     });
   }, [eqGains]);
 
-  // Apply playback rate & pitch preservation
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -258,12 +301,9 @@ export default function MusicStreamView() {
     } catch {}
   }, [playbackRate, preservePitch, currentTrack]);
 
-  // Apply volume & mute
   useEffect(() => {
     const effVol = muted ? 0 : volume;
-    if (audioRef.current) {
-      audioRef.current.volume = effVol;
-    }
+    if (audioRef.current) audioRef.current.volume = effVol;
     if (playbackMode === "widget" && widgetRef.current?.contentWindow) {
       widgetRef.current.contentWindow.postMessage(
         JSON.stringify({ method: "setVolume", value: Math.round(effVol * 100) }),
@@ -272,7 +312,7 @@ export default function MusicStreamView() {
     }
   }, [volume, muted, playbackMode]);
 
-  // Live visualizer animation loop
+  // Live canvas visualizer
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -285,7 +325,7 @@ export default function MusicStreamView() {
       const h = canvas.height;
       ctx2d.clearRect(0, 0, w, h);
 
-      const bars = 28;
+      const bars = 24;
       const gap = 3;
       const barW = Math.max(2, (w - gap * (bars - 1)) / bars);
       const analyser = analyserRef.current;
@@ -295,20 +335,19 @@ export default function MusicStreamView() {
         analyser.getByteFrequencyData(data);
         for (let i = 0; i < bars; i++) {
           const val = data[i + 1] || 0;
-          const pct = Math.max(0.08, val / 255);
+          const pct = Math.max(0.1, val / 255);
           const bh = Math.round(pct * h);
-          ctx2d.fillStyle = `rgba(255, 255, 255, ${0.25 + pct * 0.65})`;
+          ctx2d.fillStyle = `rgba(126, 231, 135, ${0.35 + pct * 0.65})`;
           ctx2d.beginPath();
           ctx2d.roundRect(i * (barW + gap), h - bh, barW, bh, 2);
           ctx2d.fill();
         }
       } else if (isPlaying) {
-        // Gentle reactive wave for widget DRM mode
         const t = performance.now() / 220;
         for (let i = 0; i < bars; i++) {
-          const pct = 0.18 + 0.45 * Math.abs(Math.sin(t + i * 0.42));
+          const pct = 0.2 + 0.45 * Math.abs(Math.sin(t + i * 0.42));
           const bh = Math.round(pct * h);
-          ctx2d.fillStyle = `rgba(255, 255, 255, ${0.22 + pct * 0.5})`;
+          ctx2d.fillStyle = `rgba(126, 231, 135, ${0.3 + pct * 0.5})`;
           ctx2d.beginPath();
           ctx2d.roundRect(i * (barW + gap), h - bh, barW, bh, 2);
           ctx2d.fill();
@@ -339,7 +378,7 @@ export default function MusicStreamView() {
     }
   }, [isPlaying, currentTrack?.id, currentTrack?.title, currentTrack?.artist, currentTrack?.artwork]);
 
-  // Cleanup HLS & listening presence on unmount
+  // Cleanup on unmount
   useEffect(() => {
     return () => {
       setActiveListeningTrack(null);
@@ -347,13 +386,11 @@ export default function MusicStreamView() {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
-      if (audioRef.current) {
-        audioRef.current.pause();
-      }
+      if (audioRef.current) audioRef.current.pause();
     };
   }, []);
 
-  // Fetch synced lyrics from LRCLIB when track changes
+  // Fetch synced lyrics via LRCLIB
   useEffect(() => {
     if (!currentTrack) {
       setSyncedLyrics([]);
@@ -374,12 +411,8 @@ export default function MusicStreamView() {
       .then((r) => r.json())
       .then((d) => {
         if (cancelled) return;
-        if (d?.syncedLyrics) {
-          setSyncedLyrics(parseLrc(d.syncedLyrics));
-        }
-        if (d?.plainLyrics) {
-          setPlainLyrics(String(d.plainLyrics));
-        }
+        if (d?.syncedLyrics) setSyncedLyrics(parseLrc(d.syncedLyrics));
+        if (d?.plainLyrics) setPlainLyrics(String(d.plainLyrics));
       })
       .catch(() => {})
       .finally(() => {
@@ -391,7 +424,6 @@ export default function MusicStreamView() {
     };
   }, [currentTrack?.id]);
 
-  // Active synced lyric index + smooth auto-scroll
   const activeLyricIdx = useMemo(() => {
     if (!syncedLyrics.length) return -1;
     let idx = -1;
@@ -408,11 +440,14 @@ export default function MusicStreamView() {
     }
   }, [activeLyricIdx, drawer]);
 
-  // Core playTrack function
+  // Core playTrack using unified full-length /api/music/play resolver
   const playTrack = useCallback(
-    async (track: MusicTrack, addToHistory = true) => {
-      if (addToHistory && currentTrack && currentTrack.id !== track.id) {
+    async (track: MusicTrack, addToHistory = true, customQueue?: MusicTrack[]) => {
+      if (addToHistory && currentTrack && String(currentTrack.id) !== String(track.id)) {
         setHistory((prev) => [currentTrack, ...prev.slice(0, 29)]);
+      }
+      if (customQueue && customQueue.length > 0) {
+        setQueue(customQueue.filter((q) => String(q.id) !== String(track.id)).slice(0, 25));
       }
       setCurrentTrack(track);
       setPlayError("");
@@ -432,14 +467,21 @@ export default function MusicStreamView() {
       }
 
       try {
-        const r = await fetch(`/api/music/stream/${track.id}`);
+        const params = new URLSearchParams({
+          id: String(track.id),
+          title: track.title,
+          artist: track.artist,
+          duration: String(track.duration || 0),
+        });
+        const r = await fetch(`/api/music/play?${params.toString()}`);
         const d = await r.json();
         if (!r.ok || !d?.ok) {
-          setPlayError(d?.error || "Could not start playback");
+          setPlayError(d?.error || "Could not find a full stream for this track");
           setStreamLoading(false);
           setIsPlaying(false);
           return;
         }
+        if (d.duration && d.duration > 35) setDuration(d.duration);
 
         if (d.mode === "widget") {
           setPlaybackMode("widget");
@@ -475,13 +517,9 @@ export default function MusicStreamView() {
                 if (data.fatal) {
                   hls.destroy();
                   hlsRef.current = null;
-                  // Fallback seamlessly to hidden SoundCloud widget
-                  setPlaybackMode("widget");
-                  const targetUrl = encodeURIComponent(track.permalinkUrl || `https://api.soundcloud.com/tracks/${track.id}`);
-                  setWidgetUrl(
-                    `https://w.soundcloud.com/player/?url=${targetUrl}&auto_play=true&hide_related=true&show_comments=false&show_user=false&show_reposts=false&show_teaser=false&visual=false`,
-                  );
+                  setPlayError("Audio stream interrupted — try skipping to next");
                   setStreamLoading(false);
+                  setIsPlaying(false);
                 }
               });
             } else if (audio.canPlayType("application/vnd.apple.mpegurl")) {
@@ -497,27 +535,29 @@ export default function MusicStreamView() {
           }
         }
 
-        // Populate related tracks radio queue if queue is running low
-        setQueue((prev) => {
-          const filtered = prev.filter((q) => q.id !== track.id);
-          if (filtered.length < 3) {
-            fetch(`/api/music/related/${track.id}`)
-              .then((res) => res.json())
-              .then((rd) => {
-                if (Array.isArray(rd?.items) && rd.items.length > 0) {
-                  setQueue((cur) => {
-                    const existing = new Set([track.id, ...cur.map((c) => c.id)]);
-                    const additions = rd.items.filter((x: MusicTrack) => !existing.has(x.id));
-                    return [...cur, ...additions].slice(0, 25);
-                  });
-                }
-              })
-              .catch(() => {});
-          }
-          return filtered;
-        });
+        // Auto-fill Up Next radio queue if low
+        if (!customQueue) {
+          setQueue((prev) => {
+            const filtered = prev.filter((q) => String(q.id) !== String(track.id));
+            if (filtered.length < 3) {
+              fetch(`/api/music/related/${encodeURIComponent(String(track.id))}`)
+                .then((res) => res.json())
+                .then((rd) => {
+                  if (Array.isArray(rd?.items) && rd.items.length > 0) {
+                    setQueue((cur) => {
+                      const existing = new Set([String(track.id), ...cur.map((c) => String(c.id))]);
+                      const additions = rd.items.filter((x: MusicTrack) => !existing.has(String(x.id)));
+                      return [...cur, ...additions].slice(0, 25);
+                    });
+                  }
+                })
+                .catch(() => {});
+            }
+            return filtered;
+          });
+        }
       } catch {
-        setPlayError("Failed to connect to SoundCloud stream");
+        setPlayError("Failed to connect to music stream");
         setStreamLoading(false);
         setIsPlaying(false);
       }
@@ -525,7 +565,6 @@ export default function MusicStreamView() {
     [currentTrack, ensureAudioGraph],
   );
 
-  // Next / Prev track
   const playNext = useCallback(() => {
     if (repeat === "one" && currentTrack) {
       if (playbackMode === "widget" && widgetRef.current?.contentWindow) {
@@ -542,12 +581,12 @@ export default function MusicStreamView() {
       const nextTrack = queue[idx];
       setQueue((prev) => prev.filter((_, i) => i !== idx));
       void playTrack(nextTrack, true);
-    } else if (tracks.length > 0) {
-      const curIdx = tracks.findIndex((t) => t.id === currentTrack?.id);
-      const nextIdx = shuffle ? Math.floor(Math.random() * tracks.length) : (curIdx + 1) % tracks.length;
-      void playTrack(tracks[nextIdx], true);
+    } else if (shelves[0]?.items?.length) {
+      const list = shelves[0].items;
+      const nextIdx = shuffle ? Math.floor(Math.random() * list.length) : 0;
+      void playTrack(list[nextIdx], true);
     }
-  }, [repeat, currentTrack, playbackMode, queue, shuffle, tracks, playTrack]);
+  }, [repeat, currentTrack, playbackMode, queue, shuffle, shelves, playTrack]);
 
   const playPrev = useCallback(() => {
     if (currentTime > 4) {
@@ -582,11 +621,8 @@ export default function MusicStreamView() {
     if (audioCtxRef.current?.state === "suspended") {
       void audioCtxRef.current.resume().catch(() => {});
     }
-    if (audio.paused) {
-      void audio.play().catch(() => {});
-    } else {
-      audio.pause();
-    }
+    if (audio.paused) void audio.play().catch(() => {});
+    else audio.pause();
   }, [currentTrack, playbackMode, isPlaying]);
 
   const seekTo = useCallback(
@@ -605,7 +641,7 @@ export default function MusicStreamView() {
     [duration, playbackMode],
   );
 
-  // Listen to hidden SoundCloud Widget postMessage events (for DRM-only tracks)
+  // Hidden SoundCloud widget events
   useEffect(() => {
     if (playbackMode !== "widget" || !widgetUrl) return;
     const onMsg = (ev: MessageEvent) => {
@@ -619,7 +655,6 @@ export default function MusicStreamView() {
       if (!data || !data.method) return;
       const win = widgetRef.current?.contentWindow;
       if (data.method === "ready" && win) {
-        // Subscribe to widget playback events
         for (const evName of ["play", "pause", "finish", "playProgress"]) {
           win.postMessage(JSON.stringify({ method: "addEventListener", value: evName }), "https://w.soundcloud.com");
         }
@@ -628,29 +663,24 @@ export default function MusicStreamView() {
           "https://w.soundcloud.com",
         );
         win.postMessage(JSON.stringify({ method: "play" }), "https://w.soundcloud.com");
-      } else if (data.method === "play") {
-        setIsPlaying(true);
-      } else if (data.method === "pause") {
-        setIsPlaying(false);
-      } else if (data.method === "playProgress" && data.value && typeof data.value === "object") {
-        const pos = Number((data.value as { currentPosition?: number }).currentPosition || 0) / 1000;
-        setCurrentTime(pos);
-      } else if (data.method === "finish") {
-        playNext();
-      }
+      } else if (data.method === "play") setIsPlaying(true);
+      else if (data.method === "pause") setIsPlaying(false);
+      else if (data.method === "playProgress" && data.value && typeof data.value === "object") {
+        setCurrentTime(Number((data.value as { currentPosition?: number }).currentPosition || 0) / 1000);
+      } else if (data.method === "finish") playNext();
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
   }, [playbackMode, widgetUrl, muted, volume, playNext]);
 
-  // MediaSession API (keyboard media keys + OS now-playing)
+  // MediaSession keyboard controls
   useEffect(() => {
     if (!currentTrack || typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: currentTrack.title,
         artist: currentTrack.artist,
-        album: "Operation Cookie Music",
+        album: currentTrack.album || "Operation Cookie Music",
         artwork: currentTrack.artwork ? [{ src: currentTrack.artwork, sizes: "500x500", type: "image/jpeg" }] : [],
       });
       navigator.mediaSession.setActionHandler("play", togglePlayPause);
@@ -660,11 +690,63 @@ export default function MusicStreamView() {
     } catch {}
   }, [currentTrack, togglePlayPause, playNext, playPrev]);
 
-  const displayedTracks = tab === "liked" ? liked : tracks;
+  const heroTrack = shelves[0]?.items?.[0] || null;
+  const activeGenreObj = SIDEBAR_GENRES.find((g) => g.id === activeGenre);
+
+  const renderTrackRow = (t: MusicTrack, idx: number, list: MusicTrack[]) => {
+    const isCurrent = String(currentTrack?.id) === String(t.id);
+    const isLiked = likedIds.has(String(t.id));
+    return (
+      <div
+        key={`${t.id}-${idx}`}
+        class={`music-row${isCurrent ? " is-active" : ""}`}
+        onClick={() => {
+          if (isCurrent) togglePlayPause();
+          else void playTrack(t, true, list.slice(idx + 1));
+        }}
+      >
+        <div class="music-row-idx">
+          {isCurrent && isPlaying ? (
+            <i class="fa-solid fa-volume-high music-row-playing-ico"></i>
+          ) : (
+            <>
+              <span class="music-row-num">{idx + 1}</span>
+              <i class={`fa-solid ${isCurrent && isPlaying ? "fa-pause" : "fa-play"} music-row-play-ico`}></i>
+            </>
+          )}
+        </div>
+        <div class="music-row-art">
+          {t.artwork ? (
+            <img src={t.artwork} alt={t.title} loading="lazy" />
+          ) : (
+            <div class="music-queue-art-fb">
+              <i class="fa-solid fa-music"></i>
+            </div>
+          )}
+        </div>
+        <div class="music-row-info">
+          <div class="music-row-title">{t.title}</div>
+          <div class="music-row-artist">
+            {t.artist}
+            {t.album ? ` · ${t.album}` : t.source === "soundcloud" ? " · soundcloud" : ""}
+          </div>
+        </div>
+        <button
+          type="button"
+          class={`music-icon-btn${isLiked ? " is-liked" : ""}`}
+          title={isLiked ? "Remove from liked" : "Like"}
+          onClick={(e) => toggleLike(t, e)}
+        >
+          <i class={`fa-${isLiked ? "solid" : "regular"} fa-heart`}></i>
+        </button>
+        <div class="music-row-dur">{formatTime(t.duration)}</div>
+      </div>
+    );
+  };
 
   return (
     <div class={`music-stream-root${currentTrack ? " has-player" : ""}`}>
-      {/* Hidden native audio element & optional DRM widget fallback */}
+      {/* Audio engines */}
       <audio
         ref={audioRef}
         crossOrigin="anonymous"
@@ -695,48 +777,65 @@ export default function MusicStreamView() {
         />
       )}
 
-      {/* Clean Single-Row Toolbar */}
-      <div class="stream-toolbar">
-        <div class="stream-seg">
-          <button
-            type="button"
-            class={`stream-seg-btn${tab === "discover" ? " active" : ""}`}
-            onClick={() => setTab("discover")}
-          >
-            discover
-          </button>
-          <button
-            type="button"
-            class={`stream-seg-btn${tab === "liked" ? " active" : ""}`}
-            onClick={() => setTab("liked")}
-          >
-            liked ({liked.length})
-          </button>
-        </div>
-
-        {tab === "discover" && (
-          <>
-            <select
-              class="stream-select"
-              value={genre}
-              onChange={(e) => {
-                setGenre((e.currentTarget as HTMLSelectElement).value);
-                setActiveQuery("");
-                setSearchInput("");
-              }}
+      {/* Real Music Streaming App Shell */}
+      <div class={`music-app-shell${drawer !== "none" ? " has-drawer" : ""}`}>
+        {/* Left Navigation Sidebar */}
+        <aside class="music-sidebar">
+          <div class="music-nav-group">
+            <button
+              type="button"
+              class={`music-nav-item${view === "home" ? " active" : ""}`}
+              onClick={() => setView("home")}
             >
-              {GENRES.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.label}
-                </option>
-              ))}
-            </select>
+              <i class="fa-solid fa-house"></i>
+              <span>discover</span>
+            </button>
+            <button
+              type="button"
+              class={`music-nav-item${view === "liked" ? " active" : ""}`}
+              onClick={() => setView("liked")}
+            >
+              <i class="fa-solid fa-heart"></i>
+              <span>liked songs</span>
+              {liked.length > 0 && <span class="music-nav-badge">{liked.length}</span>}
+            </button>
+          </div>
 
+          <div class="music-nav-label">charts & genres</div>
+          <div class="music-nav-group music-genre-nav">
+            {SIDEBAR_GENRES.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                class={`music-nav-item${view === "genre" && activeGenre === g.id ? " active" : ""}`}
+                onClick={() => {
+                  setActiveGenre(g.id);
+                  setView("genre");
+                }}
+              >
+                <i class={`fa-solid ${g.icon}`}></i>
+                <span>{g.label}</span>
+              </button>
+            ))}
+          </div>
+        </aside>
+
+        {/* Main Content Pane */}
+        <main class="music-main">
+          {/* Sleek Dark Search Header */}
+          <div class="music-search-bar-row">
             <form
-              class="stream-search"
+              class="music-search-box"
               onSubmit={(e) => {
                 e.preventDefault();
-                setActiveQuery(searchInput.trim());
+                const q = searchInput.trim();
+                if (!q) {
+                  setActiveQuery("");
+                  setView("home");
+                  return;
+                }
+                setActiveQuery(q);
+                setView("search");
               }}
             >
               <i class="fa-solid fa-magnifying-glass"></i>
@@ -744,93 +843,245 @@ export default function MusicStreamView() {
                 type="text"
                 value={searchInput}
                 onInput={(e) => setSearchInput((e.currentTarget as HTMLInputElement).value)}
-                placeholder="search soundcloud tracks, artists, remixes..."
+                placeholder="search songs, artists, albums, or soundcloud remixes..."
               />
               {searchInput && (
                 <button
                   type="button"
-                  class="stream-clear-btn"
+                  class="music-search-clear"
                   onClick={() => {
                     setSearchInput("");
                     setActiveQuery("");
+                    if (view === "search") setView("home");
                   }}
                 >
                   <i class="fa-solid fa-xmark"></i>
                 </button>
               )}
             </form>
-          </>
-        )}
-      </div>
 
-      {error && <div class="stream-error">{error}</div>}
-      {playError && <div class="stream-error">{playError}</div>}
+            {view === "search" && (
+              <div class="stream-seg">
+                <button
+                  type="button"
+                  class={`stream-seg-btn${searchScope === "all" ? " active" : ""}`}
+                  onClick={() => setSearchScope("all")}
+                >
+                  all songs
+                </button>
+                <button
+                  type="button"
+                  class={`stream-seg-btn${searchScope === "soundcloud" ? " active" : ""}`}
+                  onClick={() => setSearchScope("soundcloud")}
+                >
+                  soundcloud only
+                </button>
+              </div>
+            )}
+          </div>
 
-      {/* Main Content + Optional Side Drawer (Lyrics / EQ / Queue) */}
-      <div class={`music-workspace${drawer !== "none" ? " has-drawer" : ""}`}>
-        <div class="music-catalog-pane">
-          {tab === "liked" && liked.length === 0 ? (
-            <div class="music-empty">
-              <i class="fa-regular fa-heart"></i>
-              <div>no liked tracks yet — tap the heart on any song to save it here.</div>
-            </div>
-          ) : (
-            <div class="music-grid">
-              {displayedTracks.map((t) => {
-                const isCurrent = currentTrack?.id === t.id;
-                const isLiked = likedIds.has(t.id);
-                return (
-                  <div
-                    key={t.id}
-                    class={`music-card${isCurrent ? " is-active" : ""}`}
-                    onClick={() => {
-                      if (isCurrent) togglePlayPause();
-                      else void playTrack(t, true);
-                    }}
-                  >
-                    <div class="music-art">
-                      {t.artwork ? (
-                        <img src={t.artwork} alt={t.title} loading="lazy" />
-                      ) : (
-                        <div class="stream-poster-fallback">
-                          <i class="fa-solid fa-music"></i>
-                        </div>
-                      )}
-                      {t.duration > 0 && <span class="music-dur-badge">{formatTime(t.duration)}</span>}
-                      {t.isPreview && <span class="music-preview-badge">preview</span>}
-                      <button
-                        type="button"
-                        class={`music-like-btn${isLiked ? " is-liked" : ""}`}
-                        title={isLiked ? "Remove from Liked" : "Save to Liked"}
-                        onClick={(e) => toggleLike(t, e)}
-                      >
-                        <i class={`fa-${isLiked ? "solid" : "regular"} fa-heart`}></i>
-                      </button>
-                      <div class="stream-poster-hover">
-                        <i class={`fa-solid ${isCurrent && isPlaying ? "fa-pause" : "fa-play"}`}></i>
+          {error && <div class="stream-error">{error}</div>}
+          {playError && <div class="stream-error">{playError}</div>}
+
+          {/* VIEW 1: DISCOVER HOME (REAL CHARTS & SHELVES) */}
+          {view === "home" && (
+            <div class="music-home">
+              {heroTrack && (
+                <div class="music-hero">
+                  {heroTrack.artwork && (
+                    <div
+                      class="music-hero-bg"
+                      style={{ backgroundImage: `url("${heroTrack.artwork}")` }}
+                    />
+                  )}
+                  <div class="music-hero-inner">
+                    {heroTrack.artwork && <img class="music-hero-art" src={heroTrack.artwork} alt={heroTrack.title} />}
+                    <div class="music-hero-meta">
+                      <div class="music-hero-kicker">#1 on top charts</div>
+                      <h2 class="music-hero-title">{heroTrack.title}</h2>
+                      <div class="music-hero-artist">
+                        {heroTrack.artist}
+                        {heroTrack.album ? ` · ${heroTrack.album}` : ""}
                       </div>
-                    </div>
-                    <div class="stream-card-meta">
-                      <div class="stream-card-title" title={t.title}>
-                        {t.title}
-                      </div>
-                      <div class="stream-card-sub">
-                        {t.artist}
-                        {t.plays ? ` · ${formatPlays(t.plays)}` : ""}
+                      <div class="music-hero-actions">
+                        <button
+                          type="button"
+                          class="music-hero-play"
+                          onClick={() => void playTrack(heroTrack, true, shelves[0]?.items?.slice(1))}
+                        >
+                          <i class="fa-solid fa-play"></i>
+                          <span>play now</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="music-hero-secondary"
+                          onClick={() => {
+                            setActiveGenre("trending");
+                            setView("genre");
+                          }}
+                        >
+                          view top 30
+                        </button>
                       </div>
                     </div>
                   </div>
-                );
-              })}
+                </div>
+              )}
+
+              {loading && shelves.length === 0 && <div class="stream-muted">loading top charts...</div>}
+
+              {shelves.map((shelf) => (
+                <section key={shelf.id} class="music-shelf">
+                  <div class="music-shelf-head">
+                    <h3>{shelf.title}</h3>
+                    <button
+                      type="button"
+                      class="music-shelf-more"
+                      onClick={() => {
+                        setActiveGenre(shelf.id);
+                        setView("genre");
+                      }}
+                    >
+                      see all
+                    </button>
+                  </div>
+                  <div class="music-shelf-row">
+                    {shelf.items.slice(0, 12).map((t, idx) => {
+                      const isCurrent = String(currentTrack?.id) === String(t.id);
+                      const isLiked = likedIds.has(String(t.id));
+                      return (
+                        <div
+                          key={`${shelf.id}-${t.id}`}
+                          class={`music-card${isCurrent ? " is-active" : ""}`}
+                          onClick={() => {
+                            if (isCurrent) togglePlayPause();
+                            else void playTrack(t, true, shelf.items.slice(idx + 1));
+                          }}
+                        >
+                          <div class="music-art">
+                            {t.artwork ? (
+                              <img src={t.artwork} alt={t.title} loading="lazy" />
+                            ) : (
+                              <div class="stream-poster-fallback">
+                                <i class="fa-solid fa-music"></i>
+                              </div>
+                            )}
+                            <span class="music-dur-badge">{formatTime(t.duration)}</span>
+                            <button
+                              type="button"
+                              class={`music-like-btn${isLiked ? " is-liked" : ""}`}
+                              title={isLiked ? "Unlike" : "Like"}
+                              onClick={(e) => toggleLike(t, e)}
+                            >
+                              <i class={`fa-${isLiked ? "solid" : "regular"} fa-heart`}></i>
+                            </button>
+                            <div class="stream-poster-hover">
+                              <i class={`fa-solid ${isCurrent && isPlaying ? "fa-pause" : "fa-play"}`}></i>
+                            </div>
+                          </div>
+                          <div class="stream-card-meta">
+                            <div class="stream-card-title" title={t.title}>
+                              {t.title}
+                            </div>
+                            <div class="stream-card-sub">{t.artist}</div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
             </div>
           )}
 
-          {loading && <div class="stream-muted">loading soundcloud tracks...</div>}
-        </div>
+          {/* VIEW 2: GENRE CHART LIST */}
+          {view === "genre" && (
+            <div class="music-list-view">
+              <div class="music-list-header">
+                <h2>{activeGenreObj?.label || activeGenre}</h2>
+                {genreTracks.length > 0 && (
+                  <button
+                    type="button"
+                    class="music-hero-play"
+                    onClick={() => void playTrack(genreTracks[0], true, genreTracks.slice(1))}
+                  >
+                    <i class="fa-solid fa-play"></i>
+                    <span>play all</span>
+                  </button>
+                )}
+              </div>
+              {loading ? (
+                <div class="stream-muted">loading tracks...</div>
+              ) : (
+                <div class="music-rows">{genreTracks.map((t, idx) => renderTrackRow(t, idx, genreTracks))}</div>
+              )}
+            </div>
+          )}
 
-        {/* BetterSoundCloud-Inspired Drawer (Synced Lyrics / Equalizer / Queue) */}
+          {/* VIEW 3: LIKED SONGS */}
+          {view === "liked" && (
+            <div class="music-list-view">
+              <div class="music-list-header">
+                <h2>liked songs</h2>
+                {liked.length > 0 && (
+                  <button
+                    type="button"
+                    class="music-hero-play"
+                    onClick={() => void playTrack(liked[0], true, liked.slice(1))}
+                  >
+                    <i class="fa-solid fa-play"></i>
+                    <span>play all</span>
+                  </button>
+                )}
+              </div>
+              {liked.length === 0 ? (
+                <div class="music-empty">
+                  <i class="fa-regular fa-heart"></i>
+                  <div>no liked songs yet — tap the heart on any track to build your library.</div>
+                </div>
+              ) : (
+                <div class="music-rows">{liked.map((t, idx) => renderTrackRow(t, idx, liked))}</div>
+              )}
+            </div>
+          )}
+
+          {/* VIEW 4: SEARCH RESULTS (REAL SONGS + SOUNDCLOUD) */}
+          {view === "search" && (
+            <div class="music-list-view">
+              <div class="music-list-header">
+                <h2>results for "{activeQuery}"</h2>
+              </div>
+              {loading ? (
+                <div class="stream-muted">searching songs & soundcloud...</div>
+              ) : searchTracks.length === 0 && searchScTracks.length === 0 ? (
+                <div class="music-empty">
+                  <i class="fa-solid fa-magnifying-glass"></i>
+                  <div>no playable full tracks found for "{activeQuery}".</div>
+                </div>
+              ) : (
+                <>
+                  {searchTracks.length > 0 && (
+                    <div class="music-rows">{searchTracks.map((t, idx) => renderTrackRow(t, idx, searchTracks))}</div>
+                  )}
+                  {searchScope === "all" && searchScTracks.length > 0 && (
+                    <div class="music-sc-section">
+                      <div class="music-shelf-head">
+                        <h3>more on soundcloud (remixes & uploads)</h3>
+                      </div>
+                      <div class="music-rows">
+                        {searchScTracks.slice(0, 12).map((t, idx) => renderTrackRow(t, idx, searchScTracks))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </main>
+
+        {/* Optional Side Drawer (Synced Lyrics / EQ / Queue) */}
         {drawer !== "none" && (
-          <div class="music-drawer">
+          <aside class="music-drawer">
             <div class="music-drawer-head">
               <div class="music-drawer-tabs">
                 <button
@@ -863,9 +1114,9 @@ export default function MusicStreamView() {
             {drawer === "lyrics" && (
               <div class="music-lyrics-body">
                 {!currentTrack ? (
-                  <div class="stream-muted">play a track to see synced lyrics.</div>
+                  <div class="stream-muted">play a song to see synced lyrics.</div>
                 ) : lyricsLoading ? (
-                  <div class="stream-muted">finding lyrics via lrclib...</div>
+                  <div class="stream-muted">finding lyrics...</div>
                 ) : syncedLyrics.length > 0 ? (
                   <div class="music-lyrics-list">
                     {syncedLyrics.map((line, idx) => (
@@ -890,11 +1141,6 @@ export default function MusicStreamView() {
 
             {drawer === "eq" && (
               <div class="music-eq-body">
-                {playbackMode === "widget" && (
-                  <div class="music-eq-note">
-                    this protected track uses soundcloud's drm engine — eq & speed apply to standard tracks.
-                  </div>
-                )}
                 <div class="music-eq-presets">
                   {(Object.keys(EQ_PRESETS) as EqPresetKey[]).map((key) => (
                     <button
@@ -962,7 +1208,7 @@ export default function MusicStreamView() {
             {drawer === "queue" && (
               <div class="music-queue-body">
                 {queue.length === 0 ? (
-                  <div class="stream-muted">up next tracks auto-fill from soundcloud radio when you play a song.</div>
+                  <div class="stream-muted">up next tracks auto-fill when you play a song.</div>
                 ) : (
                   queue.map((qt, idx) => (
                     <div
@@ -990,11 +1236,11 @@ export default function MusicStreamView() {
                 )}
               </div>
             )}
-          </div>
+          </aside>
         )}
       </div>
 
-      {/* Docked Operation Cookie Themed Music Player Bar */}
+      {/* Docked Bottom Player Bar */}
       {currentTrack && (
         <div class="music-player-bar">
           <div class="music-player-left">
@@ -1016,11 +1262,11 @@ export default function MusicStreamView() {
             </div>
             <button
               type="button"
-              class={`music-icon-btn${likedIds.has(currentTrack.id) ? " is-liked" : ""}`}
+              class={`music-icon-btn${likedIds.has(String(currentTrack.id)) ? " is-liked" : ""}`}
               title="Like track"
               onClick={() => toggleLike(currentTrack)}
             >
-              <i class={`fa-${likedIds.has(currentTrack.id) ? "solid" : "regular"} fa-heart`}></i>
+              <i class={`fa-${likedIds.has(String(currentTrack.id)) ? "solid" : "regular"} fa-heart`}></i>
             </button>
           </div>
 
@@ -1068,7 +1314,7 @@ export default function MusicStreamView() {
           </div>
 
           <div class="music-player-right">
-            <canvas ref={canvasRef} width={112} height={28} class="music-viz-canvas" title="Live audio visualizer" />
+            <canvas ref={canvasRef} width={96} height={26} class="music-viz-canvas" title="Live audio visualizer" />
             <button
               type="button"
               class={`music-icon-btn${drawer === "lyrics" ? " active" : ""}`}

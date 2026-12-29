@@ -23003,7 +23003,7 @@ app.get("/api/stream/tv/:id", async (req, res) => {
 });
 
 
-// ── Music Streaming (SoundCloud API v2 pass-through + LRCLIB Synced Lyrics) ──
+// ── Music Streaming (Real Charts + SoundCloud Full-Track Pass-Through + LRCLIB) ──
 // No audio files are stored or hosted — streams pass through in real time.
 let scClientIdCache = { id: "", fetchedAt: 0 };
 const SC_CLIENT_ID_TTL_MS = 6 * 60 * 60 * 1000;
@@ -23068,120 +23068,261 @@ function isAllowedSoundCloudMediaHost(urlStr) {
   }
 }
 
+function pickFullUnencryptedTranscoding(track) {
+  const transcodings = Array.isArray(track?.media?.transcodings) ? track.media.transcodings : [];
+  return (
+    transcodings.find((x) => !x.snipped && x.format?.protocol === "progressive") ||
+    transcodings.find((x) => !x.snipped && x.format?.protocol === "hls" && x.preset === "aac_160k") ||
+    transcodings.find((x) => !x.snipped && x.format?.protocol === "hls" && /mpeg|mp3/i.test(x.format?.mime_type || "")) ||
+    transcodings.find((x) => !x.snipped && x.format?.protocol === "hls") ||
+    null
+  );
+}
+
 function normalizeScTrack(t) {
   if (!t || t.kind !== "track" || !t.id || t.policy === "BLOCK") return null;
   const transcodings = Array.isArray(t.media?.transcodings) ? t.media.transcodings : [];
-  const hasDirectUnencrypted = transcodings.some(
-    (tr) => !tr.snipped && (tr.format?.protocol === "progressive" || tr.format?.protocol === "hls"),
+  const fullTr = pickFullUnencryptedTranscoding(t);
+  const durSec = Math.round(Number(t.duration || 0) / 1000);
+  const isSnipped = Boolean(
+    t.policy === "SNIP" ||
+      (transcodings.length > 0 && transcodings.every((tr) => tr.snipped)) ||
+      (durSec > 0 && durSec <= 32 && t.monetization_model === "SUB_HIGH_TIER"),
   );
-  const allSnipped = transcodings.length > 0 && transcodings.every((tr) => tr.snipped);
   const rawArt = t.artwork_url || t.user?.avatar_url || "";
   const artwork = rawArt ? rawArt.replace(/-large\./i, "-t500x500.") : "";
   return {
-    id: Number(t.id),
+    id: String(t.id),
+    scId: Number(t.id),
+    source: "soundcloud",
     title: String(t.title || "Untitled Track").trim(),
     artist: String(t.user?.username || "Unknown Artist").trim(),
-    artistAvatar: t.user?.avatar_url || "",
+    album: "",
     artwork,
-    duration: Math.round(Number(t.duration || 0) / 1000),
+    duration: durSec,
     genre: String(t.genre || "").trim(),
     plays: Number(t.playback_count || 0),
-    likes: Number(t.likes_count || 0),
     permalinkUrl: String(t.permalink_url || ""),
-    isPreview: Boolean(t.policy === "SNIP" || allSnipped),
-    isDrmOnly: !hasDirectUnencrypted && transcodings.length > 0,
+    isPreview: isSnipped,
+    hasDirectFull: Boolean(fullTr),
   };
 }
 
-const SC_GENRE_QUERIES = {
-  trending: "top hits 2025 remix",
-  "hip-hop": "hip hop rap type beat",
-  lofi: "lofi chill beats study",
-  electronic: "electronic edm house",
-  pop: "pop hits vocal",
-  rnb: "r&b soul chill",
-  phonk: "drift phonk brazilian",
-  rock: "indie rock alternative",
-  anime: "anime ost opening remix",
+function normalizeDeezerTrack(t) {
+  if (!t || !t.id || !t.title) return null;
+  const artwork =
+    t.album?.cover_xl ||
+    t.album?.cover_big ||
+    t.album?.cover_medium ||
+    t.artist?.picture_big ||
+    "";
+  return {
+    id: `dz_${t.id}`,
+    scId: null,
+    source: "chart",
+    title: String(t.title_short || t.title || "").trim(),
+    artist: String(t.artist?.name || "Unknown Artist").trim(),
+    album: String(t.album?.title || "").trim(),
+    artwork,
+    duration: Number(t.duration || 0),
+    genre: "",
+    plays: Number(t.rank || 0),
+    permalinkUrl: "",
+    isPreview: false,
+    hasDirectFull: true,
+  };
+}
+
+const DEEZER_GENRE_CHARTS = {
+  trending: 0,
+  "hip-hop": 116,
+  pop: 132,
+  rnb: 165,
+  electronic: 106,
+  rock: 152,
+  alternative: 85,
 };
 
-app.get("/api/music/discover", async (req, res) => {
-  const genre = String(req.query.genre || "trending").toLowerCase().trim();
-  const q = SC_GENRE_QUERIES[genre] || SC_GENRE_QUERIES.trending;
-  const cacheKey = `sc:discover:${genre}`;
+async function fetchDeezerChart(genreKey, limit = 24) {
+  const gid = DEEZER_GENRE_CHARTS[genreKey] ?? 0;
+  const cacheKey = `dz:chart:${gid}:${limit}`;
+  const hit = streamCatalogCache.get(cacheKey);
+  if (hit) return hit;
+  const r = await fetch(`https://api.deezer.com/chart/${gid}/tracks?limit=${limit}`, {
+    headers: { "User-Agent": "OperationCookie/3.6" },
+    signal: AbortSignal.timeout(9000),
+  });
+  if (!r.ok) return [];
+  const d = await r.json();
+  const seen = new Set();
+  const out = [];
+  for (const raw of d?.data || []) {
+    const t = normalizeDeezerTrack(raw);
+    if (!t || t.duration < 45) continue;
+    const dedup = `${t.title.toLowerCase()}|${t.artist.toLowerCase()}`;
+    if (seen.has(dedup)) continue;
+    seen.add(dedup);
+    out.push(t);
+  }
+  streamCatalogCache.set(cacheKey, out);
+  return out;
+}
+
+// Main Discover Home (real mainstream charts across genres)
+app.get("/api/music/home", async (_req, res) => {
+  const cacheKey = "music:home:v2";
   const hit = streamCatalogCache.get(cacheKey);
   if (hit) return res.json(hit);
 
   try {
-    const { r } = await scApiFetch(`/search/tracks?q=${encodeURIComponent(q)}&limit=36`);
-    if (!r.ok) return res.status(502).json({ ok: false, error: `SoundCloud error (${r.status})`, items: [] });
+    const [topCharts, hipHop, pop, rnb, electronic] = await Promise.all([
+      fetchDeezerChart("trending", 20).catch(() => []),
+      fetchDeezerChart("hip-hop", 15).catch(() => []),
+      fetchDeezerChart("pop", 15).catch(() => []),
+      fetchDeezerChart("rnb", 15).catch(() => []),
+      fetchDeezerChart("electronic", 15).catch(() => []),
+    ]);
+    const payload = {
+      ok: true,
+      shelves: [
+        { id: "trending", title: "top charts", items: topCharts },
+        { id: "hip-hop", title: "hip-hop & rap", items: hipHop },
+        { id: "pop", title: "pop hits", items: pop },
+        { id: "rnb", title: "r&b & soul", items: rnb },
+        { id: "electronic", title: "electronic & dance", items: electronic },
+      ].filter((s) => s.items.length > 0),
+    };
+    streamCatalogCache.set(cacheKey, payload);
+    return res.json(payload);
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: err?.message || "Failed to load charts", shelves: [] });
+  }
+});
+
+app.get("/api/music/discover", async (req, res) => {
+  const genre = String(req.query.genre || "trending").toLowerCase().trim();
+  try {
+    if (genre in DEEZER_GENRE_CHARTS) {
+      const items = await fetchDeezerChart(genre, 30);
+      return res.json({ ok: true, genre, items });
+    }
+    // SoundCloud-native genres (lofi, phonk, anime) — filter out 30s previews
+    const SC_EXTRA = {
+      lofi: "lofi chill beats study full",
+      phonk: "drift phonk brazilian",
+      anime: "anime opening ost full",
+    };
+    const q = SC_EXTRA[genre] || genre;
+    const cacheKey = `sc:discover2:${genre}`;
+    const hit = streamCatalogCache.get(cacheKey);
+    if (hit) return res.json(hit);
+    const { r } = await scApiFetch(`/search/tracks?q=${encodeURIComponent(q)}&limit=40`);
+    if (!r.ok) return res.json({ ok: true, genre, items: [] });
     const data = await r.json();
     const seen = new Set();
     const items = [];
     for (const raw of data?.collection || []) {
       const t = normalizeScTrack(raw);
-      if (!t || seen.has(t.id) || t.duration < 25) continue;
+      if (!t || t.isPreview || !t.hasDirectFull || t.duration < 50 || seen.has(t.id)) continue;
       seen.add(t.id);
       items.push(t);
     }
-    // Prefer full unencrypted tracks first for native EQ/Visualizer, then DRM tracks, then previews
-    items.sort((a, b) => {
-      const rank = (x) => (x.isPreview ? 2 : x.isDrmOnly ? 1 : 0);
-      const diff = rank(a) - rank(b);
-      if (diff !== 0) return diff;
-      return (b.plays || 0) - (a.plays || 0);
-    });
+    items.sort((a, b) => (b.plays || 0) - (a.plays || 0));
     const payload = { ok: true, genre, items: items.slice(0, 30) };
     streamCatalogCache.set(cacheKey, payload);
     return res.json(payload);
   } catch (err) {
-    return res.status(502).json({ ok: false, error: err?.message || "Failed to load SoundCloud tracks", items: [] });
+    return res.status(502).json({ ok: false, error: err?.message || "Failed to load music", items: [] });
   }
 });
 
 app.get("/api/music/search", async (req, res) => {
   const q = String(req.query.q || "").trim();
-  if (!q) return res.json({ ok: true, items: [] });
-  const cacheKey = `sc:search:${q.toLowerCase()}`;
+  const mode = String(req.query.mode || "all").toLowerCase();
+  if (!q) return res.json({ ok: true, items: [], scItems: [] });
+  const cacheKey = `music:search2:${mode}:${q.toLowerCase()}`;
   const hit = streamCatalogCache.get(cacheKey);
   if (hit) return res.json(hit);
 
   try {
-    const { r } = await scApiFetch(`/search/tracks?q=${encodeURIComponent(q)}&limit=36`);
-    if (!r.ok) return res.status(502).json({ ok: false, error: `SoundCloud search failed (${r.status})`, items: [] });
-    const data = await r.json();
-    const seen = new Set();
-    const items = [];
-    for (const raw of data?.collection || []) {
-      const t = normalizeScTrack(raw);
-      if (!t || seen.has(t.id)) continue;
-      seen.add(t.id);
-      items.push(t);
-    }
-    const payload = { ok: true, items: items.slice(0, 30) };
+    const [dzList, scList] = await Promise.all([
+      mode === "soundcloud"
+        ? Promise.resolve([])
+        : fetch(`https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=18`, {
+            headers: { "User-Agent": "OperationCookie/3.6" },
+            signal: AbortSignal.timeout(8000),
+          })
+            .then((r) => (r.ok ? r.json() : { data: [] }))
+            .then((d) => {
+              const seen = new Set();
+              const out = [];
+              for (const raw of d?.data || []) {
+                const t = normalizeDeezerTrack(raw);
+                if (!t || t.duration < 40) continue;
+                const k = `${t.title.toLowerCase()}|:${t.artist.toLowerCase()}`;
+                if (seen.has(k)) continue;
+                seen.add(k);
+                out.push(t);
+              }
+              return out;
+            })
+            .catch(() => []),
+      scApiFetch(`/search/tracks?q=${encodeURIComponent(q)}&limit=36`)
+        .then(async ({ r }) => {
+          if (!r.ok) return [];
+          const data = await r.json();
+          const seen = new Set();
+          const out = [];
+          for (const raw of data?.collection || []) {
+            const t = normalizeScTrack(raw);
+            // Never return 30-second Go+ SNIP previews in search results!
+            if (!t || t.isPreview || !t.hasDirectFull || t.duration < 40 || seen.has(t.id)) continue;
+            seen.add(t.id);
+            out.push(t);
+          }
+          return out.slice(0, 24);
+        })
+        .catch(() => []),
+    ]);
+
+    const payload = {
+      ok: true,
+      items: mode === "soundcloud" ? scList : dzList.length > 0 ? dzList : scList,
+      scItems: scList,
+    };
     streamCatalogCache.set(cacheKey, payload);
     return res.json(payload);
   } catch (err) {
-    return res.status(502).json({ ok: false, error: err?.message || "Search failed", items: [] });
+    return res.status(502).json({ ok: false, error: err?.message || "Search failed", items: [], scItems: [] });
   }
 });
 
 app.get("/api/music/related/:id", async (req, res) => {
-  const id = parseInt(String(req.params.id || ""), 10);
+  const rawId = String(req.params.id || "");
+  if (rawId.startsWith("dz_")) {
+    // Return top chart tracks as radio queue for chart songs
+    try {
+      const items = await fetchDeezerChart("trending", 20);
+      return res.json({ ok: true, items: items.filter((x) => x.id !== rawId).slice(0, 12) });
+    } catch {
+      return res.json({ ok: true, items: [] });
+    }
+  }
+  const id = parseInt(rawId, 10);
   if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ ok: false, items: [] });
-  const cacheKey = `sc:related:${id}`;
+  const cacheKey = `sc:related2:${id}`;
   const hit = streamCatalogCache.get(cacheKey);
   if (hit) return res.json(hit);
 
   try {
-    const { r } = await scApiFetch(`/tracks/${id}/related?limit=15`);
+    const { r } = await scApiFetch(`/tracks/${id}/related?limit=18`);
     if (!r.ok) return res.json({ ok: true, items: [] });
     const data = await r.json();
     const items = [];
-    const seen = new Set([id]);
+    const seen = new Set([String(id)]);
     for (const raw of data?.collection || []) {
       const t = normalizeScTrack(raw);
-      if (!t || seen.has(t.id) || t.isPreview) continue;
+      if (!t || seen.has(t.id) || t.isPreview || !t.hasDirectFull || t.duration < 45) continue;
       seen.add(t.id);
       items.push(t);
     }
@@ -23193,77 +23334,166 @@ app.get("/api/music/related/:id", async (req, res) => {
   }
 });
 
-app.get("/api/music/stream/:id", async (req, res) => {
-  const id = parseInt(String(req.params.id || ""), 10);
-  if (!Number.isFinite(id) || id <= 0) {
-    return res.status(400).json({ ok: false, error: "Invalid track id" });
-  }
-  try {
-    const { r, cid } = await scApiFetch(`/tracks/${id}`);
-    if (!r.ok) return res.status(502).json({ ok: false, error: `Track lookup failed (${r.status})` });
-    const track = await r.json();
-    const transcodings = Array.isArray(track?.media?.transcodings) ? track.media.transcodings : [];
+async function resolveSoundCloudTranscodingToResponse(track, cid) {
+  const pick = pickFullUnencryptedTranscoding(track);
+  if (!pick || !pick.url) return null;
+  const authParam = track.track_authorization
+    ? `&track_authorization=${encodeURIComponent(track.track_authorization)}`
+    : "";
+  const resolveRes = await fetch(`${pick.url}?client_id=${encodeURIComponent(cid)}${authParam}`, {
+    headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!resolveRes.ok) return null;
+  const resolved = await resolveRes.json();
+  const mediaUrl = String(resolved?.url || "");
+  if (!mediaUrl || !isAllowedSoundCloudMediaHost(mediaUrl)) return null;
 
-    // Prefer unencrypted full streams: progressive MP3 -> HLS AAC 160k -> HLS MP3 -> any unencrypted HLS
-    const pick =
-      transcodings.find((x) => !x.snipped && x.format?.protocol === "progressive") ||
-      transcodings.find((x) => !x.snipped && x.format?.protocol === "hls" && x.preset === "aac_160k") ||
-      transcodings.find((x) => !x.snipped && x.format?.protocol === "hls" && /mpeg|mp3/i.test(x.format?.mime_type || "")) ||
-      transcodings.find((x) => !x.snipped && x.format?.protocol === "hls") ||
-      transcodings.find((x) => x.format?.protocol === "progressive") ||
-      transcodings.find((x) => x.format?.protocol === "hls");
-
-    if (!pick || !pick.url) {
-      // DRM-only track (Widevine/FairPlay) — play seamlessly via hidden official SoundCloud Widget API
-      return res.json({
-        ok: true,
-        mode: "widget",
-        trackId: id,
-        permalinkUrl: track?.permalink_url || `https://api.soundcloud.com/tracks/${id}`,
-      });
-    }
-
-    const authParam = track.track_authorization ? `&track_authorization=${encodeURIComponent(track.track_authorization)}` : "";
-    const resolveRes = await fetch(`${pick.url}?client_id=${encodeURIComponent(cid)}${authParam}`, {
-      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!resolveRes.ok) {
-      return res.json({
-        ok: true,
-        mode: "widget",
-        trackId: id,
-        permalinkUrl: track?.permalink_url || `https://api.soundcloud.com/tracks/${id}`,
-      });
-    }
-    const resolved = await resolveRes.json();
-    const mediaUrl = String(resolved?.url || "");
-    if (!mediaUrl || !isAllowedSoundCloudMediaHost(mediaUrl)) {
-      return res.json({
-        ok: true,
-        mode: "widget",
-        trackId: id,
-        permalinkUrl: track?.permalink_url || `https://api.soundcloud.com/tracks/${id}`,
-      });
-    }
-
-    if (pick.format?.protocol === "progressive") {
-      return res.json({
-        ok: true,
-        mode: "audio",
-        url: `/api/music/relay?u=${encodeURIComponent(mediaUrl)}`,
-        mime: pick.format?.mime_type || "audio/mpeg",
-      });
-    }
-
-    return res.json({
+  if (pick.format?.protocol === "progressive") {
+    return {
       ok: true,
-      mode: "hls",
-      url: `/api/music/hls?u=${encodeURIComponent(mediaUrl)}`,
-      mime: pick.format?.mime_type || "application/vnd.apple.mpegurl",
-    });
+      mode: "audio",
+      url: `/api/music/relay?u=${encodeURIComponent(mediaUrl)}`,
+      mime: pick.format?.mime_type || "audio/mpeg",
+      duration: Math.round(Number(track.duration || 0) / 1000),
+    };
+  }
+  return {
+    ok: true,
+    mode: "hls",
+    url: `/api/music/hls?u=${encodeURIComponent(mediaUrl)}`,
+    mime: pick.format?.mime_type || "application/vnd.apple.mpegurl",
+    duration: Math.round(Number(track.duration || 0) / 1000),
+  };
+}
+
+async function findBestFullSoundCloudMatch(title, artist, expectedDurationSec = 0) {
+  const cleanTitle = String(title || "")
+    .replace(/\s*[\(\[](?:feat\.?|ft\.?|with|remaster|deluxe|explicit|clean|official)[^\)\]]*[\)\]]/gi, "")
+    .trim();
+  const cleanArtist = String(artist || "").trim();
+  const q = `${cleanTitle} ${cleanArtist}`.trim();
+  if (!q) return null;
+
+  const { r, cid } = await scApiFetch(`/search/tracks?q=${encodeURIComponent(q)}&limit=25`);
+  if (!r.ok) return null;
+  const data = await r.json();
+  const titleLower = cleanTitle.toLowerCase();
+  const artistLower = cleanArtist.toLowerCase();
+  const wantsRemixOrCover = /remix|slowed|reverb|sped up|nightcore|cover|karaoke|instrumental|type beat/i.test(q);
+
+  let bestTrack = null;
+  let bestScore = -1e9;
+
+  for (const raw of data?.collection || []) {
+    if (!raw || raw.kind !== "track" || raw.policy === "BLOCK" || raw.policy === "SNIP") continue;
+    const tr = pickFullUnencryptedTranscoding(raw);
+    if (!tr) continue;
+    const dur = Math.round(Number(raw.duration || 0) / 1000);
+    if (dur < 55) continue; // skip snippets/intros
+
+    const tLow = String(raw.title || "").toLowerCase();
+    const uLow = String(raw.user?.username || "").toLowerCase();
+    let score = 0;
+
+    if (tLow.includes(titleLower)) score += 60;
+    if (artistLower && (tLow.includes(artistLower) || uLow.includes(artistLower))) score += 45;
+    if (expectedDurationSec > 45) {
+      const diff = Math.abs(dur - expectedDurationSec);
+      if (diff <= 8) score += 55;
+      else if (diff <= 20) score += 30;
+      else if (diff <= 45) score += 10;
+      else score -= Math.min(50, diff / 4);
+    }
+    if (!wantsRemixOrCover) {
+      if (/karaoke|instrumental|8d audio|cover by|piano cover|guitar cover|nightcore|sped up|slowed|reverb|type beat/i.test(tLow)) {
+        score -= 80;
+      }
+      if (/remix|mashup|edit|flip|bootleg/i.test(tLow)) {
+        score -= 35;
+      }
+    }
+    score += Math.min(25, Math.log10(Math.max(10, Number(raw.playback_count || 10))) * 4);
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestTrack = raw;
+    }
+  }
+
+  if (!bestTrack) return null;
+  return await resolveSoundCloudTranscodingToResponse(bestTrack, cid);
+}
+
+app.get("/api/music/play", async (req, res) => {
+  const rawId = String(req.query.id || "").trim();
+  const title = String(req.query.title || "").trim();
+  const artist = String(req.query.artist || "").trim();
+  const expectedDur = Number(req.query.duration || 0);
+
+  try {
+    // 1. If a direct numeric SoundCloud track ID was passed, try its direct full stream first
+    if (/^\d+$/.test(rawId)) {
+      const { r, cid } = await scApiFetch(`/tracks/${rawId}`);
+      if (r.ok) {
+        const track = await r.json();
+        const dur = Math.round(Number(track?.duration || 0) / 1000);
+        if (track?.policy !== "SNIP" && dur > 35) {
+          const direct = await resolveSoundCloudTranscodingToResponse(track, cid);
+          if (direct) return res.json(direct);
+        }
+        // If it was a 30s Go+ SNIP preview or DRM-only, fall through to full-length SoundCloud match!
+        const fallback = await findBestFullSoundCloudMatch(
+          title || track?.title,
+          artist || track?.user?.username,
+          expectedDur || dur,
+        );
+        if (fallback) return res.json(fallback);
+        return res.json({
+          ok: true,
+          mode: "widget",
+          trackId: Number(rawId),
+          permalinkUrl: track?.permalink_url || `https://api.soundcloud.com/tracks/${rawId}`,
+        });
+      }
+    }
+
+    // 2. Chart / Deezer track -> find full-length unencrypted SoundCloud stream
+    const matched = await findBestFullSoundCloudMatch(title, artist, expectedDur);
+    if (matched) return res.json(matched);
+
+    return res.status(404).json({ ok: false, error: "Could not find a full playable stream for this song" });
   } catch (err) {
     return res.status(502).json({ ok: false, error: err?.message || "Failed to resolve audio stream" });
+  }
+});
+
+// Keep legacy /api/music/stream/:id working seamlessly too
+app.get("/api/music/stream/:id", async (req, res) => {
+  const id = String(req.params.id || "");
+  req.query.id = id;
+  const title = String(req.query.title || "");
+  const artist = String(req.query.artist || "");
+  const expectedDur = Number(req.query.duration || 0);
+  try {
+    if (/^\d+$/.test(id)) {
+      const { r, cid } = await scApiFetch(`/tracks/${id}`);
+      if (r.ok) {
+        const track = await r.json();
+        const dur = Math.round(Number(track?.duration || 0) / 1000);
+        if (track?.policy !== "SNIP" && dur > 35) {
+          const direct = await resolveSoundCloudTranscodingToResponse(track, cid);
+          if (direct) return res.json(direct);
+        }
+        const fallback = await findBestFullSoundCloudMatch(title || track?.title, artist || track?.user?.username, expectedDur);
+        if (fallback) return res.json(fallback);
+      }
+    }
+    const matched = await findBestFullSoundCloudMatch(title, artist, expectedDur);
+    if (matched) return res.json(matched);
+    return res.status(404).json({ ok: false, error: "No full stream found" });
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: err?.message || "Stream error" });
   }
 });
 
@@ -23298,7 +23528,7 @@ app.get("/api/music/hls", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Access-Control-Allow-Origin", "*");
     return res.send(rewritten);
-  } catch (err) {
+  } catch {
     return res.status(502).send("HLS relay failed");
   }
 });
@@ -23359,7 +23589,6 @@ app.get("/api/music/lyrics", async (req, res) => {
     .replace(/\s*(?:feat\.?|ft\.?)\s+[^-–—]+$/i, "")
     .trim();
 
-  // If SoundCloud title is "Artist - Song", split it cleanly
   let searchArtist = rawArtist;
   let searchTitle = cleanTitle;
   const dashSplit = cleanTitle.match(/^(.+?)\s*[-–—]\s*(.+)$/);
@@ -23386,7 +23615,6 @@ app.get("/api/music/lyrics", async (req, res) => {
       streamCatalogCache.set(cacheKey, empty);
       return res.json(empty);
     }
-    // Prefer synced lyrics closest to track duration
     const scored = list
       .filter((x) => x && (x.syncedLyrics || x.plainLyrics))
       .sort((a, b) => {

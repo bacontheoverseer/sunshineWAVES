@@ -3574,6 +3574,7 @@ export default function ChatModal() {
 
   useEffect(() => {
     if (!isOpen) {
+      stopPickerSnippetAudio(true);
       setShowCameraModal(false);
       setShowPartnersPopover(false);
       setLightboxImage(null);
