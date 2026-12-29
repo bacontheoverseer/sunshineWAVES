@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 
 export type StreamSection = "movies" | "anime" | "manga";
 
@@ -14,6 +14,13 @@ interface MediaCardItem {
   status?: string;
   genres?: string[];
   description?: string;
+}
+
+interface GroupedMediaItem {
+  key: string;
+  displayTitle: string;
+  primary: MediaCardItem;
+  variants: Array<{ item: MediaCardItem; label: string }>;
 }
 
 interface TvSeason {
@@ -42,6 +49,13 @@ interface MangaTitle {
   languages?: string[];
 }
 
+interface GroupedMangaItem {
+  key: string;
+  displayTitle: string;
+  primary: MangaTitle;
+  editions: Array<{ item: MangaTitle; label: string }>;
+}
+
 interface MangaChapter {
   id: number;
   number: number;
@@ -64,7 +78,7 @@ function loadContinueManga(): ContinueReadingItem[] {
     const raw = localStorage.getItem(CONTINUE_MANGA_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.slice(0, 12) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 10) : [];
   } catch {
     return [];
   }
@@ -72,15 +86,139 @@ function loadContinueManga(): ContinueReadingItem[] {
 
 function saveContinueManga(items: ContinueReadingItem[]): void {
   try {
-    localStorage.setItem(CONTINUE_MANGA_KEY, JSON.stringify(items.slice(0, 12)));
+    localStorage.setItem(CONTINUE_MANGA_KEY, JSON.stringify(items.slice(0, 10)));
   } catch {}
+}
+
+// Normalize anime / TV season titles into a single franchise name
+function extractSeriesBaseAndLabel(rawTitle: string): { baseTitle: string; key: string; variantLabel: string } {
+  const original = String(rawTitle || "").trim();
+  let base = original;
+  let variantLabel = "Season 1";
+
+  const seasonMatch = base.match(
+    /(?:[:\-–—]?\s*(?:final\s+season|season\s+\d+(?:\s+part\s+\d+)?|\d+(?:st|nd|rd|th)\s+season|part\s+\d+|cour\s+\d+|s\d+|(?:ii|iii|iv|v)\b(?:\s+part\s+\d+)?))\s*$/i,
+  );
+  if (seasonMatch) {
+    variantLabel = seasonMatch[0].replace(/^[:\-–—\s]+/, "").trim();
+    base = base.slice(0, seasonMatch.index).trim();
+  }
+  base = base
+    .replace(/\s*\((?:tv|uncensored|sub|dub|complete|re-?air)\)\s*$/i, "")
+    .replace(/[:\-–—\s]+$/, "")
+    .trim();
+
+  if (!base) base = original;
+  const key = base.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() || original.toLowerCase();
+  return { baseTitle: base, key, variantLabel };
+}
+
+function groupMediaBySeries(items: MediaCardItem[], shouldGroup: boolean): GroupedMediaItem[] {
+  if (!shouldGroup) {
+    return items.map((item) => ({
+      key: String(item.id),
+      displayTitle: item.title,
+      primary: item,
+      variants: [{ item, label: "Main" }],
+    }));
+  }
+  const map = new Map<string, GroupedMediaItem>();
+  for (const item of items) {
+    const { baseTitle, key, variantLabel } = extractSeriesBaseAndLabel(item.title);
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, {
+        key,
+        displayTitle: baseTitle,
+        primary: item,
+        variants: [{ item, label: variantLabel }],
+      });
+    } else {
+      if (!existing.variants.some((v) => v.item.id === item.id)) {
+        existing.variants.push({ item, label: variantLabel });
+        // Prefer the base/earliest season as the cover card
+        const curYear = Number(existing.primary.year) || 9999;
+        const nextYear = Number(item.year) || 9999;
+        if (nextYear < curYear || item.title.length < existing.primary.title.length) {
+          existing.primary = item;
+        }
+      }
+    }
+  }
+  return Array.from(map.values());
+}
+
+// Normalize manga variant editions (Full Color, Official Colored, Digital Colored, Chapter X) into 1 title card
+function extractMangaBaseAndEdition(rawTitle: string): {
+  baseTitle: string;
+  key: string;
+  editionLabel: string;
+  isVariant: boolean;
+} {
+  const original = String(rawTitle || "").trim();
+  let base = original;
+  let editionLabel = "Standard";
+  let isVariant = false;
+
+  const editionRe =
+    /(?:\s*[\(\[\-–—]?\s*(?:digital\s+colored(?:\s+comics)?|official\s+colored?|full\s+colou?r(?:ed)?(?:\s+edition)?|fan\s+colou?r(?:ed)?|colou?r(?:ed)?\s+edition|colou?red|webtoon\s+ver\.?|official|uncensored|colored\s+comics|ch(?:apter|\.)?\s*\d+(?:\.\d+)?)\s*[\)\]]?)+$/i;
+
+  const m = base.match(editionRe);
+  if (m) {
+    const cleaned = m[0].replace(/^[\s\(\[\-–—]+|[\s\)\]]+$/g, "").trim();
+    if (cleaned) {
+      editionLabel = cleaned.toLowerCase().includes("col") ? "Full Color" : cleaned;
+      isVariant = true;
+    }
+    base = base.slice(0, m.index).replace(/[:\-–—\s]+$/, "").trim();
+  }
+
+  // Also strip mid-string "(Colored)" / "[Full Color]" tags
+  const inlineColorRe = /\s*[\(\[](?:full\s+colou?r(?:ed)?|official\s+colou?r(?:ed)?|digital\s+colou?r(?:ed)?(?:\s+comics)?|fan\s+colou?r(?:ed)?|colou?red)[\)\]]/gi;
+  if (inlineColorRe.test(base)) {
+    base = base.replace(inlineColorRe, "").replace(/\s{2,}/g, " ").trim();
+    editionLabel = "Full Color";
+    isVariant = true;
+  }
+
+  if (!base) base = original;
+  const key = base.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() || original.toLowerCase();
+  return { baseTitle: base, key, editionLabel, isVariant };
+}
+
+function groupMangaTitles(items: MangaTitle[]): GroupedMangaItem[] {
+  const map = new Map<string, GroupedMangaItem>();
+  for (const item of items) {
+    const { baseTitle, key, editionLabel, isVariant } = extractMangaBaseAndEdition(item.title);
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, {
+        key,
+        displayTitle: baseTitle,
+        primary: item,
+        editions: [{ item, label: editionLabel }],
+      });
+    } else if (!existing.editions.some((e) => e.item.id === item.id)) {
+      const label = existing.editions.some((e) => e.label === editionLabel)
+        ? `${editionLabel} (${item.chapters || "?"} ch)`
+        : editionLabel;
+      existing.editions.push({ item, label });
+      // Prefer the standard (non-colored) edition or the one with the most chapters as primary
+      const curIsVariant = extractMangaBaseAndEdition(existing.primary.title).isVariant;
+      const curCh = Number(existing.primary.chapters || existing.primary.latest_chapter || 0);
+      const nextCh = Number(item.chapters || item.latest_chapter || 0);
+      if ((curIsVariant && !isVariant) || (curIsVariant === isVariant && nextCh > curCh)) {
+        existing.primary = item;
+      }
+    }
+  }
+  return Array.from(map.values());
 }
 
 export default function StreamPage() {
   const [open, setOpen] = useState(false);
   const [section, setSection] = useState<StreamSection>("movies");
   const [takoConfigured, setTakoConfigured] = useState<boolean>(true);
-  const [tmdbConfigured, setTmdbConfigured] = useState<boolean>(false);
 
   // Movies & TV state
   const [videoKind, setVideoKind] = useState<"movie" | "tv">("movie");
@@ -117,7 +255,7 @@ export default function StreamPage() {
   const [mangaError, setMangaError] = useState("");
   const [continueManga, setContinueManga] = useState<ContinueReadingItem[]>(() => loadContinueManga());
 
-  // Detail / Player state
+  // Active Player / Reader state
   const [activePlayer, setActivePlayer] = useState<{
     kind: "movie" | "tv" | "anime" | "manga";
     id: number;
@@ -128,12 +266,16 @@ export default function StreamPage() {
     episode?: number;
     episodesTotal?: number | null;
     tvSeasons?: TvSeason[];
+    animeSeasons?: Array<{ item: MediaCardItem; label: string }>;
     audio?: "sub" | "dub";
     chapter?: number;
   } | null>(null);
 
+  // Manga Detail state (with edition switcher!)
   const [mangaDetail, setMangaDetail] = useState<{
+    displayTitle: string;
     title: MangaTitle;
+    editions: Array<{ item: MangaTitle; label: string }>;
     chapters: MangaChapter[];
     language: string;
     related: MangaTitle[];
@@ -142,13 +284,19 @@ export default function StreamPage() {
   const [tvSeasonsLoading, setTvSeasonsLoading] = useState(false);
   const playerFrameRef = useRef<HTMLIFrameElement | null>(null);
 
+  const groupedMovies = useMemo(
+    () => groupMediaBySeries(movieItems, videoKind === "tv"),
+    [movieItems, videoKind],
+  );
+  const groupedAnime = useMemo(() => groupMediaBySeries(animeItems, true), [animeItems]);
+  const groupedManga = useMemo(() => groupMangaTitles(mangaItems), [mangaItems]);
+
   const checkStatus = useCallback(async () => {
     try {
       const r = await fetch("/api/stream/status");
       if (!r.ok) return;
       const d = await r.json();
       setTakoConfigured(Boolean(d?.takoConfigured));
-      setTmdbConfigured(Boolean(d?.tmdbConfigured));
     } catch {}
   }, []);
 
@@ -179,7 +327,6 @@ export default function StreamPage() {
     };
   }, [open, activePlayer, mangaDetail, checkStatus]);
 
-  // Listen to Tako postMessage events (episode changes & manga continue reading)
   useEffect(() => {
     if (!open || !activePlayer) return;
     const onMsg = (ev: MessageEvent) => {
@@ -201,7 +348,7 @@ export default function StreamPage() {
           const next: ContinueReadingItem[] = [
             { id: activePlayer.id, title: activePlayer.title, cover: activePlayer.cover, chapter: ch },
             ...prev.filter((p) => p.id !== activePlayer.id),
-          ].slice(0, 12);
+          ].slice(0, 10);
           saveContinueManga(next);
           return next;
         });
@@ -211,7 +358,6 @@ export default function StreamPage() {
     return () => window.removeEventListener("message", onMsg);
   }, [open, activePlayer]);
 
-  // Load Movies & TV
   const loadMovies = useCallback(
     async (pageNum: number, append = false) => {
       setMovieLoading(true);
@@ -238,7 +384,6 @@ export default function StreamPage() {
     [videoKind, movieSort, movieQuery],
   );
 
-  // Load Anime
   const loadAnime = useCallback(
     async (pageNum: number, append = false) => {
       setAnimeLoading(true);
@@ -265,7 +410,6 @@ export default function StreamPage() {
     [animeSort, animeQuery, animeGenre],
   );
 
-  // Load Manga (directly via Tako /stream/manga/* relay)
   const loadManga = useCallback(
     async (pageNum: number, append = false) => {
       setMangaLoading(true);
@@ -273,11 +417,8 @@ export default function StreamPage() {
       try {
         const q = mangaQuery.trim();
         const qs = new URLSearchParams({ page: String(pageNum) });
-        if (q) {
-          qs.set("q", q);
-        } else {
-          qs.set("sort", mangaSort);
-        }
+        if (q) qs.set("q", q);
+        else qs.set("sort", mangaSort);
         if (mangaOrigin && (q || mangaSort !== "added")) qs.set("origin", mangaOrigin);
         if (mangaGenre && (q || mangaSort !== "added")) qs.set("genre", mangaGenre);
 
@@ -340,12 +481,13 @@ export default function StreamPage() {
       .catch(() => {});
   }, [open, section, mangaGenres.length]);
 
-  const openMovieOrTv = async (item: MediaCardItem) => {
+  const openMovieOrTv = async (group: GroupedMediaItem) => {
+    const item = group.primary;
     if (videoKind === "movie") {
       setActivePlayer({
         kind: "movie",
         id: item.id,
-        title: item.title,
+        title: group.displayTitle,
         cover: item.cover,
         src: `/stream/play/movie/${item.id}?autoplay=true`,
       });
@@ -354,7 +496,7 @@ export default function StreamPage() {
     setActivePlayer({
       kind: "tv",
       id: item.id,
-      title: item.title,
+      title: group.displayTitle,
       cover: item.cover,
       season: 1,
       episode: 1,
@@ -378,22 +520,28 @@ export default function StreamPage() {
     }
   };
 
-  const openAnime = (item: MediaCardItem) => {
+  const openAnime = (group: GroupedMediaItem) => {
+    const item = group.primary;
     setActivePlayer({
       kind: "anime",
       id: item.id,
-      title: item.title,
+      title: group.displayTitle,
       cover: item.cover,
       episode: 1,
       episodesTotal: item.episodes || 12,
+      animeSeasons: group.variants,
       audio: animeAudio,
       src: `/stream/play/anime/${item.id}/1?audio=${animeAudio}&autoplay=true`,
     });
   };
 
-  const openMangaDetail = async (m: MangaTitle) => {
+  const loadMangaEditionDetail = async (
+    m: MangaTitle,
+    displayTitle: string,
+    editions: Array<{ item: MangaTitle; label: string }>,
+  ) => {
     setMangaDetailLoading(true);
-    setMangaDetail({ title: m, chapters: [], language: "en", related: [] });
+    setMangaDetail({ displayTitle, title: m, editions, chapters: [], language: "en", related: [] });
     try {
       const [tRes, cRes, rRes] = await Promise.all([
         fetch(`/stream/manga/titles/${m.id}`).catch(() => null),
@@ -404,7 +552,9 @@ export default function StreamPage() {
       const cData = cRes && cRes.ok ? await cRes.json().catch(() => null) : null;
       const rData = rRes && rRes.ok ? await rRes.json().catch(() => null) : null;
       setMangaDetail({
+        displayTitle,
         title: tData?.title || m,
+        editions,
         chapters: Array.isArray(cData?.chapters) ? [...cData.chapters].reverse() : [],
         language: cData?.language || "en",
         related: Array.isArray(rData?.titles) ? rData.titles : [],
@@ -415,7 +565,15 @@ export default function StreamPage() {
     }
   };
 
-  const openMangaReader = (title: { id: number; title: string; cover?: string | null }, playPath: string, chapter?: number) => {
+  const openMangaGroup = (group: GroupedMangaItem) => {
+    void loadMangaEditionDetail(group.primary, group.displayTitle, group.editions);
+  };
+
+  const openMangaReader = (
+    title: { id: number; title: string; cover?: string | null },
+    playPath: string,
+    chapter?: number,
+  ) => {
     setActivePlayer({
       kind: "manga",
       id: title.id,
@@ -431,7 +589,7 @@ export default function StreamPage() {
   return (
     <div class="stream-overlay" role="dialog" aria-label="Stream">
       <div class="stream-shell">
-        {/* Top Header */}
+        {/* Clean Minimal Top Bar */}
         <div class="stream-topbar">
           <div class="stream-topbar-left">
             <button
@@ -444,12 +602,8 @@ export default function StreamPage() {
               }}
             >
               <i class="fa-solid fa-arrow-left"></i>
-              <span>{activePlayer ? "back to browse" : mangaDetail ? "back to manga" : "home"}</span>
+              <span>{activePlayer ? "back" : mangaDetail ? "manga" : "home"}</span>
             </button>
-            <div class="stream-brand">
-              <i class="fa-solid fa-clapperboard"></i>
-              <span>stream</span>
-            </div>
           </div>
 
           <div class="stream-section-tabs">
@@ -505,16 +659,15 @@ export default function StreamPage() {
           <div class="stream-setup-banner">
             <i class="fa-solid fa-key"></i>
             <span>
-              <strong>tako key needed to play:</strong> add your <code>TAKO_KEY</code> in{" "}
-              <strong>admin panel → stream</strong> (or <code>.env</code>) to activate video playback & manga.
+              <strong>tako key needed to play:</strong> paste your <code>TAKO_KEY</code> in{" "}
+              <strong>admin panel → stream (tako)</strong>.
             </span>
           </div>
         )}
 
-        {/* Main Content Area */}
         <div class="stream-body">
           {activePlayer ? (
-            /* ACTIVE TAKO PLAYER / MANGA READER */
+            /* CINEMA PLAYER / MANGA READER */
             <div class="stream-player-view">
               <div class="stream-player-header">
                 <div class="stream-player-title">
@@ -522,7 +675,7 @@ export default function StreamPage() {
                   {activePlayer.kind === "tv" && activePlayer.season && activePlayer.episode
                     ? ` · S${activePlayer.season} E${activePlayer.episode}`
                     : activePlayer.kind === "anime" && activePlayer.episode
-                      ? ` · ep ${activePlayer.episode} (${activePlayer.audio || "sub"})`
+                      ? ` · ep ${activePlayer.episode}`
                       : activePlayer.kind === "manga" && activePlayer.chapter !== undefined
                         ? ` · ch. ${activePlayer.chapter}`
                         : ""}
@@ -565,11 +718,11 @@ export default function StreamPage() {
                 />
               </div>
 
-              {/* TV Season & Episode Picker */}
+              {/* TV Seasons & Episodes */}
               {activePlayer.kind === "tv" && (
                 <div class="stream-ep-panel">
                   <div class="stream-ep-head">
-                    <span>seasons & episodes</span>
+                    <span>episodes</span>
                     {tvSeasonsLoading && <span class="stream-muted">loading seasons...</span>}
                   </div>
                   {activePlayer.tvSeasons && activePlayer.tvSeasons.length > 0 ? (
@@ -625,7 +778,6 @@ export default function StreamPage() {
                     </>
                   ) : !tvSeasonsLoading ? (
                     <div class="stream-manual-ep">
-                      <span>episode switcher:</span>
                       <button
                         type="button"
                         class="stream-mini-pill"
@@ -637,7 +789,7 @@ export default function StreamPage() {
                           })
                         }
                       >
-                        prev ep
+                        ← prev episode
                       </button>
                       <button
                         type="button"
@@ -650,16 +802,42 @@ export default function StreamPage() {
                           })
                         }
                       >
-                        next ep
+                        next episode →
                       </button>
                     </div>
                   ) : null}
                 </div>
               )}
 
-              {/* Anime Episode Picker */}
+              {/* Anime Season + Episode Picker */}
               {activePlayer.kind === "anime" && (
                 <div class="stream-ep-panel">
+                  {activePlayer.animeSeasons && activePlayer.animeSeasons.length > 1 && (
+                    <div class="stream-season-row">
+                      {activePlayer.animeSeasons.map((s) => (
+                        <button
+                          key={s.item.id}
+                          type="button"
+                          class={`stream-mini-pill${activePlayer.id === s.item.id ? " active" : ""}`}
+                          onClick={() =>
+                            setActivePlayer((cur) =>
+                              cur
+                                ? {
+                                    ...cur,
+                                    id: s.item.id,
+                                    episode: 1,
+                                    episodesTotal: s.item.episodes || 12,
+                                    src: `/stream/play/anime/${s.item.id}/1?audio=${cur.audio || "sub"}&autoplay=true`,
+                                  }
+                                : cur,
+                            )
+                          }
+                        >
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <div class="stream-ep-head">
                     <span>episodes</span>
                   </div>
@@ -694,38 +872,37 @@ export default function StreamPage() {
           ) : section === "movies" ? (
             /* MOVIES & TV CATALOG */
             <div class="stream-catalog">
-              <div class="stream-controls">
-                <div class="stream-pill-group">
-                  <button
-                    type="button"
-                    class={`stream-mini-pill${videoKind === "movie" ? " active" : ""}`}
-                    onClick={() => setVideoKind("movie")}
-                  >
-                    movies
-                  </button>
-                  <button
-                    type="button"
-                    class={`stream-mini-pill${videoKind === "tv" ? " active" : ""}`}
-                    onClick={() => setVideoKind("tv")}
-                  >
-                    tv shows
-                  </button>
-                </div>
-
-                {!movieQuery.trim() && (
-                  <div class="stream-pill-group">
-                    {(["trending", "popular", "top"] as const).map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        class={`stream-mini-pill${movieSort === s ? " active" : ""}`}
-                        onClick={() => setMovieSort(s)}
-                      >
-                        {s === "top" ? "top rated" : s}
-                      </button>
-                    ))}
+              <div class="stream-toolbar">
+                <div class="stream-toolbar-left">
+                  <div class="stream-seg">
+                    <button
+                      type="button"
+                      class={`stream-seg-btn${videoKind === "movie" ? " active" : ""}`}
+                      onClick={() => setVideoKind("movie")}
+                    >
+                      movies
+                    </button>
+                    <button
+                      type="button"
+                      class={`stream-seg-btn${videoKind === "tv" ? " active" : ""}`}
+                      onClick={() => setVideoKind("tv")}
+                    >
+                      tv shows
+                    </button>
                   </div>
-                )}
+
+                  {!movieQuery.trim() && (
+                    <select
+                      class="stream-select"
+                      value={movieSort}
+                      onChange={(e) => setMovieSort((e.target as HTMLSelectElement).value as "trending" | "popular" | "top")}
+                    >
+                      <option value="trending">trending</option>
+                      <option value="popular">popular</option>
+                      <option value="top">top rated</option>
+                    </select>
+                  )}
+                </div>
 
                 <div class="stream-search-box">
                   <i class="fa-solid fa-magnifying-glass"></i>
@@ -741,35 +918,38 @@ export default function StreamPage() {
               {movieError && <div class="stream-error">{movieError}</div>}
 
               <div class="stream-grid">
-                {movieItems.map((item) => (
+                {groupedMovies.map((g) => (
                   <button
-                    key={`${videoKind}-${item.id}`}
+                    key={`${videoKind}-${g.key}`}
                     type="button"
                     class="stream-card"
-                    onClick={() => void openMovieOrTv(item)}
+                    onClick={() => void openMovieOrTv(g)}
                   >
                     <div class="stream-poster">
-                      {item.cover ? (
-                        <img src={item.cover} alt={item.title} loading="lazy" decoding="async" />
+                      {g.primary.cover ? (
+                        <img src={g.primary.cover} alt={g.displayTitle} loading="lazy" decoding="async" />
                       ) : (
                         <div class="stream-poster-fallback">
                           <i class="fa-solid fa-film"></i>
                         </div>
                       )}
-                      {item.score ? <span class="stream-score">★ {item.score}</span> : null}
+                      {g.primary.score ? <span class="stream-score">★ {g.primary.score}</span> : null}
+                      <div class="stream-poster-hover">
+                        <i class="fa-solid fa-play"></i>
+                      </div>
                     </div>
                     <div class="stream-card-meta">
-                      <div class="stream-card-title">{item.title}</div>
+                      <div class="stream-card-title">{g.displayTitle}</div>
                       <div class="stream-card-sub">
-                        {videoKind === "movie" ? "movie" : "tv"}
-                        {item.year ? ` · ${item.year}` : ""}
+                        {g.primary.year || (videoKind === "movie" ? "movie" : "series")}
+                        {g.variants.length > 1 ? ` · ${g.variants.length} seasons` : ""}
                       </div>
                     </div>
                   </button>
                 ))}
               </div>
 
-              {movieLoading && <div class="stream-muted">loading {videoKind === "movie" ? "movies" : "tv shows"}...</div>}
+              {movieLoading && <div class="stream-muted">loading...</div>}
               {!movieLoading && movieHasMore && (
                 <button
                   type="button"
@@ -781,45 +961,47 @@ export default function StreamPage() {
               )}
             </div>
           ) : section === "anime" ? (
-            /* ANIME CATALOG (OFFICIAL ANILIST GRAPHQL) */
+            /* ANIME CATALOG */
             <div class="stream-catalog">
-              <div class="stream-controls">
-                <div class="stream-pill-group">
-                  {(["trending", "popular", "top", "airing"] as const).map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      class={`stream-mini-pill${animeSort === s ? " active" : ""}`}
-                      onClick={() => setAnimeSort(s)}
-                    >
-                      {s === "top" ? "top rated" : s}
-                    </button>
-                  ))}
-                </div>
+              <div class="stream-toolbar">
+                <div class="stream-toolbar-left">
+                  <div class="stream-seg">
+                    {(["sub", "dub"] as const).map((a) => (
+                      <button
+                        key={a}
+                        type="button"
+                        class={`stream-seg-btn${animeAudio === a ? " active" : ""}`}
+                        onClick={() => setAnimeAudio(a)}
+                      >
+                        {a}
+                      </button>
+                    ))}
+                  </div>
 
-                <div class="stream-pill-group">
-                  {(["sub", "dub"] as const).map((a) => (
-                    <button
-                      key={a}
-                      type="button"
-                      class={`stream-mini-pill${animeAudio === a ? " active" : ""}`}
-                      onClick={() => setAnimeAudio(a)}
+                  {!animeQuery.trim() && (
+                    <select
+                      class="stream-select"
+                      value={animeSort}
+                      onChange={(e) => setAnimeSort((e.target as HTMLSelectElement).value as "trending" | "popular" | "top" | "airing")}
                     >
-                      {a}
-                    </button>
-                  ))}
-                </div>
+                      <option value="trending">trending</option>
+                      <option value="popular">popular</option>
+                      <option value="top">top rated</option>
+                      <option value="airing">airing now</option>
+                    </select>
+                  )}
 
-                <select
-                  class="stream-select"
-                  value={animeGenre}
-                  onChange={(e) => setAnimeGenre((e.target as HTMLSelectElement).value)}
-                >
-                  <option value="">all genres</option>
-                  {["Action", "Adventure", "Comedy", "Drama", "Fantasy", "Horror", "Mystery", "Romance", "Sci-Fi", "Slice of Life", "Sports", "Supernatural"].map((g) => (
-                    <option key={g} value={g}>{g.toLowerCase()}</option>
-                  ))}
-                </select>
+                  <select
+                    class="stream-select"
+                    value={animeGenre}
+                    onChange={(e) => setAnimeGenre((e.target as HTMLSelectElement).value)}
+                  >
+                    <option value="">all genres</option>
+                    {["Action", "Adventure", "Comedy", "Drama", "Fantasy", "Horror", "Mystery", "Romance", "Sci-Fi", "Slice of Life", "Sports", "Supernatural"].map((g) => (
+                      <option key={g} value={g}>{g.toLowerCase()}</option>
+                    ))}
+                  </select>
+                </div>
 
                 <div class="stream-search-box">
                   <i class="fa-solid fa-magnifying-glass"></i>
@@ -835,35 +1017,42 @@ export default function StreamPage() {
               {animeError && <div class="stream-error">{animeError}</div>}
 
               <div class="stream-grid">
-                {animeItems.map((item) => (
+                {groupedAnime.map((g) => (
                   <button
-                    key={item.id}
+                    key={g.key}
                     type="button"
                     class="stream-card"
-                    onClick={() => openAnime(item)}
+                    onClick={() => openAnime(g)}
                   >
                     <div class="stream-poster">
-                      {item.cover ? (
-                        <img src={item.cover} alt={item.title} loading="lazy" decoding="async" />
+                      {g.primary.cover ? (
+                        <img src={g.primary.cover} alt={g.displayTitle} loading="lazy" decoding="async" />
                       ) : (
                         <div class="stream-poster-fallback">
                           <i class="fa-solid fa-tv"></i>
                         </div>
                       )}
-                      {item.score ? <span class="stream-score">★ {item.score}</span> : null}
+                      {g.primary.score ? <span class="stream-score">★ {g.primary.score}</span> : null}
+                      <div class="stream-poster-hover">
+                        <i class="fa-solid fa-play"></i>
+                      </div>
                     </div>
                     <div class="stream-card-meta">
-                      <div class="stream-card-title">{item.title}</div>
+                      <div class="stream-card-title">{g.displayTitle}</div>
                       <div class="stream-card-sub">
-                        {item.episodes ? `${item.episodes} eps` : "anime"}
-                        {item.year ? ` · ${item.year}` : ""}
+                        {g.variants.length > 1
+                          ? `${g.variants.length} seasons`
+                          : g.primary.episodes
+                            ? `${g.primary.episodes} eps`
+                            : "anime"}
+                        {g.primary.year ? ` · ${g.primary.year}` : ""}
                       </div>
                     </div>
                   </button>
                 ))}
               </div>
 
-              {animeLoading && <div class="stream-muted">loading anime...</div>}
+              {animeLoading && <div class="stream-muted">loading...</div>}
               {!animeLoading && animeHasMore && (
                 <button
                   type="button"
@@ -875,28 +1064,47 @@ export default function StreamPage() {
               )}
             </div>
           ) : mangaDetail ? (
-            /* MANGA DETAIL + CHAPTER LIST */
+            /* MANGA DETAIL + EDITION SWITCHER + CHAPTERS */
             <div class="stream-manga-detail">
               <div class="stream-manga-hero">
                 {mangaDetail.title.cover && (
                   <img
                     src={mangaDetail.title.cover}
-                    alt={mangaDetail.title.title}
+                    alt={mangaDetail.displayTitle}
                     class="stream-manga-hero-cover"
                   />
                 )}
                 <div class="stream-manga-hero-info">
-                  <h2>{mangaDetail.title.title}</h2>
+                  <h2>{mangaDetail.displayTitle}</h2>
                   <div class="stream-card-sub">
                     {mangaDetail.title.origin || "JP"}
                     {mangaDetail.title.year ? ` · ${mangaDetail.title.year}` : ""}
                     {mangaDetail.title.status ? ` · ${mangaDetail.title.status}` : ""}
                     {mangaDetail.title.rating ? ` · ★ ${mangaDetail.title.rating}` : ""}
                   </div>
+
+                  {mangaDetail.editions.length > 1 && (
+                    <div class="stream-season-row" style={{ marginTop: "10px" }}>
+                      {mangaDetail.editions.map((ed) => (
+                        <button
+                          key={ed.item.id}
+                          type="button"
+                          class={`stream-mini-pill${mangaDetail.title.id === ed.item.id ? " active" : ""}`}
+                          onClick={() =>
+                            void loadMangaEditionDetail(ed.item, mangaDetail.displayTitle, mangaDetail.editions)
+                          }
+                        >
+                          {ed.label.toLowerCase()}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   {mangaDetail.title.description && (
                     <p class="stream-manga-desc">{mangaDetail.title.description}</p>
                   )}
-                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "8px" }}>
+
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "12px" }}>
                     <button
                       type="button"
                       class="stream-pill-btn is-accent"
@@ -946,16 +1154,16 @@ export default function StreamPage() {
                     <span>you may also like</span>
                   </div>
                   <div class="stream-grid">
-                    {mangaDetail.related.slice(0, 8).map((rel) => (
+                    {groupMangaTitles(mangaDetail.related).slice(0, 6).map((rel) => (
                       <button
-                        key={rel.id}
+                        key={rel.key}
                         type="button"
                         class="stream-card"
-                        onClick={() => void openMangaDetail(rel)}
+                        onClick={() => openMangaGroup(rel)}
                       >
                         <div class="stream-poster">
-                          {rel.cover ? (
-                            <img src={rel.cover} alt={rel.title} loading="lazy" decoding="async" />
+                          {rel.primary.cover ? (
+                            <img src={rel.primary.cover} alt={rel.displayTitle} loading="lazy" decoding="async" />
                           ) : (
                             <div class="stream-poster-fallback">
                               <i class="fa-solid fa-book-open"></i>
@@ -963,7 +1171,7 @@ export default function StreamPage() {
                           )}
                         </div>
                         <div class="stream-card-meta">
-                          <div class="stream-card-title">{rel.title}</div>
+                          <div class="stream-card-title">{rel.displayTitle}</div>
                         </div>
                       </button>
                     ))}
@@ -972,52 +1180,45 @@ export default function StreamPage() {
               )}
             </div>
           ) : (
-            /* MANGA CATALOG (OFFICIAL TAKO /stream/manga/* API) */
+            /* MANGA CATALOG (GROUPED EDITIONS) */
             <div class="stream-catalog">
-              <div class="stream-controls">
-                <div class="stream-pill-group">
-                  {(["updated", "tracked", "rating", "added"] as const).map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      class={`stream-mini-pill${mangaSort === s ? " active" : ""}`}
-                      onClick={() => setMangaSort(s)}
-                    >
-                      {s === "updated" ? "latest" : s === "tracked" ? "popular" : s === "rating" ? "top rated" : "newest"}
-                    </button>
-                  ))}
-                </div>
-
-                <div class="stream-pill-group">
-                  {([
-                    ["", "all"],
-                    ["JP", "manga"],
-                    ["KR", "manhwa"],
-                    ["CN", "manhua"],
-                  ] as const).map(([code, label]) => (
-                    <button
-                      key={label}
-                      type="button"
-                      class={`stream-mini-pill${mangaOrigin === code ? " active" : ""}`}
-                      onClick={() => setMangaOrigin(code)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-
-                {mangaGenres.length > 0 && (
+              <div class="stream-toolbar">
+                <div class="stream-toolbar-left">
                   <select
                     class="stream-select"
-                    value={mangaGenre}
-                    onChange={(e) => setMangaGenre((e.target as HTMLSelectElement).value)}
+                    value={mangaSort}
+                    onChange={(e) => setMangaSort((e.target as HTMLSelectElement).value as "updated" | "tracked" | "rating" | "added")}
                   >
-                    <option value="">all genres</option>
-                    {mangaGenres.map((g) => (
-                      <option key={g} value={g}>{g.toLowerCase()}</option>
-                    ))}
+                    <option value="updated">latest updates</option>
+                    <option value="tracked">most popular</option>
+                    <option value="rating">top rated</option>
+                    <option value="added">newest</option>
                   </select>
-                )}
+
+                  <select
+                    class="stream-select"
+                    value={mangaOrigin}
+                    onChange={(e) => setMangaOrigin((e.target as HTMLSelectElement).value as "" | "JP" | "KR" | "CN")}
+                  >
+                    <option value="">all types</option>
+                    <option value="JP">manga (jp)</option>
+                    <option value="KR">manhwa (kr)</option>
+                    <option value="CN">manhua (cn)</option>
+                  </select>
+
+                  {mangaGenres.length > 0 && (
+                    <select
+                      class="stream-select"
+                      value={mangaGenre}
+                      onChange={(e) => setMangaGenre((e.target as HTMLSelectElement).value)}
+                    >
+                      <option value="">all genres</option>
+                      {mangaGenres.map((g) => (
+                        <option key={g} value={g}>{g.toLowerCase()}</option>
+                      ))}
+                    </select>
+                  )}
+                </div>
 
                 <div class="stream-search-box">
                   <i class="fa-solid fa-magnifying-glass"></i>
@@ -1057,10 +1258,10 @@ export default function StreamPage() {
               {mangaChapterHits.length > 0 && (
                 <div class="stream-continue-section">
                   <div class="stream-ep-head">
-                    <span>direct chapter matches</span>
+                    <span>jump to chapter</span>
                   </div>
                   <div class="stream-continue-row">
-                    {mangaChapterHits.map((hit) => (
+                    {mangaChapterHits.slice(0, 5).map((hit) => (
                       <button
                         key={`${hit.title.id}-${hit.chapter.id}`}
                         type="button"
@@ -1069,7 +1270,7 @@ export default function StreamPage() {
                       >
                         {hit.title.cover && <img src={hit.title.cover} alt={hit.title.title} />}
                         <div>
-                          <div class="stream-card-title">{hit.title.title}</div>
+                          <div class="stream-card-title">{extractMangaBaseAndEdition(hit.title.title).baseTitle}</div>
                           <div class="stream-card-sub">chapter {hit.chapter.number}</div>
                         </div>
                       </button>
@@ -1081,35 +1282,38 @@ export default function StreamPage() {
               {mangaError && <div class="stream-error">{mangaError}</div>}
 
               <div class="stream-grid">
-                {mangaItems.map((m) => (
+                {groupedManga.map((g) => (
                   <button
-                    key={m.id}
+                    key={g.key}
                     type="button"
                     class="stream-card"
-                    onClick={() => void openMangaDetail(m)}
+                    onClick={() => openMangaGroup(g)}
                   >
                     <div class="stream-poster">
-                      {m.cover ? (
-                        <img src={m.cover} alt={m.title} loading="lazy" decoding="async" />
+                      {g.primary.cover ? (
+                        <img src={g.primary.cover} alt={g.displayTitle} loading="lazy" decoding="async" />
                       ) : (
                         <div class="stream-poster-fallback">
                           <i class="fa-solid fa-book-open"></i>
                         </div>
                       )}
-                      {m.rating ? <span class="stream-score">★ {m.rating}</span> : null}
+                      {g.primary.rating ? <span class="stream-score">★ {g.primary.rating}</span> : null}
+                      <div class="stream-poster-hover">
+                        <i class="fa-solid fa-book-open"></i>
+                      </div>
                     </div>
                     <div class="stream-card-meta">
-                      <div class="stream-card-title">{m.title}</div>
+                      <div class="stream-card-title">{g.displayTitle}</div>
                       <div class="stream-card-sub">
-                        {m.latest_chapter != null ? `ch. ${m.latest_chapter}` : m.origin || "manga"}
-                        {m.year ? ` · ${m.year}` : ""}
+                        {g.primary.latest_chapter != null ? `ch. ${g.primary.latest_chapter}` : g.primary.origin || "manga"}
+                        {g.editions.length > 1 ? ` · ${g.editions.length} editions` : g.primary.year ? ` · ${g.primary.year}` : ""}
                       </div>
                     </div>
                   </button>
                 ))}
               </div>
 
-              {mangaLoading && <div class="stream-muted">loading manga...</div>}
+              {mangaLoading && <div class="stream-muted">loading...</div>}
               {!mangaLoading && mangaHasMore && (
                 <button
                   type="button"

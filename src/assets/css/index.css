@@ -3841,3 +3841,139 @@ html.chromebook-mode body.studio-view.game-active-perf-mode .studio-quickstart-b
     gap: 8px;
     font-size: 12px;
 }
+
+
+/* ==================== STREAM UI POLISH (AIRY TOOLBAR & CINEMA CARDS) ==================== */
+.stream-topbar {
+    padding: 14px 28px;
+}
+
+.stream-body {
+    padding: 24px 28px 44px;
+}
+
+.stream-catalog,
+.stream-player-view,
+.stream-manga-detail {
+    max-width: 1320px;
+    gap: 22px;
+}
+
+.stream-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.stream-toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.stream-seg {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+}
+
+.stream-seg-btn {
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary, #cbd5e1);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+}
+
+.stream-seg-btn.active {
+    background: var(--text-primary, #f8fafc);
+    color: #0b0b10;
+}
+
+.stream-search-box {
+    max-width: 340px;
+    height: 38px;
+    padding: 0 14px;
+}
+
+.stream-grid {
+    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+    gap: 18px;
+}
+
+.stream-card {
+    border: none;
+    background: transparent;
+    border-radius: 14px;
+}
+
+.stream-card:hover {
+    background: transparent;
+    transform: translateY(-4px);
+}
+
+.stream-poster {
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+    transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.stream-card:hover .stream-poster {
+    border-color: rgba(255, 255, 255, 0.32);
+    box-shadow: 0 16px 34px rgba(0, 0, 0, 0.55);
+}
+
+.stream-poster-hover {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.42);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+    font-size: 22px;
+    color: #fff;
+}
+
+.stream-card:hover .stream-poster-hover {
+    opacity: 1;
+}
+
+.stream-card-meta {
+    padding: 10px 2px 2px;
+    gap: 3px;
+}
+
+.stream-card-title {
+    font-size: 13.5px;
+    font-weight: 600;
+}
+
+@media (max-width: 640px) {
+    .stream-topbar {
+        padding: 12px 14px;
+    }
+    .stream-body {
+        padding: 16px 14px 32px;
+    }
+    .stream-grid {
+        grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+        gap: 12px;
+    }
+    .stream-search-box {
+        max-width: none;
+        width: 100%;
+    }
+}
