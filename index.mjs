@@ -22795,27 +22795,93 @@ app.get("/api/stream/movies", async (req, res) => {
       return res.json(payload);
     }
 
-    // Open TMDB catalog API fallback (no API key needed, zero HTML scraping)
+    // Zero-key official public API fallback:
+    // - Trending browse uses open TMDB catalog API (direct TMDB IDs)
+    // - Full search, Popular, and Top Rated use official Cinemeta API + Wikidata batch IMDb->TMDB ID resolution (zero scraping!)
     const addonType = type === "tv" ? "series" : "movie";
-    const skip = (page - 1) * 20;
-    const url = `https://94c8cb9f702d-tmdb-addon.baby-beamup.club/catalog/${addonType}/tmdb.trending${skip > 0 ? `/skip=${skip}` : ""}.json`;
-    const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
-    if (!r.ok) return res.status(502).json({ ok: false, error: `Catalog returned ${r.status}` });
-    const data = await r.json();
-    let metas = Array.isArray(data?.metas) ? data.metas : [];
-    if (q) {
-      const ql = q.toLowerCase();
-      metas = metas.filter((m) => String(m?.name || "").toLowerCase().includes(ql));
+    if (!q && sort === "trending") {
+      const skip = (page - 1) * 20;
+      const url = `https://94c8cb9f702d-tmdb-addon.baby-beamup.club/catalog/${addonType}/tmdb.trending${skip > 0 ? `/skip=${skip}` : ""}.json`;
+      const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      if (r.ok) {
+        const data = await r.json();
+        const items = (Array.isArray(data?.metas) ? data.metas : [])
+          .map((m) => {
+            const numId = Number(String(m?.id || "").replace(/^tmdb:/i, ""));
+            if (!Number.isFinite(numId) || numId <= 0) return null;
+            return {
+              id: numId,
+              type,
+              title: m.name || "Untitled",
+              cover: proxyStreamCover(m.poster || ""),
+              banner: proxyStreamCover(m.background || ""),
+              score: m.imdbRating ? Number(m.imdbRating) : null,
+              year: String(m.releaseInfo || "").slice(0, 4) || null,
+              description: String(m.description || "").slice(0, 400),
+            };
+          })
+          .filter(Boolean);
+        if (items.length > 0) {
+          const payload = { ok: true, items, page, hasNextPage: items.length >= 18, source: "open-tmdb" };
+          streamCatalogCache.set(cacheKey, payload);
+          return res.json(payload);
+        }
+      }
     }
-    const items = metas
+
+    // Cinemeta official catalog/search + Wikidata official batch IMDb -> TMDB ID resolver
+    const cinemetaCatalog = sort === "top" && !q ? "imdbRating" : "top";
+    const cinemetaUrl = q
+      ? `https://v3-cinemeta.strem.io/catalog/${addonType}/top/search=${encodeURIComponent(q)}.json`
+      : `https://v3-cinemeta.strem.io/catalog/${addonType}/${cinemetaCatalog}${page > 1 ? `/skip=${(page - 1) * 24}` : ""}.json`;
+    const cRes = await fetch(cinemetaUrl, { signal: AbortSignal.timeout(9000) });
+    if (!cRes.ok) return res.status(502).json({ ok: false, error: `Catalog returned ${cRes.status}` });
+    const cData = await cRes.json();
+    const rawMetas = (Array.isArray(cData?.metas) ? cData.metas : [])
+      .filter((m) => m && typeof m.id === "string" && /^tt\d+$/.test(m.id))
+      .slice(0, 24);
+
+    if (rawMetas.length === 0) {
+      const emptyPayload = { ok: true, items: [], page, hasNextPage: false, source: "cinemeta-wikidata" };
+      streamCatalogCache.set(cacheKey, emptyPayload);
+      return res.json(emptyPayload);
+    }
+
+    // Batch resolve all IMDb IDs -> exact TMDB numeric IDs in 1 Wikidata SPARQL call
+    const imdbIds = rawMetas.map((m) => m.id);
+    const prop = type === "tv" ? "wdt:P4983" : "wdt:P4947";
+    const sparql = `SELECT ?imdb ?tmdb WHERE { VALUES ?imdb { ${imdbIds.map((id) => `"${id}"`).join(" ")} } ?item wdt:P345 ?imdb . ?item ${prop} ?tmdb . }`;
+    const wdRes = await fetch(
+      "https://query.wikidata.org/sparql?format=json&query=" + encodeURIComponent(sparql),
+      {
+        headers: {
+          "User-Agent": "OperationCookie/1.0 (https://analytics.bakeryos.net)",
+          Accept: "application/sparql-results+json",
+        },
+        signal: AbortSignal.timeout(9000),
+      },
+    );
+    const imdbToTmdb = new Map();
+    if (wdRes.ok) {
+      const wdData = await wdRes.json().catch(() => ({}));
+      for (const b of wdData?.results?.bindings || []) {
+        const imdb = b?.imdb?.value;
+        const tmdb = Number(b?.tmdb?.value);
+        if (imdb && Number.isFinite(tmdb) && tmdb > 0 && !imdbToTmdb.has(imdb)) {
+          imdbToTmdb.set(imdb, tmdb);
+        }
+      }
+    }
+
+    const items = rawMetas
       .map((m) => {
-        const numId = Number(String(m?.id || "").replace(/^tmdb:/i, ""));
-        if (!Number.isFinite(numId) || numId <= 0) return null;
+        const tmdbId = imdbToTmdb.get(m.id);
+        if (!tmdbId) return null;
         return {
-          id: numId,
+          id: tmdbId,
           type,
           title: m.name || "Untitled",
-          cover: proxyStreamCover(m.poster || ""),
+          cover: proxyStreamCover(m.poster || `https://images.metahub.space/poster/medium/${m.id}/img`),
           banner: proxyStreamCover(m.background || ""),
           score: m.imdbRating ? Number(m.imdbRating) : null,
           year: String(m.releaseInfo || "").slice(0, 4) || null,
@@ -22823,13 +22889,13 @@ app.get("/api/stream/movies", async (req, res) => {
         };
       })
       .filter(Boolean);
+
     const payload = {
       ok: true,
       items,
       page,
-      hasNextPage: !q && items.length >= 18,
-      source: "open-tmdb",
-      needsTmdbKeyForFullSearch: true,
+      hasNextPage: !q && rawMetas.length >= 20,
+      source: "cinemeta-wikidata",
     };
     streamCatalogCache.set(cacheKey, payload);
     return res.json(payload);

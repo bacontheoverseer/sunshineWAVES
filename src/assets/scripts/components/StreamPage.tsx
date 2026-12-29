@@ -712,7 +712,7 @@ export default function StreamPage() {
                   </button>
                 </div>
 
-                {tmdbConfigured && !movieQuery.trim() && (
+                {!movieQuery.trim() && (
                   <div class="stream-pill-group">
                     {(["trending", "popular", "top"] as const).map((s) => (
                       <button
