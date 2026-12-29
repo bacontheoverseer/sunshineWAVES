@@ -3123,3 +3123,59 @@ html.chromebook-mode body.studio-view.game-active-perf-mode .studio-quickstart-b
     font-size: 15px;
     font-weight: 700;
 }
+
+
+/* 24-Hour Disclaimer Popup inside Links Generator */
+.links-gen-confirm-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    background: rgba(5, 5, 10, 0.78);
+    backdrop-filter: blur(6px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    animation: linksGenFadeIn 0.16s ease;
+}
+
+.links-gen-confirm-card {
+    width: min(360px, 100%);
+    padding: 20px;
+    border-radius: 16px;
+    background: var(--bg-surface-2, #16161f);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    animation: linksGenPop 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.links-gen-confirm-icon {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: rgba(251, 191, 36, 0.16);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    color: #fde68a;
+    font-size: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.links-gen-confirm-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+.links-gen-confirm-text {
+    margin: 0 0 6px;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text-secondary, #cbd5e1);
+}

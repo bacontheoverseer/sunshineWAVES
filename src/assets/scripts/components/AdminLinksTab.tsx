@@ -1,10 +1,21 @@
 import { useCallback, useEffect, useState } from "preact/hooks";
 
+interface SavedConfigRow {
+  id: string;
+  type: "target" | "jsdelivr" | "oracle";
+  label: string;
+  preview: string;
+  isPrimary: boolean;
+  locked: boolean;
+  createdAt: number;
+}
+
 interface MirrorItem {
   id: string;
   url: string;
   label: string;
   active: boolean;
+  locked?: boolean;
   claims: number;
   reports: number;
   addedAt: number;
@@ -17,20 +28,30 @@ interface RecentDeploy {
   createdAt: number;
 }
 
+const TYPE_LABELS: Record<SavedConfigRow["type"], string> = {
+  target: "site url",
+  jsdelivr: "jsdelivr + githack",
+  oracle: "oracle cloud",
+};
+
 export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
+  const [savedConfigs, setSavedConfigs] = useState<SavedConfigRow[]>([]);
+  const [mirrorPool, setMirrorPool] = useState<MirrorItem[]>([]);
+  const [recentDeploys, setRecentDeploys] = useState<RecentDeploy[]>([]);
+
+  const [addType, setAddType] = useState<"jsdelivr" | "oracle" | "target">("jsdelivr");
+  const [label, setLabel] = useState("");
   const [targetUrl, setTargetUrl] = useState("");
   const [githubRepo, setGithubRepo] = useState("");
   const [githubBranch, setGithubBranch] = useState("main");
   const [githubToken, setGithubToken] = useState("");
-  const [hasGithubToken, setHasGithubToken] = useState(false);
   const [oracleParUrl, setOracleParUrl] = useState("");
-  const [hasOracleParUrl, setHasOracleParUrl] = useState(false);
-  const [oraclePreview, setOraclePreview] = useState("");
+  const [makePrimary, setMakePrimary] = useState(true);
+
   const [bulkMirrors, setBulkMirrors] = useState("");
-  const [mirrorPool, setMirrorPool] = useState<MirrorItem[]>([]);
-  const [recentDeploys, setRecentDeploys] = useState<RecentDeploy[]>([]);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
 
   const loadConfig = useCallback(async () => {
     try {
@@ -39,14 +60,7 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
       });
       if (!res.ok) return;
       const data = await res.json();
-      if (data?.config) {
-        setTargetUrl(data.config.targetUrl || "");
-        setGithubRepo(data.config.githubRepo || "");
-        setGithubBranch(data.config.githubBranch || "main");
-        setHasGithubToken(Boolean(data.config.hasGithubToken));
-        setHasOracleParUrl(Boolean(data.config.hasOracleParUrl));
-        setOraclePreview(data.config.oracleParPreview || "");
-      }
+      if (Array.isArray(data?.savedConfigs)) setSavedConfigs(data.savedConfigs);
       if (Array.isArray(data?.mirrorPool)) setMirrorPool(data.mirrorPool);
       if (Array.isArray(data?.recentDeploys)) setRecentDeploys(data.recentDeploys);
     } catch {}
@@ -56,9 +70,10 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
     void loadConfig();
   }, [loadConfig]);
 
-  const saveUpdate = async (payload: Record<string, unknown>, successText = "saved!") => {
+  const sendUpdate = async (payload: Record<string, unknown>, okText: string) => {
     setSaving(true);
     setStatusMsg("");
+    setErrorMsg("");
     try {
       const res = await fetch("/api/admin/links/config", {
         method: "POST",
@@ -68,30 +83,188 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
         },
         body: JSON.stringify(payload),
       });
-      if (!res.ok) throw new Error("failed to save");
-      setStatusMsg(successText);
-      setGithubToken("");
-      setOracleParUrl("");
-      setBulkMirrors("");
-      await loadConfig();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || "failed to save");
+      }
+      if (Array.isArray(data.savedConfigs)) setSavedConfigs(data.savedConfigs);
+      if (Array.isArray(data.mirrorPool)) setMirrorPool(data.mirrorPool);
+      if (Array.isArray(data.recentDeploys)) setRecentDeploys(data.recentDeploys);
+      setStatusMsg(okText);
+      return true;
     } catch (e) {
-      setStatusMsg((e as Error)?.message || "error saving");
+      setErrorMsg((e as Error)?.message || "error saving");
+      return false;
     } finally {
       setSaving(false);
     }
   };
 
+  const handleAddConfig = async () => {
+    const addConfig: Record<string, unknown> = {
+      type: addType,
+      label: label.trim(),
+      makePrimary,
+    };
+    if (addType === "target") {
+      addConfig.targetUrl = targetUrl.trim();
+    } else if (addType === "jsdelivr") {
+      addConfig.githubRepo = githubRepo.trim();
+      addConfig.githubBranch = githubBranch.trim() || "main";
+      addConfig.githubToken = githubToken.trim();
+    } else if (addType === "oracle") {
+      addConfig.oracleParUrl = oracleParUrl.trim();
+    }
+    const ok = await sendUpdate({ addConfig }, "saved config row!");
+    if (ok) {
+      setLabel("");
+      setTargetUrl("");
+      setGithubRepo("");
+      setGithubToken("");
+      setOracleParUrl("");
+    }
+  };
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "16px", padding: "8px 0" }}>
+      {/* Saved Config Rows */}
       <div class="admin-card" style={{ padding: "14px", borderRadius: "12px", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)" }}>
-        <h3 style={{ margin: "0 0 8px", fontSize: "14px" }}>link generator providers</h3>
+        <h3 style={{ margin: "0 0 8px", fontSize: "14px" }}>saved provider configs ({savedConfigs.length})</h3>
         <p style={{ margin: "0 0 12px", fontSize: "12px", opacity: 0.7 }}>
-          here.now (svg & html) and direct svg links work automatically. optionally connect github (for jsdelivr/githack svg mass-deploy) or an oracle object storage par url below.
+          saved to cloudsync database — persists across refreshes and restarts. lock rows to protect them, or set any row as primary.
         </p>
 
-        <div style={{ display: "grid", gap: "10px" }}>
-          <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px" }}>
-            <span>default target url (leave blank for current origin)</span>
+        {savedConfigs.length === 0 ? (
+          <div style={{ fontSize: "12px", opacity: 0.6, padding: "8px 0" }}>
+            no provider configs saved yet — add one below.
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: "7px", marginBottom: "14px" }}>
+            {savedConfigs.map((row) => (
+              <div
+                key={row.id}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  flexWrap: "wrap",
+                  padding: "8px 10px",
+                  borderRadius: "10px",
+                  background: row.isPrimary ? "rgba(34, 197, 94, 0.08)" : "rgba(255,255,255,0.04)",
+                  border: row.isPrimary
+                    ? "1px solid rgba(34, 197, 94, 0.32)"
+                    : "1px solid rgba(255,255,255,0.08)",
+                  fontSize: "12px",
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: "10px",
+                    fontWeight: 700,
+                    padding: "2px 7px",
+                    borderRadius: "999px",
+                    background: "rgba(255,255,255,0.1)",
+                  }}
+                >
+                  {TYPE_LABELS[row.type]}
+                </span>
+                <span style={{ fontWeight: 700 }}>{row.label}</span>
+                <span style={{ opacity: 0.65, flex: 1, minWidth: "120px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {row.preview}
+                </span>
+
+                <button
+                  type="button"
+                  disabled={saving || row.isPrimary}
+                  onClick={() => void sendUpdate({ setPrimaryConfigId: row.id }, "updated primary config!")}
+                  style={{
+                    fontSize: "11px",
+                    padding: "4px 8px",
+                    borderRadius: "7px",
+                    border: "1px solid rgba(255,255,255,0.14)",
+                    background: row.isPrimary ? "rgba(34,197,94,0.2)" : "rgba(255,255,255,0.06)",
+                    color: row.isPrimary ? "#86efac" : "#fff",
+                    cursor: row.isPrimary ? "default" : "pointer",
+                  }}
+                >
+                  <i class="fa-solid fa-star" style={{ marginRight: "4px" }}></i>
+                  {row.isPrimary ? "primary" : "set primary"}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void sendUpdate({ toggleLockConfigId: row.id }, row.locked ? "unlocked row" : "locked row")}
+                  style={{
+                    fontSize: "11px",
+                    padding: "4px 8px",
+                    borderRadius: "7px",
+                    border: "1px solid rgba(255,255,255,0.14)",
+                    background: row.locked ? "rgba(251,191,36,0.18)" : "rgba(255,255,255,0.06)",
+                    color: row.locked ? "#fde68a" : "#fff",
+                    cursor: "pointer",
+                  }}
+                >
+                  <i class={`fa-solid ${row.locked ? "fa-lock" : "fa-lock-open"}`} style={{ marginRight: "4px" }}></i>
+                  {row.locked ? "locked" : "lock"}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={saving || row.locked}
+                  onClick={() => void sendUpdate({ deleteConfigId: row.id }, "deleted config row")}
+                  title={row.locked ? "Unlock row first to delete" : "Delete row"}
+                  style={{
+                    fontSize: "11px",
+                    padding: "4px 8px",
+                    borderRadius: "7px",
+                    border: "1px solid rgba(239,68,68,0.3)",
+                    background: "rgba(239,68,68,0.12)",
+                    color: "#fca5a5",
+                    opacity: row.locked ? 0.35 : 1,
+                    cursor: row.locked ? "not-allowed" : "pointer",
+                  }}
+                >
+                  <i class="fa-solid fa-trash"></i>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Add New Config Row Form */}
+        <div style={{ borderTop: "1px solid rgba(255,255,255,0.08)", paddingTop: "12px", display: "grid", gap: "10px" }}>
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            {(["jsdelivr", "oracle", "target"] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setAddType(t)}
+                style={{
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  padding: "6px 11px",
+                  borderRadius: "8px",
+                  border: addType === t ? "1px solid rgba(255,255,255,0.35)" : "1px solid rgba(255,255,255,0.1)",
+                  background: addType === t ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.03)",
+                  color: "#fff",
+                  cursor: "pointer",
+                }}
+              >
+                + {TYPE_LABELS[t]}
+              </button>
+            ))}
+          </div>
+
+          <input
+            type="text"
+            class="admin-input"
+            placeholder="nickname for this row (optional)"
+            value={label}
+            onInput={(e) => setLabel((e.target as HTMLInputElement).value)}
+          />
+
+          {addType === "target" && (
             <input
               type="text"
               class="admin-input"
@@ -99,83 +272,76 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
               value={targetUrl}
               onInput={(e) => setTargetUrl((e.target as HTMLInputElement).value)}
             />
-          </label>
+          )}
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: "8px" }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px" }}>
-              <span>github repo for jsdelivr svg (owner/repo)</span>
+          {addType === "jsdelivr" && (
+            <>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: "8px" }}>
+                <input
+                  type="text"
+                  class="admin-input"
+                  placeholder="owner/repo (e.g. bacon/cookie-svgs)"
+                  value={githubRepo}
+                  onInput={(e) => setGithubRepo((e.target as HTMLInputElement).value)}
+                />
+                <input
+                  type="text"
+                  class="admin-input"
+                  placeholder="main"
+                  value={githubBranch}
+                  onInput={(e) => setGithubBranch((e.target as HTMLInputElement).value)}
+                />
+              </div>
               <input
-                type="text"
+                type="password"
                 class="admin-input"
-                placeholder="username/svg-mirrors"
-                value={githubRepo}
-                onInput={(e) => setGithubRepo((e.target as HTMLInputElement).value)}
+                placeholder="github token (ghp_... or github_pat_...)"
+                value={githubToken}
+                onInput={(e) => setGithubToken((e.target as HTMLInputElement).value)}
               />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px" }}>
-              <span>branch</span>
-              <input
-                type="text"
-                class="admin-input"
-                value={githubBranch}
-                onInput={(e) => setGithubBranch((e.target as HTMLInputElement).value)}
-              />
-            </label>
-          </div>
+            </>
+          )}
 
-          <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px" }}>
-            <span>github personal access token {hasGithubToken ? "(configured ✓)" : "(not set)"}</span>
-            <input
-              type="password"
-              class="admin-input"
-              placeholder={hasGithubToken ? "enter new token to replace..." : "ghp_..."}
-              value={githubToken}
-              onInput={(e) => setGithubToken((e.target as HTMLInputElement).value)}
-            />
-          </label>
-
-          <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px" }}>
-            <span>oracle object storage par write url {hasOracleParUrl ? `(${oraclePreview})` : "(not set)"}</span>
+          {addType === "oracle" && (
             <input
               type="text"
               class="admin-input"
-              placeholder="https://objectstorage.us-ashburn-1.oraclecloud.com/p/.../n/.../b/.../o/"
+              placeholder="https://objectstorage.<region>.oraclecloud.com/p/.../o/"
               value={oracleParUrl}
               onInput={(e) => setOracleParUrl((e.target as HTMLInputElement).value)}
             />
-          </label>
+          )}
 
-          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={makePrimary}
+                onChange={(e) => setMakePrimary((e.target as HTMLInputElement).checked)}
+              />
+              <span>set as primary</span>
+            </label>
             <button
               type="button"
               class="admin-btn-primary"
               disabled={saving}
-              onClick={() =>
-                void saveUpdate(
-                  {
-                    targetUrl,
-                    githubRepo,
-                    githubBranch,
-                    ...(githubToken.trim() ? { githubToken: githubToken.trim() } : {}),
-                    ...(oracleParUrl.trim() ? { oracleParUrl: oracleParUrl.trim() } : {}),
-                  },
-                  "provider settings saved!",
-                )
-              }
+              onClick={() => void handleAddConfig()}
             >
-              {saving ? "saving..." : "save provider settings"}
+              {saving ? "saving..." : "save config row"}
             </button>
             {statusMsg && <span style={{ fontSize: "12px", color: "#4ade80" }}>{statusMsg}</span>}
+            {errorMsg && <span style={{ fontSize: "12px", color: "#f87171" }}>{errorMsg}</span>}
           </div>
         </div>
       </div>
 
+      {/* Extra Mirror Pool */}
       <div class="admin-card" style={{ padding: "14px", borderRadius: "12px", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)" }}>
-        <h3 style={{ margin: "0 0 8px", fontSize: "14px" }}>apps script & custom mirror pool ({mirrorPool.length})</h3>
+        <h3 style={{ margin: "0 0 8px", fontSize: "14px" }}>extra mirrors pool ({mirrorPool.length})</h3>
         <textarea
           class="admin-input"
           rows={3}
-          placeholder="paste one url per line (https://script.google.com/macros/s/.../exec, oracle, cloudflare, etc.)"
+          placeholder="paste one url per line (apps script, oracle, cloudflare, custom links)"
           value={bulkMirrors}
           onInput={(e) => setBulkMirrors((e.target as HTMLTextAreaElement).value)}
           style={{ width: "100%", marginBottom: "8px" }}
@@ -184,9 +350,12 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
           type="button"
           class="admin-btn-primary"
           disabled={saving || !bulkMirrors.trim()}
-          onClick={() => void saveUpdate({ addMirrorsText: bulkMirrors }, "added mirrors to pool!")}
+          onClick={async () => {
+            const ok = await sendUpdate({ addMirrorsText: bulkMirrors }, "added mirrors!");
+            if (ok) setBulkMirrors("");
+          }}
         >
-          add mirrors to pool
+          add mirrors
         </button>
 
         {mirrorPool.length > 0 && (
@@ -208,18 +377,25 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
                   [{m.label}] {m.url}
                 </span>
                 <span style={{ opacity: 0.65 }}>{m.claims} uses</span>
-                {m.reports > 0 && <span style={{ color: "#f87171" }}>{m.reports} reports</span>}
                 <button
                   type="button"
-                  onClick={() => void saveUpdate({ toggleMirrorId: m.id }, "updated mirror")}
+                  onClick={() => void sendUpdate({ toggleLockMirrorId: m.id }, m.locked ? "unlocked mirror" : "locked mirror")}
+                  style={{ fontSize: "11px", padding: "3px 7px", borderRadius: "6px", cursor: "pointer" }}
+                >
+                  {m.locked ? "locked" : "lock"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void sendUpdate({ toggleMirrorId: m.id }, "updated mirror")}
                   style={{ fontSize: "11px", padding: "3px 7px", borderRadius: "6px", cursor: "pointer" }}
                 >
                   {m.active ? "disable" : "enable"}
                 </button>
                 <button
                   type="button"
-                  onClick={() => void saveUpdate({ removeMirrorId: m.id }, "removed mirror")}
-                  style={{ fontSize: "11px", padding: "3px 7px", borderRadius: "6px", cursor: "pointer", color: "#f87171" }}
+                  disabled={Boolean(m.locked)}
+                  onClick={() => void sendUpdate({ removeMirrorId: m.id }, "removed mirror")}
+                  style={{ fontSize: "11px", padding: "3px 7px", borderRadius: "6px", cursor: m.locked ? "not-allowed" : "pointer", color: "#f87171", opacity: m.locked ? 0.35 : 1 }}
                 >
                   delete
                 </button>
@@ -231,11 +407,11 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
 
       {recentDeploys.length > 0 && (
         <div class="admin-card" style={{ padding: "14px", borderRadius: "12px", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)" }}>
-          <h3 style={{ margin: "0 0 8px", fontSize: "14px" }}>recent auto-deployed links ({recentDeploys.length})</h3>
+          <h3 style={{ margin: "0 0 8px", fontSize: "14px" }}>recent generated links ({recentDeploys.length})</h3>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px", maxHeight: "160px", overflowY: "auto", fontSize: "12px" }}>
             {recentDeploys.map((d) => (
               <div key={`${d.url}-${d.createdAt}`} style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                <span style={{ opacity: 0.65, minWidth: "95px" }}>{d.provider}</span>
+                <span style={{ opacity: 0.65, minWidth: "115px" }}>{d.provider}</span>
                 <a href={d.url} target="_blank" rel="noopener noreferrer" style={{ color: "#93c5fd", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {d.url}
                 </a>

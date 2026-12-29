@@ -13,7 +13,7 @@ interface ProviderInfo {
   badge: string;
   description: string;
   ready: boolean;
-  instant?: boolean;
+  temporary24h?: boolean;
   poolCount?: number;
 }
 
@@ -112,6 +112,7 @@ export default function LinksGeneratorModal() {
   const [history, setHistory] = useState<GeneratedLinkEntry[]>(() => loadHistory());
   const [showHistory, setShowHistory] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState<string>("");
+  const [show24hWarning, setShow24hWarning] = useState(false);
 
   const fetchProviders = useCallback(async () => {
     setLoadingProviders(true);
@@ -139,6 +140,7 @@ export default function LinksGeneratorModal() {
       setStep(1);
       setErrorMsg("");
       setShowHistory(false);
+      setShow24hWarning(false);
       setOpen(true);
       void fetchProviders();
     };
@@ -148,6 +150,7 @@ export default function LinksGeneratorModal() {
           setStep(1);
           setErrorMsg("");
           setShowHistory(false);
+          setShow24hWarning(false);
           void fetchProviders();
           return true;
         }
@@ -155,7 +158,10 @@ export default function LinksGeneratorModal() {
       });
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        if (show24hWarning) setShow24hWarning(false);
+        else setOpen(false);
+      }
     };
     document.addEventListener("toggleLinksGenerator", onToggle);
     document.addEventListener("openLinksGenerator", openWizard);
@@ -165,24 +171,27 @@ export default function LinksGeneratorModal() {
       document.removeEventListener("openLinksGenerator", openWizard);
       window.removeEventListener("keydown", onKey);
     };
-  }, [fetchProviders]);
+  }, [fetchProviders, show24hWarning]);
 
   const activeCloak = cloaks.find((c) => c.id === cloakPreset) || cloaks[0] || DEFAULT_CLOAKS[0]!;
   const resolvedTitle = customTitle.trim() || activeCloak.title;
   const activeProviderObj = providers.find((p) => p.id === selectedProvider);
+  const isHereNowSelected =
+    selectedProvider === "here-now-svg" || selectedProvider === "here-now-html";
 
   const copyText = async (text: string, label = "link") => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedUrl(text);
-      notifyToast("success", `copied ${label} to clipboard!`);
+      notifyToast("success", `copied ${label}!`);
       window.setTimeout(() => setCopiedUrl((cur) => (cur === text ? "" : cur)), 1800);
     } catch {
       notifyToast("error", "could not copy to clipboard");
     }
   };
 
-  const handleGenerate = async () => {
+  const runGenerate = async () => {
+    setShow24hWarning(false);
     setStep(3);
     setGenerating(true);
     setErrorMsg("");
@@ -199,12 +208,12 @@ export default function LinksGeneratorModal() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok || !data?.url) {
-        throw new Error(data?.error || `generation failed (${res.status})`);
+        throw new Error(data?.error || `couldn't create link (${res.status})`);
       }
       const entry: GeneratedLinkEntry = {
         url: data.url,
         altUrl: data.altUrl || null,
-        provider: data.provider || selectedProvider,
+        provider: data.provider || activeProviderObj?.name || selectedProvider,
         note: data.note || "",
         expiresAt: data.expiresAt || null,
         createdAt: Date.now(),
@@ -215,9 +224,9 @@ export default function LinksGeneratorModal() {
         saveHistory(next);
         return next;
       });
-      notifyToast("success", "fresh link deployed!");
+      notifyToast("success", "your link is ready!");
     } catch (err) {
-      const msg = (err as Error)?.message || "failed to generate link";
+      const msg = (err as Error)?.message || "couldn't create link";
       setErrorMsg(msg);
       notifyToast("error", msg);
     } finally {
@@ -225,11 +234,19 @@ export default function LinksGeneratorModal() {
     }
   };
 
+  const handleGenerateClick = () => {
+    if (isHereNowSelected) {
+      setShow24hWarning(true);
+      return;
+    }
+    void runGenerate();
+  };
+
   const openAboutBlank = (urlToEmbed?: string) => {
     const src = urlToEmbed || targetUrl;
     const win = window.open("about:blank", "_blank");
     if (!win) {
-      notifyToast("error", "popup blocked — allow popups for about:blank cloak");
+      notifyToast("error", "allow popups so we can open the hidden tab");
       return;
     }
     try {
@@ -237,9 +254,9 @@ export default function LinksGeneratorModal() {
       doc.open();
       doc.write(buildLocalHtml(src, resolvedTitle, activeCloak.favicon));
       doc.close();
-      notifyToast("success", `launched in about:blank as "${resolvedTitle}"`);
+      notifyToast("success", `opened hidden tab as "${resolvedTitle}"`);
     } catch {
-      notifyToast("error", "failed to write about:blank tab");
+      notifyToast("error", "couldn't open hidden tab");
     }
   };
 
@@ -266,20 +283,20 @@ export default function LinksGeneratorModal() {
   const copyDataUrl = () => {
     const html = buildLocalHtml(targetUrl, resolvedTitle, activeCloak.favicon);
     const dataUrl = `data:text/html;charset=utf-8;base64,${btoa(unescape(encodeURIComponent(html)))}`;
-    void copyText(dataUrl, "data: url");
+    void copyText(dataUrl, "instant link");
   };
 
   const copyBookmarklet = () => {
     const code = `javascript:(function(){var w=window.open('about:blank','_blank');if(!w)return;w.document.open();w.document.write(${JSON.stringify(buildLocalHtml(targetUrl, resolvedTitle, activeCloak.favicon))});w.document.close();})();`;
-    void copyText(code, "bookmarklet");
+    void copyText(code, "bookmark shortcut");
   };
 
   if (!open) return null;
 
   const stepLabels =
     mode === "offline"
-      ? ["pick type", "disguise", "launch / save"]
-      : ["pick host", "disguise", "your link"];
+      ? ["pick option", "disguise", "open or save"]
+      : ["pick link", "disguise", "your link"];
 
   return (
     <div
@@ -288,7 +305,7 @@ export default function LinksGeneratorModal() {
         if (e.target === e.currentTarget) setOpen(false);
       }}
     >
-      <div class="links-gen-modal" role="dialog" aria-label="Links Generator">
+      <div class="links-gen-modal" role="dialog" aria-label="Links Generator" style={{ position: "relative" }}>
         <div class="links-gen-header">
           <div class="links-gen-title-wrap">
             <div class="links-gen-icon">
@@ -404,9 +421,9 @@ export default function LinksGeneratorModal() {
               </div>
             </div>
           ) : step === 1 ? (
-            /* STEP 1: PICK HOST OR OFFLINE CLOAK */
+            /* STEP 1: PICK LINK TYPE */
             <div class="links-gen-step-panel">
-              <div class="links-gen-step-heading">where do you want to deploy your link?</div>
+              <div class="links-gen-step-heading">pick a link type</div>
               <div class="links-gen-providers">
                 {providers.map((p) => (
                   <button
@@ -430,7 +447,7 @@ export default function LinksGeneratorModal() {
                   </button>
                 ))}
                 {loadingProviders && providers.length === 0 && (
-                  <div class="links-gen-muted">loading providers...</div>
+                  <div class="links-gen-muted">loading options...</div>
                 )}
               </div>
 
@@ -446,8 +463,8 @@ export default function LinksGeneratorModal() {
                 <div class="links-gen-offline-banner-left">
                   <i class="fa-solid fa-mask"></i>
                   <div>
-                    <div class="links-gen-tool-title">offline & cloak tools</div>
-                    <div class="links-gen-tool-desc">about:blank, downloadable .svg / .html, bookmarklet, data: url</div>
+                    <div class="links-gen-tool-title">hidden tab & offline files</div>
+                    <div class="links-gen-tool-desc">open in a hidden tab or save a backup file to your device</div>
                   </div>
                 </div>
                 <i class="fa-solid fa-arrow-right" style={{ opacity: 0.7 }}></i>
@@ -458,10 +475,10 @@ export default function LinksGeneratorModal() {
             <div class="links-gen-step-panel">
               <div class="links-gen-chosen-bar">
                 <span>
-                  selected:{" "}
+                  chosen:{" "}
                   <strong>
                     {mode === "offline"
-                      ? "offline & cloak tools"
+                      ? "hidden tab & offline files"
                       : activeProviderObj?.name || selectedProvider}
                   </strong>
                 </span>
@@ -474,7 +491,7 @@ export default function LinksGeneratorModal() {
                 </button>
               </div>
 
-              <div class="links-gen-step-heading">pick how the browser tab should look</div>
+              <div class="links-gen-step-heading">pick what the tab should look like</div>
 
               <div class="links-gen-cloak-grid">
                 {cloaks.map((c) => (
@@ -493,7 +510,7 @@ export default function LinksGeneratorModal() {
               <input
                 type="text"
                 class="links-gen-input"
-                placeholder={`or type a custom tab title (default: ${activeCloak.title})`}
+                placeholder={`or type your own tab name (default: ${activeCloak.title})`}
                 value={customTitle}
                 onInput={(e) => setCustomTitle((e.target as HTMLInputElement).value)}
               />
@@ -511,10 +528,10 @@ export default function LinksGeneratorModal() {
                   <button
                     type="button"
                     class="links-gen-primary-btn"
-                    onClick={() => void handleGenerate()}
+                    onClick={handleGenerateClick}
                   >
                     <i class="fa-solid fa-wand-magic-sparkles"></i>
-                    <span>generate link</span>
+                    <span>make my link</span>
                   </button>
                 ) : (
                   <button
@@ -535,7 +552,7 @@ export default function LinksGeneratorModal() {
                 <>
                   <div class="links-gen-chosen-bar">
                     <span>
-                      disguise: <strong>{resolvedTitle}</strong>
+                      tab name: <strong>{resolvedTitle}</strong>
                     </span>
                     <button
                       type="button"
@@ -549,36 +566,36 @@ export default function LinksGeneratorModal() {
                     <button type="button" class="links-gen-tool-card" onClick={() => openAboutBlank()}>
                       <i class="fa-solid fa-window-restore"></i>
                       <div>
-                        <div class="links-gen-tool-title">launch in about:blank</div>
-                        <div class="links-gen-tool-desc">opens operation cookie hidden in an about:blank tab</div>
+                        <div class="links-gen-tool-title">open in hidden tab</div>
+                        <div class="links-gen-tool-desc">opens operation cookie disguised in a blank tab</div>
                       </div>
                     </button>
                     <button type="button" class="links-gen-tool-card" onClick={() => downloadFile("svg")}>
                       <i class="fa-solid fa-file-code"></i>
                       <div>
-                        <div class="links-gen-tool-title">download .svg launcher</div>
-                        <div class="links-gen-tool-desc">local inline svg file — double-click to open anytime</div>
+                        <div class="links-gen-tool-title">download backup file (.svg)</div>
+                        <div class="links-gen-tool-desc">save to your computer and double-click to open anytime</div>
                       </div>
                     </button>
                     <button type="button" class="links-gen-tool-card" onClick={() => downloadFile("html")}>
                       <i class="fa-solid fa-file-arrow-down"></i>
                       <div>
-                        <div class="links-gen-tool-title">download .html cloak file</div>
-                        <div class="links-gen-tool-desc">cloaked html file with your chosen title & favicon</div>
+                        <div class="links-gen-tool-title">download backup file (.html)</div>
+                        <div class="links-gen-tool-desc">disguised file you can open from your downloads folder</div>
                       </div>
                     </button>
                     <button type="button" class="links-gen-tool-card" onClick={copyBookmarklet}>
                       <i class="fa-solid fa-bookmark"></i>
                       <div>
-                        <div class="links-gen-tool-title">copy cloak bookmarklet</div>
-                        <div class="links-gen-tool-desc">paste as a bookmark url to open from any page</div>
+                        <div class="links-gen-tool-title">copy bookmark shortcut</div>
+                        <div class="links-gen-tool-desc">save as a browser bookmark to launch from any page</div>
                       </div>
                     </button>
                     <button type="button" class="links-gen-tool-card" onClick={copyDataUrl}>
                       <i class="fa-solid fa-code"></i>
                       <div>
-                        <div class="links-gen-tool-title">copy data: url</div>
-                        <div class="links-gen-tool-desc">base64 data:text/html link ready to paste</div>
+                        <div class="links-gen-tool-title">copy instant link</div>
+                        <div class="links-gen-tool-desc">paste into a new tab address bar to open</div>
                       </div>
                     </button>
                   </div>
@@ -596,9 +613,9 @@ export default function LinksGeneratorModal() {
               ) : generating ? (
                 <div class="links-gen-deploying">
                   <i class="fa-solid fa-spinner fa-spin"></i>
-                  <div class="links-gen-deploying-title">deploying your fresh link...</div>
+                  <div class="links-gen-deploying-title">making your link...</div>
                   <div class="links-gen-muted">
-                    pushing to {activeProviderObj?.name || selectedProvider} disguised as "{resolvedTitle}"
+                    setting up {activeProviderObj?.name || selectedProvider} as "{resolvedTitle}"
                   </div>
                 </div>
               ) : errorMsg ? (
@@ -611,12 +628,12 @@ export default function LinksGeneratorModal() {
                       onClick={() => setStep(1)}
                     >
                       <i class="fa-solid fa-arrow-left"></i>
-                      <span>pick another host</span>
+                      <span>pick another</span>
                     </button>
                     <button
                       type="button"
                       class="links-gen-primary-btn"
-                      onClick={() => void handleGenerate()}
+                      onClick={() => void runGenerate()}
                     >
                       <i class="fa-solid fa-rotate-right"></i>
                       <span>try again</span>
@@ -627,7 +644,7 @@ export default function LinksGeneratorModal() {
                 <>
                   <div class="links-gen-result">
                     <div class="links-gen-result-head">
-                      <span><i class="fa-solid fa-circle-check"></i> link live & ready</span>
+                      <span><i class="fa-solid fa-circle-check"></i> your link is ready!</span>
                       <span class="links-gen-result-meta">{latest.provider}</span>
                     </div>
                     <div class="links-gen-url-box">
@@ -658,20 +675,20 @@ export default function LinksGeneratorModal() {
                           onClick={() => openAboutBlank(latest.url)}
                         >
                           <i class="fa-solid fa-mask"></i>
-                          <span>cloak</span>
+                          <span>hidden tab</span>
                         </button>
                       </div>
                     </div>
                     {latest.altUrl && (
                       <div class="links-gen-alt-row">
-                        <span>backup url:</span>
+                        <span>extra link:</span>
                         <a href={latest.altUrl} target="_blank" rel="noopener noreferrer">
                           {latest.altUrl}
                         </a>
                         <button
                           type="button"
                           class="links-gen-tiny-copy"
-                          onClick={() => void copyText(latest.altUrl!, "backup link")}
+                          onClick={() => void copyText(latest.altUrl!, "extra link")}
                         >
                           copy
                         </button>
@@ -703,6 +720,37 @@ export default function LinksGeneratorModal() {
             </div>
           )}
         </div>
+
+        {/* 24-Hour Disclaimer Popup for here.now links */}
+        {show24hWarning && (
+          <div class="links-gen-confirm-overlay" onClick={() => setShow24hWarning(false)}>
+            <div class="links-gen-confirm-card" onClick={(e) => e.stopPropagation()}>
+              <div class="links-gen-confirm-icon">
+                <i class="fa-solid fa-clock"></i>
+              </div>
+              <h3 class="links-gen-confirm-title">24-hour link notice</h3>
+              <p class="links-gen-confirm-text">
+                <strong>{activeProviderObj?.name || selectedProvider}</strong> links are temporary and will only stay online for <strong>24 hours</strong>. when it expires, just come back here and generate a new one!
+              </p>
+              <div class="links-gen-step-footer">
+                <button
+                  type="button"
+                  class="links-gen-secondary-btn"
+                  onClick={() => setShow24hWarning(false)}
+                >
+                  cancel
+                </button>
+                <button
+                  type="button"
+                  class="links-gen-primary-btn"
+                  onClick={() => void runGenerate()}
+                >
+                  got it, make link
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
