@@ -121,8 +121,9 @@ export default function MusicStreamView() {
   const [currentTrack, setCurrentTrack] = useState<MusicTrack | null>(null);
   const [queue, setQueue] = useState<MusicTrack[]>([]);
   const [history, setHistory] = useState<MusicTrack[]>([]);
-  const [playbackMode, setPlaybackMode] = useState<"audio" | "hls" | "widget">("audio");
+  const [playbackMode, setPlaybackMode] = useState<"audio" | "hls" | "widget" | "youtube">("audio");
   const [widgetUrl, setWidgetUrl] = useState<string>("");
+  const [ytVideoId, setYtVideoId] = useState<string>("");
   const [streamLoading, setStreamLoading] = useState(false);
   const [playError, setPlayError] = useState("");
   const [isPlaying, setIsPlaying] = useState(false);
@@ -150,6 +151,7 @@ export default function MusicStreamView() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const widgetRef = useRef<HTMLIFrameElement | null>(null);
+  const ytRef = useRef<HTMLIFrameElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const filtersRef = useRef<BiquadFilterNode[]>([]);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -310,6 +312,12 @@ export default function MusicStreamView() {
         "https://w.soundcloud.com",
       );
     }
+    if (playbackMode === "youtube" && ytRef.current?.contentWindow) {
+      ytRef.current.contentWindow.postMessage(
+        JSON.stringify({ event: "command", func: "setVolume", args: [Math.round(effVol * 100)] }),
+        "*",
+      );
+    }
   }, [volume, muted, playbackMode]);
 
   // Live canvas visualizer
@@ -330,7 +338,7 @@ export default function MusicStreamView() {
       const barW = Math.max(2, (w - gap * (bars - 1)) / bars);
       const analyser = analyserRef.current;
 
-      if (analyser && isPlaying && playbackMode !== "widget") {
+      if (analyser && isPlaying && playbackMode !== "widget" && playbackMode !== "youtube") {
         const data = new Uint8Array(analyser.frequencyBinCount);
         analyser.getByteFrequencyData(data);
         for (let i = 0; i < bars; i++) {
@@ -455,6 +463,7 @@ export default function MusicStreamView() {
       setCurrentTime(0);
       setDuration(track.duration || 0);
       setWidgetUrl("");
+      setYtVideoId("");
 
       if (hlsRef.current) {
         hlsRef.current.destroy();
@@ -483,7 +492,12 @@ export default function MusicStreamView() {
         }
         if (d.duration && d.duration > 35) setDuration(d.duration);
 
-        if (d.mode === "widget") {
+        if (d.mode === "youtube" && d.videoId) {
+          setPlaybackMode("youtube");
+          setYtVideoId(String(d.videoId));
+          setIsPlaying(true);
+          setStreamLoading(false);
+        } else if (d.mode === "widget") {
           setPlaybackMode("widget");
           const targetUrl = encodeURIComponent(d.permalinkUrl || `https://api.soundcloud.com/tracks/${track.id}`);
           setWidgetUrl(
@@ -567,7 +581,10 @@ export default function MusicStreamView() {
 
   const playNext = useCallback(() => {
     if (repeat === "one" && currentTrack) {
-      if (playbackMode === "widget" && widgetRef.current?.contentWindow) {
+      if (playbackMode === "youtube" && ytRef.current?.contentWindow) {
+        ytRef.current.contentWindow.postMessage(JSON.stringify({ event: "command", func: "seekTo", args: [0, true] }), "*");
+        ytRef.current.contentWindow.postMessage(JSON.stringify({ event: "command", func: "playVideo", args: [] }), "*");
+      } else if (playbackMode === "widget" && widgetRef.current?.contentWindow) {
         widgetRef.current.contentWindow.postMessage(JSON.stringify({ method: "seekTo", value: 0 }), "https://w.soundcloud.com");
         widgetRef.current.contentWindow.postMessage(JSON.stringify({ method: "play" }), "https://w.soundcloud.com");
       } else if (audioRef.current) {
@@ -590,7 +607,9 @@ export default function MusicStreamView() {
 
   const playPrev = useCallback(() => {
     if (currentTime > 4) {
-      if (playbackMode === "widget" && widgetRef.current?.contentWindow) {
+      if (playbackMode === "youtube" && ytRef.current?.contentWindow) {
+        ytRef.current.contentWindow.postMessage(JSON.stringify({ event: "command", func: "seekTo", args: [0, true] }), "*");
+      } else if (playbackMode === "widget" && widgetRef.current?.contentWindow) {
         widgetRef.current.contentWindow.postMessage(JSON.stringify({ method: "seekTo", value: 0 }), "https://w.soundcloud.com");
       } else if (audioRef.current) {
         audioRef.current.currentTime = 0;
@@ -608,6 +627,14 @@ export default function MusicStreamView() {
 
   const togglePlayPause = useCallback(() => {
     if (!currentTrack) return;
+    if (playbackMode === "youtube" && ytRef.current?.contentWindow) {
+      ytRef.current.contentWindow.postMessage(
+        JSON.stringify({ event: "command", func: isPlaying ? "pauseVideo" : "playVideo", args: [] }),
+        "*",
+      );
+      setIsPlaying((p) => !p);
+      return;
+    }
     if (playbackMode === "widget" && widgetRef.current?.contentWindow) {
       widgetRef.current.contentWindow.postMessage(
         JSON.stringify({ method: isPlaying ? "pause" : "play" }),
@@ -629,7 +656,12 @@ export default function MusicStreamView() {
     (sec: number) => {
       const clamped = Math.max(0, Math.min(duration || 0, sec));
       setCurrentTime(clamped);
-      if (playbackMode === "widget" && widgetRef.current?.contentWindow) {
+      if (playbackMode === "youtube" && ytRef.current?.contentWindow) {
+        ytRef.current.contentWindow.postMessage(
+          JSON.stringify({ event: "command", func: "seekTo", args: [clamped, true] }),
+          "*",
+        );
+      } else if (playbackMode === "widget" && widgetRef.current?.contentWindow) {
         widgetRef.current.contentWindow.postMessage(
           JSON.stringify({ method: "seekTo", value: Math.round(clamped * 1000) }),
           "https://w.soundcloud.com",
@@ -672,6 +704,53 @@ export default function MusicStreamView() {
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
   }, [playbackMode, widgetUrl, muted, volume, playNext]);
+
+  // Hidden YouTube Music IFrame postMessage bridge (for official studio tracks)
+  useEffect(() => {
+    if (playbackMode !== "youtube" || !ytVideoId) return;
+    const onMsg = (ev: MessageEvent) => {
+      if (!ev.origin.includes("youtube")) return;
+      let data: { event?: string; info?: Record<string, unknown> | number } | null = null;
+      try {
+        data = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
+      } catch {
+        return;
+      }
+      if (!data) return;
+      if (data.event === "onReady" && ytRef.current?.contentWindow) {
+        ytRef.current.contentWindow.postMessage(
+          JSON.stringify({ event: "command", func: "setVolume", args: [Math.round((muted ? 0 : volume) * 100)] }),
+          "*",
+        );
+        ytRef.current.contentWindow.postMessage(
+          JSON.stringify({ event: "command", func: "playVideo", args: [] }),
+          "*",
+        );
+      } else if (data.event === "infoDelivery" && data.info && typeof data.info === "object") {
+        const info = data.info as { currentTime?: number; duration?: number; playerState?: number };
+        if (typeof info.currentTime === "number") setCurrentTime(info.currentTime);
+        if (typeof info.duration === "number" && info.duration > 0) setDuration(info.duration);
+        if (info.playerState === 1) setIsPlaying(true);
+        else if (info.playerState === 2) setIsPlaying(false);
+        else if (info.playerState === 0) playNext();
+      } else if (data.event === "onStateChange") {
+        if (data.info === 1) setIsPlaying(true);
+        else if (data.info === 2) setIsPlaying(false);
+        else if (data.info === 0) playNext();
+      }
+    };
+    window.addEventListener("message", onMsg);
+    // Send listening handshake so YouTube pushes infoDelivery updates
+    const handshake = window.setInterval(() => {
+      if (ytRef.current?.contentWindow) {
+        ytRef.current.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1 }), "*");
+      }
+    }, 600);
+    return () => {
+      window.removeEventListener("message", onMsg);
+      window.clearInterval(handshake);
+    };
+  }, [playbackMode, ytVideoId, muted, volume, playNext]);
 
   // MediaSession keyboard controls
   useEffect(() => {
@@ -760,7 +839,7 @@ export default function MusicStreamView() {
         }}
         onEnded={() => playNext()}
         onError={() => {
-          if (playbackMode !== "widget" && currentTrack) {
+          if (playbackMode !== "widget" && playbackMode !== "youtube" && currentTrack) {
             setPlayError("Stream hiccup — try another track");
             setIsPlaying(false);
           }
@@ -772,6 +851,16 @@ export default function MusicStreamView() {
           key={widgetUrl}
           src={widgetUrl}
           title="SoundCloud Audio Engine"
+          allow="autoplay; encrypted-media"
+          class="music-hidden-widget"
+        />
+      )}
+      {playbackMode === "youtube" && ytVideoId && (
+        <iframe
+          ref={ytRef}
+          key={ytVideoId}
+          src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytVideoId)}?enablejsapi=1&autoplay=1&controls=0&playsinline=1&rel=0&origin=${encodeURIComponent(window.location.origin)}`}
+          title="Music Audio Engine"
           allow="autoplay; encrypted-media"
           class="music-hidden-widget"
         />

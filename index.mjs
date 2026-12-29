@@ -23709,6 +23709,67 @@ async function findBestFullSoundCloudMatch(title, artist, expectedDurationSec = 
   return null;
 }
 
+async function findYouTubeMusicVideoId(title, artist) {
+  const cleanTitle = String(title || "")
+    .replace(/\s*[\(\[](?:remaster(?:ed)?|deluxe|explicit|clean|official|single|radio|album|bonus)[^\)\]]*[\)\]]/gi, "")
+    .trim();
+  const q = `${cleanTitle} ${String(artist || "").trim()}`.trim();
+  if (!q) return null;
+  const cacheKey = `ytm:vid:${q.toLowerCase()}`;
+  const hit = streamCatalogCache.get(cacheKey);
+  if (hit) return hit;
+
+  try {
+    // Official YouTube Music Songs filter (EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D) returns exact studio originals
+    const r = await fetch("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+      },
+      body: JSON.stringify({
+        context: {
+          client: { clientName: "WEB_REMIX", clientVersion: "1.20250101.01.00", hl: "en", gl: "US" },
+        },
+        query: q,
+        params: "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D",
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return null;
+    const txt = await r.text();
+    const m = txt.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
+    if (m && m[1]) {
+      streamCatalogCache.set(cacheKey, m[1]);
+      return m[1];
+    }
+    // Broader fallback without strict songs-only filter
+    const r2 = await fetch("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      },
+      body: JSON.stringify({
+        context: {
+          client: { clientName: "WEB_REMIX", clientVersion: "1.20250101.01.00", hl: "en", gl: "US" },
+        },
+        query: `${q} official audio`,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (r2.ok) {
+      const txt2 = await r2.text();
+      const m2 = txt2.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
+      if (m2 && m2[1]) {
+        streamCatalogCache.set(cacheKey, m2[1]);
+        return m2[1];
+      }
+    }
+  } catch {}
+  return null;
+}
+
 app.get("/api/music/play", async (req, res) => {
   const rawId = String(req.query.id || "").trim();
   const title = String(req.query.title || "").trim();
@@ -23732,6 +23793,9 @@ app.get("/api/music/play", async (req, res) => {
           artist || track?.user?.username,
           expectedDur || dur,
         );
+        if (fallback && fallback.mode !== "widget") return res.json(fallback);
+        const ytmVid = await findYouTubeMusicVideoId(title || track?.title, artist || track?.user?.username);
+        if (ytmVid) return res.json({ ok: true, mode: "youtube", videoId: ytmVid, duration: expectedDur || dur || 0 });
         if (fallback) return res.json(fallback);
         return res.json({
           ok: true,
@@ -23742,8 +23806,20 @@ app.get("/api/music/play", async (req, res) => {
       }
     }
 
-    // 2. Chart / Deezer track -> find full-length unencrypted SoundCloud stream
+    // 2. Chart / Studio track -> try high-confidence SoundCloud original first, else official YouTube Music studio track
     const matched = await findBestFullSoundCloudMatch(title, artist, expectedDur);
+    if (matched && matched.mode !== "widget") return res.json(matched);
+
+    const ytmVid = await findYouTubeMusicVideoId(title, artist);
+    if (ytmVid) {
+      return res.json({
+        ok: true,
+        mode: "youtube",
+        videoId: ytmVid,
+        duration: expectedDur || 0,
+      });
+    }
+
     if (matched) return res.json(matched);
 
     return res.status(404).json({ ok: false, error: "Could not find a full playable stream for this song" });
