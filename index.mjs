@@ -3512,10 +3512,7 @@ function setGuestIdCookie(res, req, guestId) {
 }
 
 function allocateDeterministicGuestId(seed, requestedGuestName = "") {
-  const reqClean = String(requestedGuestName || "").trim().toLowerCase();
-  if (/^guest_\d{4}$/.test(reqClean) && !guestIdOwnerMap.has(reqClean)) {
-    return reqClean;
-  }
+  // Never trust client-supplied requestedGuestName (prevents parallel tab-spam from minting multiple IDs)
   const hashHex = crypto
     .createHash("sha256")
     .update(String(seed || Math.random().toString()))
@@ -3539,6 +3536,26 @@ function allocateDeterministicGuestId(seed, requestedGuestName = "") {
   return `guest_${startNum}`;
 }
 
+// Per-IP new-guest allocation rate limiter (stops incognito/storage-clear/script tab spam cold)
+const guestAllocByIpMap = new Map(); // ip -> { count, windowStart, lastGuestId }
+const GUEST_ALLOC_WINDOW_MS = 10 * 60 * 1000;
+const GUEST_ALLOC_MAX_PER_IP = 2;
+
+function computeGuestIpUaKey(req) {
+  const ip = String(getClientIpSimple(req, req?.socket) || "").trim();
+  const ua = String(req?.headers?.["user-agent"] || "")
+    .trim()
+    .toLowerCase()
+    .slice(0, 180);
+  if (!ip) return "";
+  const hash = crypto
+    .createHash("sha256")
+    .update(`${ip}|${ua}`)
+    .digest("hex")
+    .slice(0, 20);
+  return `ipua:${hash}`;
+}
+
 function resolveLockedGuestIdentity(
   req,
   res,
@@ -3549,52 +3566,68 @@ function resolveLockedGuestIdentity(
   const fp = String(fingerprintId || reqSig.fingerprint_id || "").trim().slice(0, 120);
   const st = String(storageToken || reqSig.storage_token || "").trim().slice(0, 120);
   const cookieGuest = extractGuestIdCookieFromReqSync(req);
+  const ip = String(getClientIpSimple(req, req?.socket) || "").trim();
   const fpKey = fp ? `fp:${fp}` : "";
   const stKey = st ? `st:${st}` : "";
+  const ipUaKey = computeGuestIpUaKey(req);
 
-  // Priority: persistent storage token -> HttpOnly guest cookie -> hardware fingerprint fallback -> allocate once
-  // Checking storage_token/cookie first prevents identical school Chromebooks/iPads from colliding on fp.
+  // Strict unbypassable lookup order:
+  // 1) storage_token (normal tabs) -> 2) hardware fingerprint (incognito/SVG/about:blank tabs)
+  // 3) HttpOnly cookie -> 4) IP + User-Agent (cleared storage + blocked fingerprint + incognito spam)
   let locked = "";
   const stEntry = stKey ? deviceGuestIdMap.get(stKey) : null;
   const fpEntry = fpKey ? deviceGuestIdMap.get(fpKey) : null;
+  const ipUaEntry = ipUaKey ? deviceGuestIdMap.get(ipUaKey) : null;
+
   if (stEntry?.guestId) {
     locked = stEntry.guestId;
-  } else if (cookieGuest) {
-    const owner = guestIdOwnerMap.get(cookieGuest);
-    if (!owner || owner === stKey || owner === fpKey) {
-      locked = cookieGuest;
-    }
-  } else if (fpEntry?.guestId && !stKey) {
+  } else if (fpEntry?.guestId) {
     locked = fpEntry.guestId;
-  }
-
-  let dirty = false;
-  if (!locked) {
-    const seed = fp || st || `${getClientIpSimple(req, req?.socket)}|${String(req?.headers?.["user-agent"] || "")}|${requestedGuestName}`;
-    locked = allocateDeterministicGuestId(seed, requestedGuestName);
-    dirty = true;
+  } else if (cookieGuest) {
+    locked = cookieGuest;
+  } else if (ipUaEntry?.guestId) {
+    locked = ipUaEntry.guestId;
   }
 
   const now = Date.now();
-  const primaryKey = fpKey || stKey;
-  if (fpKey) {
-    const prev = deviceGuestIdMap.get(fpKey);
+  let dirty = false;
+
+  if (!locked) {
+    // Hard per-IP cap on minting brand-new guest IDs (stops UA-spoof / headless / multi-browser spam)
+    if (ip) {
+      let rec = guestAllocByIpMap.get(ip);
+      if (!rec || now - rec.windowStart > GUEST_ALLOC_WINDOW_MS) {
+        rec = { count: 0, windowStart: now, lastGuestId: "" };
+      }
+      if (rec.count >= GUEST_ALLOC_MAX_PER_IP && rec.lastGuestId) {
+        locked = rec.lastGuestId;
+      } else {
+        const seed = fp || st || ipUaKey || `${ip}|${String(req?.headers?.["user-agent"] || "")}`;
+        locked = allocateDeterministicGuestId(seed, "");
+        rec.count += 1;
+        rec.lastGuestId = locked;
+        guestAllocByIpMap.set(ip, rec);
+        dirty = true;
+      }
+    } else {
+      const seed = fp || st || String(req?.headers?.["user-agent"] || "guest");
+      locked = allocateDeterministicGuestId(seed, "");
+      dirty = true;
+    }
+  }
+
+  // Bind ALL available keys (fp, st, ipUa) to this locked guest ID so future tabs/incognito collapse to it
+  const keysToBind = [fpKey, stKey, ipUaKey].filter(Boolean);
+  for (const k of keysToBind) {
+    const prev = deviceGuestIdMap.get(k);
     if (!prev || prev.guestId !== locked) {
-      deviceGuestIdMap.set(fpKey, { guestId: locked, updatedAt: now });
+      deviceGuestIdMap.set(k, { guestId: locked, updatedAt: now });
       dirty = true;
     } else if (now - (prev.updatedAt || 0) > 6 * 60 * 60 * 1000) {
       prev.updatedAt = now;
     }
   }
-  if (stKey) {
-    const prev = deviceGuestIdMap.get(stKey);
-    if (!prev || prev.guestId !== locked) {
-      deviceGuestIdMap.set(stKey, { guestId: locked, updatedAt: now });
-      dirty = true;
-    } else if (now - (prev.updatedAt || 0) > 6 * 60 * 60 * 1000) {
-      prev.updatedAt = now;
-    }
-  }
+  const primaryKey = fpKey || stKey || ipUaKey;
   if (primaryKey && !guestIdOwnerMap.has(locked)) {
     guestIdOwnerMap.set(locked, primaryKey);
   }
@@ -3602,19 +3635,25 @@ function resolveLockedGuestIdentity(
     persistDeviceGuestIdMap();
   }
 
-  // Keep any other open tabs on the same browser unified under this locked guest ID
-  if (st) {
-    for (const c of liveClients.values()) {
-      if (c.verifiedUsername) continue;
-      if (c.storageToken === st && c.username !== locked) {
-        c.username = locked;
-      }
+  // Unify any other open tabs from the same device/browser/IP+UA under this exact locked guest ID
+  for (const c of liveClients.values()) {
+    if (c.verifiedUsername) continue;
+    if (
+      (st && c.storageToken === st) ||
+      (fp && c.fingerprintId === fp) ||
+      (ipUaKey && c.ipUaKey === ipUaKey)
+    ) {
+      if (c.username !== locked) c.username = locked;
     }
-    for (const hb of httpHeartbeats.values()) {
-      if (hb.verifiedUsername) continue;
-      if (hb.storageToken === st && hb.username !== locked) {
-        hb.username = locked;
-      }
+  }
+  for (const hb of httpHeartbeats.values()) {
+    if (hb.verifiedUsername) continue;
+    if (
+      (st && hb.storageToken === st) ||
+      (fp && hb.fingerprintId === fp) ||
+      (ipUaKey && hb.ipUaKey === ipUaKey)
+    ) {
+      if (hb.username !== locked) hb.username = locked;
     }
   }
 
@@ -7611,9 +7650,13 @@ function getPresenceSnapshot() {
     const resolvedId = Number(csRecord?.id || sessionUserId || 0);
     const guestDeviceDedup =
       isNumberedGuest && !csRecord
-        ? c.storageToken
-          ? `gst:${c.storageToken}`
-          : `name:${canonicalKey}`
+        ? c.ipUaKey
+          ? `gipua:${c.ipUaKey}`
+          : c.fingerprintId
+            ? `gfp:${c.fingerprintId}`
+            : c.storageToken
+              ? `gst:${c.storageToken}`
+              : `name:${canonicalKey}`
         : "";
     const dedupKey = resolvedId > 0 ? `id:${resolvedId}` : guestDeviceDedup || `name:${canonicalKey}`;
     onlineUsernameKeys.add(canonicalKey);
@@ -7907,6 +7950,29 @@ app.get("/api/live/stream", async (req, res) => {
     .toString()
     .replace(/^::ffff:/, "");
 
+  const streamIpUaKey = computeGuestIpUaKey(req);
+  // Evict excess duplicate SSE tabs from the same guest/device (max 2 concurrent SSE tabs per guest)
+  if (!authUser) {
+    const sameGuestTabs = [];
+    for (const existing of liveClients.values()) {
+      if (existing.verifiedUsername) continue;
+      if (
+        existing.username === username ||
+        (streamIpUaKey && existing.ipUaKey === streamIpUaKey)
+      ) {
+        sameGuestTabs.push(existing);
+      }
+    }
+    if (sameGuestTabs.length >= 2) {
+      sameGuestTabs.sort((a, b) => (a.connectedAt || 0) - (b.connectedAt || 0));
+      const toEvict = sameGuestTabs.slice(0, sameGuestTabs.length - 1);
+      for (const old of toEvict) {
+        liveClients.delete(old.id);
+        try { old.res?.end?.(); } catch {}
+      }
+    }
+  }
+
   const clientRecord = {
     res,
     id: clientId,
@@ -7915,6 +7981,7 @@ app.get("/api/live/stream", async (req, res) => {
     username,
     verifiedUsername: authUser ? authUser.username.toLowerCase() : null,
     ip,
+    ipUaKey: streamIpUaKey,
     fingerprintId: streamDevSig.fingerprint_id,
     storageToken: streamDevSig.storage_token,
     page,
@@ -8121,6 +8188,7 @@ app.post("/api/live/heartbeat", async (req, res) => {
       isIdle: Boolean(idle),
       lastSeen: now,
       ip: hbIp,
+      ipUaKey: computeGuestIpUaKey(req) || prevHb?.ipUaKey || "",
       fingerprintId: hbFp || prevHb?.fingerprintId || "",
       storageToken: hbSt || prevHb?.storageToken || "",
     });
