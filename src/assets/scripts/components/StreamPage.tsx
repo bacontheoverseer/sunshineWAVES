@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import MusicStreamView from "./MusicStreamView.tsx";
 
-export type StreamSection = "movies" | "anime" | "manga";
+export type StreamSection = "movies" | "anime" | "manga" | "music";
 
 interface MediaCardItem {
   id: number;
@@ -643,6 +644,18 @@ export default function StreamPage() {
               <i class="fa-solid fa-book-open"></i>
               <span>manga</span>
             </button>
+            <button
+              type="button"
+              class={`stream-tab-btn${section === "music" ? " active" : ""}`}
+              onClick={() => {
+                setSection("music");
+                setActivePlayer(null);
+                setMangaDetail(null);
+              }}
+            >
+              <i class="fa-solid fa-music"></i>
+              <span>music</span>
+            </button>
           </div>
 
           <button
@@ -655,7 +668,7 @@ export default function StreamPage() {
           </button>
         </div>
 
-        {!takoConfigured && (
+        {!takoConfigured && section !== "music" && (
           <div class="stream-setup-banner">
             <i class="fa-solid fa-key"></i>
             <span>
@@ -666,7 +679,9 @@ export default function StreamPage() {
         )}
 
         <div class="stream-body">
-          {activePlayer ? (
+          {section === "music" ? (
+            <MusicStreamView />
+          ) : activePlayer ? (
             /* CINEMA PLAYER / MANGA READER */
             <div class="stream-player-view">
               <div class="stream-player-header">

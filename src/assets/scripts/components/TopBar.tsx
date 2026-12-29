@@ -361,6 +361,20 @@ export default function TopBar() {
               <span class="top-cat-item-icon"><i class="fa-solid fa-book-open"></i></span>
               <span class="top-cat-item-label">manga</span>
             </a>
+            <a
+              href="#"
+              id="stream-music-btn"
+              class="top-cat-item"
+              title="Music (SoundCloud, Ad-Free)"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpenCategory(null);
+                document.dispatchEvent(new CustomEvent("openStreamView", { detail: { section: "music" } }));
+              }}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-music"></i></span>
+              <span class="top-cat-item-label">music</span>
+            </a>
           </div>
         </div>
 
