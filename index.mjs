@@ -17487,6 +17487,27 @@ app.use("/api/playables", async (req, res) => {
 // ==================== ULTIMATE GAME STASH (bubbls/ugs-singlefile) ====================
 let ugsGamesCache = { data: null, fetchedAt: 0 };
 let ugsGamesInFlight = null;
+let ugsTitlesMapCache = null;
+
+function getUgsTitlesMap() {
+  if (ugsTitlesMapCache) return ugsTitlesMapCache;
+  for (const candidate of [
+    path.join(__dirname, "public", "assets", "ugs-titles.json"),
+    path.join(__dirname, "dist", "assets", "ugs-titles.json"),
+  ]) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const parsed = JSON.parse(fs.readFileSync(candidate, "utf8"));
+        if (parsed && typeof parsed === "object") {
+          ugsTitlesMapCache = parsed;
+          return ugsTitlesMapCache;
+        }
+      }
+    } catch {}
+  }
+  ugsTitlesMapCache = {};
+  return ugsTitlesMapCache;
+}
 
 const UGS_EXCLUDED_FILES = new Set([
   "altsingle.html",
@@ -17740,6 +17761,7 @@ async function fetchUgsGamesCatalog() {
       }
     }
 
+    const titlesMap = getUgsTitlesMap();
     const out = [];
     const seenIds = new Set();
     for (const fileName of fileNames) {
@@ -17747,7 +17769,7 @@ async function fetchUgsGamesCatalog() {
       const idKey = id.toLowerCase();
       if (!id || seenIds.has(idKey)) continue;
       seenIds.add(idKey);
-      const name = formatUgsFilenameTitle(fileName);
+      const name = String(titlesMap[id] || "").trim() || formatUgsFilenameTitle(fileName);
       out.push({
         id,
         name,
