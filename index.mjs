@@ -22473,20 +22473,6 @@ app.get("/api/links/providers", async (req, res) => {
     cloakPresets: LINK_CLOAK_PRESETS,
     providers: [
       {
-        id: "ship-page",
-        name: "ship.page",
-        badge: "ready · 7d",
-        description: "instant disguised link on a fresh subdomain — works for 7 days",
-        ready: true,
-      },
-      {
-        id: "boomurl",
-        name: "boomurl",
-        badge: boomReady ? "ready · permanent" : "offline",
-        description: "permanent backup link on a fresh boomurl.me subdomain",
-        ready: boomReady,
-      },
-      {
         id: "here-now-svg",
         name: "here.now(svg)",
         badge: "ready · 24h",
@@ -22938,6 +22924,132 @@ app.post("/api/admin/links/boomurl/mint-key", verifyAdmin, async (req, res) => {
   } catch (err) {
     return res.status(502).json({ ok: false, error: err?.message || "boomurl mint failed" });
   }
+});
+
+// ── Global & Per-User Ads Control (Persisted in Aiven KV) ──
+const ADS_CONFIG_KV_KEY = "ads_config_v1";
+let adsConfigCache = {
+  globalEnabled: true,
+  disabledUsers: [],
+  forcedUsers: [],
+  loaded: false,
+};
+
+async function ensureAdsConfigLoaded() {
+  if (adsConfigCache.loaded) return adsConfigCache;
+  try {
+    if (typeof kvGetJson === "function") {
+      const saved = await kvGetJson(ADS_CONFIG_KV_KEY);
+      if (saved && typeof saved === "object") {
+        adsConfigCache = {
+          globalEnabled: saved.globalEnabled !== false,
+          disabledUsers: Array.isArray(saved.disabledUsers)
+            ? [...new Set(saved.disabledUsers.map((u) => String(u || "").trim().toLowerCase()).filter(Boolean))]
+            : [],
+          forcedUsers: Array.isArray(saved.forcedUsers)
+            ? [...new Set(saved.forcedUsers.map((u) => String(u || "").trim().toLowerCase()).filter(Boolean))]
+            : [],
+          loaded: true,
+        };
+        return adsConfigCache;
+      }
+    }
+  } catch {}
+  adsConfigCache.loaded = true;
+  return adsConfigCache;
+}
+
+async function isOwnerOrAdminAdsReq(req) {
+  const key = req.headers["x-admin-key"] || req.query.key;
+  if (key && key === ADMIN_SECRET) return true;
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt: USE_SUPABASE_CLOUDSYNC });
+    if (authUser?.username) {
+      const role = getUserChatRole(authUser.username);
+      if (role === "owner" || role === "admin") return true;
+    }
+  } catch {}
+  return false;
+}
+
+app.get("/api/ads/config", async (req, res) => {
+  const cfg = await ensureAdsConfigLoaded();
+  let userLower = String(req.query.user || "").trim().toLowerCase();
+  if (!userLower) {
+    try {
+      const authUser = await getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt: USE_SUPABASE_CLOUDSYNC });
+      if (authUser?.username) userLower = authUser.username.toLowerCase();
+    } catch {}
+  }
+  const forced = Boolean(userLower && cfg.forcedUsers.includes(userLower));
+  const disabled = Boolean(userLower && cfg.disabledUsers.includes(userLower));
+  const adsEnabled = forced ? true : (!cfg.globalEnabled || disabled ? false : true);
+  res.json({
+    ok: true,
+    adsEnabled,
+    override: forced ? "force_on" : (!cfg.globalEnabled || disabled ? "off" : "default"),
+    globalEnabled: cfg.globalEnabled,
+    disabledUsers: cfg.disabledUsers,
+    forcedUsers: cfg.forcedUsers,
+  });
+});
+
+app.get("/api/admin/ads/config", async (req, res) => {
+  if (!(await isOwnerOrAdminAdsReq(req))) {
+    return res.status(401).json({ ok: false, error: "unauthorized" });
+  }
+  const cfg = await ensureAdsConfigLoaded();
+  res.json({
+    ok: true,
+    globalEnabled: cfg.globalEnabled,
+    disabledUsers: cfg.disabledUsers,
+    forcedUsers: cfg.forcedUsers,
+  });
+});
+
+app.post("/api/admin/ads/config", async (req, res) => {
+  if (!(await isOwnerOrAdminAdsReq(req))) {
+    return res.status(401).json({ ok: false, error: "unauthorized" });
+  }
+  const cfg = await ensureAdsConfigLoaded();
+  const body = req.body || {};
+  if (typeof body.globalEnabled === "boolean") {
+    cfg.globalEnabled = body.globalEnabled;
+  }
+  if (Array.isArray(body.disabledUsers)) {
+    cfg.disabledUsers = [...new Set(body.disabledUsers.map((u) => String(u || "").trim().toLowerCase()).filter(Boolean))].slice(0, 500);
+  }
+  if (Array.isArray(body.forcedUsers)) {
+    cfg.forcedUsers = [...new Set(body.forcedUsers.map((u) => String(u || "").trim().toLowerCase()).filter(Boolean))].slice(0, 500);
+  }
+  try {
+    if (typeof kvSetJson === "function") {
+      await kvSetJson(ADS_CONFIG_KV_KEY, {
+        globalEnabled: cfg.globalEnabled,
+        disabledUsers: cfg.disabledUsers,
+        forcedUsers: cfg.forcedUsers,
+      });
+    }
+  } catch (err) {
+    console.warn("[ads-config] failed to persist to Aiven:", err?.message || err);
+  }
+  broadcastToClients(
+    {
+      type: "ads-config:updated",
+      config: {
+        globalEnabled: cfg.globalEnabled,
+        disabledUsers: cfg.disabledUsers,
+        forcedUsers: cfg.forcedUsers,
+      },
+    },
+    "all",
+  );
+  res.json({
+    ok: true,
+    globalEnabled: cfg.globalEnabled,
+    disabledUsers: cfg.disabledUsers,
+    forcedUsers: cfg.forcedUsers,
+  });
 });
 
 app.get("/api/stream/status", async (_req, res) => {

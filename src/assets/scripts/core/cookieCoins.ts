@@ -195,7 +195,27 @@ export function getAdFreeUntil(): number {
 }
 
 export function isAdFreeActive(): boolean {
+  try {
+    const ov = localStorage.getItem("sunshine_server_ads_override");
+    if (ov === "off") return true;
+    if (ov === "force_on") return false;
+  } catch {}
   return isCookieMasterActive() || getAdFreeUntil() > Date.now();
+}
+
+export function applyServerAdsConfig(
+  cfg: { globalEnabled?: boolean; disabledUsers?: string[]; forcedUsers?: string[] } | null,
+  username?: string | null,
+): void {
+  if (!cfg) return;
+  try {
+    const u = String(username || "").trim().toLowerCase();
+    const forced = Boolean(u && Array.isArray(cfg.forcedUsers) && cfg.forcedUsers.includes(u));
+    const disabled = Boolean(u && Array.isArray(cfg.disabledUsers) && cfg.disabledUsers.includes(u));
+    const ov = forced ? "force_on" : cfg.globalEnabled === false || disabled ? "off" : "default";
+    localStorage.setItem("sunshine_server_ads_override", ov);
+  } catch {}
+  syncAdFreeDomClass();
 }
 
 export function syncAdFreeDomClass(): void {

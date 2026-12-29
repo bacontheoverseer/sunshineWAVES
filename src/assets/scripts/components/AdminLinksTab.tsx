@@ -40,7 +40,7 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
   const [mirrorPool, setMirrorPool] = useState<MirrorItem[]>([]);
   const [recentDeploys, setRecentDeploys] = useState<RecentDeploy[]>([]);
 
-  const [addType, setAddType] = useState<"jsdelivr" | "oracle" | "boomurl" | "target">("boomurl");
+  const [addType, setAddType] = useState<"jsdelivr" | "oracle" | "target">("jsdelivr");
   const [label, setLabel] = useState("");
   const [targetUrl, setTargetUrl] = useState("");
   const [githubRepo, setGithubRepo] = useState("");
@@ -308,7 +308,7 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
         {/* Add New Config Row Form */}
         <div style={{ borderTop: "1px solid rgba(255,255,255,0.08)", paddingTop: "12px", display: "grid", gap: "10px" }}>
           <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-            {(["boomurl", "jsdelivr", "oracle", "target"] as const).map((t) => (
+            {(["jsdelivr", "oracle", "target"] as const).map((t) => (
               <button
                 key={t}
                 type="button"

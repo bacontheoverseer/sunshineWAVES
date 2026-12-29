@@ -3,7 +3,7 @@
  * Connects to Sunshine SSE channel for live status and remote administration / sound effects / trolls.
  */
 import { applyExtendedChaosEffect, clearExtendedChaosEffects } from "./visualTrolls";
-import { addCookieCoins, activateAdFreePass, getCookieMasterState, setCookieMasterState } from "./cookieCoins";
+import { addCookieCoins, activateAdFreePass, applyServerAdsConfig, getCookieMasterState, setCookieMasterState } from "./cookieCoins";
 import { addShopPrankTokens } from "./gamePass";
 import { addCandyCanes } from "./christmasEvent";
 import { executeAiAction } from "./aiAgent.ts";
@@ -2079,6 +2079,8 @@ function handleIncomingLiveMessage(msg: any): void {
             }
           } catch {}
         })();
+    } else if (msg.type === "ads-config:updated" && msg.config) {
+      applyServerAdsConfig(msg.config, currentUsername || getActiveUsername());
     } else if (msg.type === "oxium:promo" && msg.promo) {
       showOxiumPromoToast(msg.promo);
     }
@@ -2088,6 +2090,19 @@ function handleIncomingLiveMessage(msg: any): void {
 }
 
 export function initLiveClient(): void {
+  // Sync server-controlled global & per-user ads toggle on startup
+  try {
+    const u = encodeURIComponent(getActiveUsername() || "");
+    const tok = localStorage.getItem("auth_token") || "";
+    void fetch(`/api/ads/config?user=${u}`, {
+      headers: tok ? { Authorization: `Bearer ${tok}` } : undefined,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.ok) applyServerAdsConfig(d, getActiveUsername());
+      })
+      .catch(() => {});
+  } catch {}
   if (typeof window === "undefined") return;
 
   if (!idleListenersBound) {

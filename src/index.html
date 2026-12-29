@@ -178,6 +178,9 @@
         ];
         function isAdFreePurchased() {
           try {
+            var srvOverride = localStorage.getItem("sunshine_server_ads_override");
+            if (srvOverride === "off") return true;
+            if (srvOverride === "force_on") return false;
             var until = Number(localStorage.getItem("sunshine_ad_free_until") || "0");
             if (isFinite(until) && until > Date.now()) return true;
             var rawMaster = localStorage.getItem("cookie_master_status_v1");

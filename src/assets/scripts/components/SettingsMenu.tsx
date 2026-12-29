@@ -118,6 +118,71 @@ export default function SettingsMenu() {
   const [activeTab, setActiveTab] = useState("preferences");
   const [legalDoc, setLegalDoc] = useState<"terms" | "privacy">("terms");
   const [legalFullscreen, setLegalFullscreen] = useState(false);
+
+  // Admin / Owner Ads Control state (only shown if server verifies owner/admin)
+  const [canManageAds, setCanManageAds] = useState(false);
+  const [adsGlobalEnabled, setAdsGlobalEnabled] = useState(true);
+  const [adsDisabledUsers, setAdsDisabledUsers] = useState<string[]>([]);
+  const [adsForcedUsers, setAdsForcedUsers] = useState<string[]>([]);
+  const [adsTargetUser, setAdsTargetUser] = useState("");
+  const [adsSaving, setAdsSaving] = useState(false);
+  const [adsMsg, setAdsMsg] = useState("");
+
+  const getAdsAdminHeaders = () => {
+    const h: Record<string, string> = { "Content-Type": "application/json" };
+    try {
+      const tok = localStorage.getItem("auth_token") || "";
+      if (tok) h["Authorization"] = `Bearer ${tok}`;
+      const akey = localStorage.getItem("sunshine_admin_key") || localStorage.getItem("admin_secret") || "";
+      if (akey) h["x-admin-key"] = akey;
+    } catch {}
+    return h;
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetch("/api/admin/ads/config", { headers: getAdsAdminHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.ok) {
+          setCanManageAds(true);
+          setAdsGlobalEnabled(d.globalEnabled !== false);
+          setAdsDisabledUsers(Array.isArray(d.disabledUsers) ? d.disabledUsers : []);
+          setAdsForcedUsers(Array.isArray(d.forcedUsers) ? d.forcedUsers : []);
+        } else {
+          setCanManageAds(false);
+        }
+      })
+      .catch(() => setCanManageAds(false));
+  }, [isOpen]);
+
+  const saveAdsConfig = async (
+    next: { globalEnabled: boolean; disabledUsers: string[]; forcedUsers: string[] },
+    okLabel: string,
+  ) => {
+    setAdsSaving(true);
+    setAdsMsg("");
+    try {
+      const r = await fetch("/api/admin/ads/config", {
+        method: "POST",
+        headers: getAdsAdminHeaders(),
+        body: JSON.stringify(next),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d?.ok) {
+        setAdsGlobalEnabled(d.globalEnabled !== false);
+        setAdsDisabledUsers(Array.isArray(d.disabledUsers) ? d.disabledUsers : []);
+        setAdsForcedUsers(Array.isArray(d.forcedUsers) ? d.forcedUsers : []);
+        setAdsMsg(okLabel);
+      } else {
+        setAdsMsg(d?.error || "failed to save");
+      }
+    } catch {
+      setAdsMsg("network error");
+    } finally {
+      setAdsSaving(false);
+    }
+  };
   const [openSelector, setOpenSelector] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -652,6 +717,153 @@ export default function SettingsMenu() {
                 }
               />
             </div>
+            {canManageAds && (
+              <div
+                class="settings-item"
+                style={{
+                  border: "1px solid rgba(255,255,255,0.14)",
+                  borderRadius: "12px",
+                  padding: "14px",
+                  background: "rgba(255,255,255,0.03)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "10px",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
+                  <div>
+                    <label style={{ display: "block", marginBottom: "2px" }}>
+                      <i class="fa-solid fa-rectangle-ad" style={{ marginRight: "6px" }}></i>
+                      ads for everyone (admin)
+                    </label>
+                    <p style={{ margin: 0 }}>
+                      flip off to disable ads for all users immediately, or manage specific usernames below.
+                    </p>
+                  </div>
+                  <Toggle
+                    id="admin-global-ads-toggle"
+                    checked={adsGlobalEnabled}
+                    onChange={(v) =>
+                      void saveAdsConfig(
+                        { globalEnabled: v, disabledUsers: adsDisabledUsers, forcedUsers: adsForcedUsers },
+                        v ? "ads enabled for everyone" : "ads disabled for everyone",
+                      )
+                    }
+                  />
+                </div>
+
+                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+                  <input
+                    type="text"
+                    placeholder="username (e.g. friend or guest_1234)"
+                    value={adsTargetUser}
+                    onInput={(e) => setAdsTargetUser((e.currentTarget as HTMLInputElement).value)}
+                    style={{
+                      flex: 1,
+                      minWidth: "160px",
+                      padding: "7px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid rgba(255,255,255,0.16)",
+                      background: "rgba(0,0,0,0.35)",
+                      color: "#fff",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={adsSaving || !adsTargetUser.trim()}
+                    class="legal-pill-btn"
+                    onClick={() => {
+                      const u = adsTargetUser.trim().toLowerCase().replace(/^@+/, "");
+                      if (!u) return;
+                      const nextDisabled = [...new Set([...adsDisabledUsers, u])];
+                      const nextForced = adsForcedUsers.filter((x) => x !== u);
+                      setAdsTargetUser("");
+                      void saveAdsConfig(
+                        { globalEnabled: adsGlobalEnabled, disabledUsers: nextDisabled, forcedUsers: nextForced },
+                        `disabled ads for @${u}`,
+                      );
+                    }}
+                  >
+                    no ads for user
+                  </button>
+                  <button
+                    type="button"
+                    disabled={adsSaving || !adsTargetUser.trim()}
+                    class="legal-pill-btn"
+                    onClick={() => {
+                      const u = adsTargetUser.trim().toLowerCase().replace(/^@+/, "");
+                      if (!u) return;
+                      const nextForced = [...new Set([...adsForcedUsers, u])];
+                      const nextDisabled = adsDisabledUsers.filter((x) => x !== u);
+                      setAdsTargetUser("");
+                      void saveAdsConfig(
+                        { globalEnabled: adsGlobalEnabled, disabledUsers: nextDisabled, forcedUsers: nextForced },
+                        `forced ads on for @${u}`,
+                      );
+                    }}
+                  >
+                    force ads on
+                  </button>
+                </div>
+
+                {adsDisabledUsers.length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
+                    <span style={{ fontSize: "11px", opacity: 0.65 }}>ads off:</span>
+                    {adsDisabledUsers.map((u) => (
+                      <button
+                        key={`off-${u}`}
+                        type="button"
+                        class="legal-pill-btn"
+                        style={{ padding: "3px 8px", fontSize: "11px" }}
+                        title="Click to remove"
+                        onClick={() =>
+                          void saveAdsConfig(
+                            {
+                              globalEnabled: adsGlobalEnabled,
+                              disabledUsers: adsDisabledUsers.filter((x) => x !== u),
+                              forcedUsers: adsForcedUsers,
+                            },
+                            `removed @${u} from no-ads list`,
+                          )
+                        }
+                      >
+                        @{u} ×
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {adsForcedUsers.length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
+                    <span style={{ fontSize: "11px", opacity: 0.65 }}>ads forced on:</span>
+                    {adsForcedUsers.map((u) => (
+                      <button
+                        key={`on-${u}`}
+                        type="button"
+                        class="legal-pill-btn"
+                        style={{ padding: "3px 8px", fontSize: "11px", borderColor: "rgba(248,113,113,0.4)" }}
+                        title="Click to remove"
+                        onClick={() =>
+                          void saveAdsConfig(
+                            {
+                              globalEnabled: adsGlobalEnabled,
+                              disabledUsers: adsDisabledUsers,
+                              forcedUsers: adsForcedUsers.filter((x) => x !== u),
+                            },
+                            `removed @${u} from forced-ads list`,
+                          )
+                        }
+                      >
+                        @{u} ×
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {adsMsg && <div style={{ fontSize: "11px", color: "#86efac" }}>{adsMsg}</div>}
+              </div>
+            )}
             <div class="settings-item">
               <label>welcome tour</label>
               <p>take a quick guided walkthrough of operation cookie features.</p>
