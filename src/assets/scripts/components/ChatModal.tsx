@@ -15,6 +15,8 @@ import {
   isClientAutoIdle,
   isClientIdleDisconnected,
   isLiveStreamConnected,
+  getActiveListeningTrack,
+  type ListeningTrackPresence,
 } from "../core/liveClient.ts";
 import {
   awardChatMessageCoins,
@@ -187,6 +189,7 @@ interface OnlineUser {
   game?: string;
   isPlayingGame?: boolean;
   gameStartedAt?: number;
+  listeningTrack?: ListeningTrackPresence | null;
   lastSeen?: number;
   bio?: string;
   statusText?: string;
@@ -218,6 +221,7 @@ interface UserProfileDetails {
   game: string;
   isPlayingGame: boolean;
   gameStartedAt: number;
+  listeningTrack?: ListeningTrackPresence | null;
   lastSeen: number;
   stats: {
     totalSeconds: number;
@@ -1469,7 +1473,17 @@ const ChatUserRow = memo(function ChatUserRow({
           )}
           {!offline && u.isSelf && <span class="chat-you-pill">you</span>}
         </div>
-        {!offline && dotStatus !== "idle" && !u.isIdle && playingDurationLabel ? (
+        {!offline && u.listeningTrack?.title ? (
+          <div
+            class="chat-user-music-sub"
+            title={`Listening to ${u.listeningTrack.title} - ${u.listeningTrack.artist}`}
+          >
+            <i class="fa-solid fa-headphones"></i>
+            <span>
+              {u.listeningTrack.title} - {u.listeningTrack.artist}
+            </span>
+          </div>
+        ) : !offline && dotStatus !== "idle" && !u.isIdle && playingDurationLabel ? (
           <div class="chat-user-game-sub" title={`Playing ${u.game}`}>
             <i class="fa-solid fa-gamepad"></i>
             <span>
@@ -1716,6 +1730,17 @@ export default function ChatModal() {
   const [selfRole, setSelfRole] = useState<ChatRole>("member");
   const [selfTimeout, setSelfTimeout] = useState<{ until: number; reason?: string } | null>(null);
   const [selfIdle, setSelfIdle] = useState<boolean>(() => isClientAutoIdle());
+  const [myListeningTrack, setMyListeningTrack] = useState<ListeningTrackPresence | null>(() =>
+    getActiveListeningTrack()
+  );
+  useEffect(() => {
+    const onListenChange = (ev: Event) => {
+      const detail = (ev as CustomEvent<ListeningTrackPresence | null>).detail ?? null;
+      setMyListeningTrack(detail);
+    };
+    window.addEventListener("sunshine-listening-change", onListenChange);
+    return () => window.removeEventListener("sunshine-listening-change", onListenChange);
+  }, []);
   const hydratedLocalCustomForRef = useRef<string | null>(null);
   const [chatGroups, setChatGroups] = useState<ChatGroupDef[]>([]);
   const [chatChannels, setChatChannels] = useState<ChatChannelDef[]>(DEFAULT_CHAT_CHANNELS);
@@ -5458,6 +5483,7 @@ export default function ChatModal() {
         game: selfIsIdle ? "browsing" : myGameSession.game,
         isPlayingGame: !selfIsIdle && myGameSession.isPlayingGame,
         gameStartedAt: selfIsIdle ? 0 : myGameSession.gameStartedAt,
+        listeningTrack: myListeningTrack,
         bio: myServerRecord?.bio ?? editingBio,
         statusText: myServerRecord?.statusText ?? editingStatusText,
         customization: editingCustom || myServerRecord?.customization || null,
@@ -5480,6 +5506,7 @@ export default function ChatModal() {
         game: selfIdle ? "browsing" : myGameSession.game,
         isPlayingGame: !selfIdle && myGameSession.isPlayingGame,
         gameStartedAt: selfIdle ? 0 : myGameSession.gameStartedAt,
+        listeningTrack: myListeningTrack,
         bio: "",
         statusText: "",
         customization: null,
@@ -5505,6 +5532,7 @@ export default function ChatModal() {
           game: su.game || "browsing",
           isPlayingGame: Boolean(su.isPlayingGame),
           gameStartedAt: Number(su.gameStartedAt) || 0,
+          listeningTrack: su.listeningTrack || null,
           bio: su.bio || "",
           statusText: su.statusText || "",
           customization: su.customization || null,
@@ -5521,6 +5549,7 @@ export default function ChatModal() {
     cloudUser,
     serverOnlineUsers,
     myGameSession,
+    myListeningTrack,
     editingBio,
     editingStatusText,
     editingCustom,
@@ -6853,7 +6882,17 @@ export default function ChatModal() {
                         ? "idle (auto)"
                         : editingCustom.presenceStatus || "online")}
                   </span>
-                  {!selfIdle &&
+                  {myListeningTrack?.title ? (
+                    <div
+                      class="chat-profile-music-status"
+                      title={`Listening to ${myListeningTrack.title} - ${myListeningTrack.artist}`}
+                    >
+                      <i class="fa-solid fa-headphones"></i>
+                      <span>
+                        {myListeningTrack.title} - {myListeningTrack.artist}
+                      </span>
+                    </div>
+                  ) : !selfIdle &&
                     editingCustom.presenceStatus !== "idle" &&
                     myGameSession.isPlayingGame &&
                     myGameSession.game && (
@@ -8849,6 +8888,26 @@ export default function ChatModal() {
                         {verifiedProfile?.statusText && !isViewingSelf && (
                           <div class="chat-profile-custom-status">{verifiedProfile.statusText}</div>
                         )}
+                        {(() => {
+                          const activeListen = isViewingSelf
+                            ? myListeningTrack
+                            : onlineMatch?.listeningTrack || verifiedProfile?.listeningTrack || null;
+                          if (!activeListen?.title) return null;
+                          return (
+                            <div
+                              class="chat-profile-listening-pill"
+                              title={`Listening to ${activeListen.title} - ${activeListen.artist}`}
+                            >
+                              {activeListen.artwork && (
+                                <img class="chat-profile-listening-art" src={activeListen.artwork} alt="" />
+                              )}
+                              <i class="fa-solid fa-headphones"></i>
+                              <span>
+                                {activeListen.title} - {activeListen.artist}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       {/* Quick Actions Row for other users — right under identity */}

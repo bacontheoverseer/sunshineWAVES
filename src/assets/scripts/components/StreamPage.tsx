@@ -219,7 +219,15 @@ function groupMangaTitles(items: MangaTitle[]): GroupedMangaItem[] {
 export default function StreamPage() {
   const [open, setOpen] = useState(false);
   const [section, setSection] = useState<StreamSection>("movies");
+  const [musicMounted, setMusicMounted] = useState(false);
   const [takoConfigured, setTakoConfigured] = useState<boolean>(true);
+  const [disclaimerDismissed, setDisclaimerDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("cookie_stream_disclaimer_dismissed_v1") === "1";
+    } catch {
+      return false;
+    }
+  });
 
   // Movies & TV state
   const [videoKind, setVideoKind] = useState<"movie" | "tv">("movie");
@@ -585,10 +593,21 @@ export default function StreamPage() {
     });
   };
 
-  if (!open) return null;
+  useEffect(() => {
+    if (open && section === "music" && !musicMounted) {
+      setMusicMounted(true);
+    }
+  }, [open, section, musicMounted]);
+
+  if (!open && !musicMounted) return null;
 
   return (
-    <div class="stream-overlay" role="dialog" aria-label="Stream">
+    <div
+      class="stream-overlay"
+      role="dialog"
+      aria-label="Stream"
+      style={!open ? { display: "none" } : undefined}
+    >
       <div class="stream-shell">
         {/* Clean Minimal Top Bar */}
         <div class="stream-topbar">
@@ -668,6 +687,29 @@ export default function StreamPage() {
           </button>
         </div>
 
+        {!disclaimerDismissed && (
+          <div class="stream-disclaimer-banner" role="note">
+            <i class="fa-solid fa-circle-info"></i>
+            <span>
+              Operation Cookie does not host any streaming media. By accessing this media, you assume full responsibility.
+            </span>
+            <button
+              type="button"
+              class="stream-disclaimer-close"
+              aria-label="Understand and dismiss disclaimer"
+              title="Understand and dismiss"
+              onClick={() => {
+                setDisclaimerDismissed(true);
+                try {
+                  localStorage.setItem("cookie_stream_disclaimer_dismissed_v1", "1");
+                } catch {}
+              }}
+            >
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+        )}
+
         {!takoConfigured && section !== "music" && (
           <div class="stream-setup-banner">
             <i class="fa-solid fa-key"></i>
@@ -679,9 +721,12 @@ export default function StreamPage() {
         )}
 
         <div class="stream-body">
-          {section === "music" ? (
-            <MusicStreamView />
-          ) : activePlayer ? (
+          {musicMounted && (
+            <div style={{ display: section === "music" ? "block" : "none" }}>
+              <MusicStreamView />
+            </div>
+          )}
+          {section === "music" ? null : activePlayer ? (
             /* CINEMA PLAYER / MANGA READER */
             <div class="stream-player-view">
               <div class="stream-player-header">

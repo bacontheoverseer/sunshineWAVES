@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import Hls from "hls.js";
+import { setActiveListeningTrack } from "../core/liveClient.ts";
 
 export interface MusicTrack {
   id: number;
@@ -325,9 +326,23 @@ export default function MusicStreamView() {
     return () => cancelAnimationFrame(vizRafRef.current);
   }, [isPlaying, playbackMode]);
 
-  // Cleanup HLS on unmount
+  // Broadcast live listening status to chatroom nameplates & profile
+  useEffect(() => {
+    if (isPlaying && currentTrack) {
+      setActiveListeningTrack({
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        artwork: currentTrack.artwork,
+      });
+    } else {
+      setActiveListeningTrack(null);
+    }
+  }, [isPlaying, currentTrack?.id, currentTrack?.title, currentTrack?.artist, currentTrack?.artwork]);
+
+  // Cleanup HLS & listening presence on unmount
   useEffect(() => {
     return () => {
+      setActiveListeningTrack(null);
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;

@@ -1787,6 +1787,42 @@ function updateAutoIdleState(triggerHeartbeatOnChange = true): void {
   }
 }
 
+export interface ListeningTrackPresence {
+  title: string;
+  artist: string;
+  artwork?: string;
+}
+
+let activeListeningTrack: ListeningTrackPresence | null = null;
+let listeningHeartbeatTimer: number | null = null;
+
+export function getActiveListeningTrack(): ListeningTrackPresence | null {
+  return activeListeningTrack;
+}
+
+export function setActiveListeningTrack(track: ListeningTrackPresence | null): void {
+  const clean =
+    track && track.title
+      ? {
+          title: String(track.title).trim().slice(0, 120),
+          artist: String(track.artist || "unknown artist").trim().slice(0, 80),
+          artwork: track.artwork ? String(track.artwork).slice(0, 300) : "",
+        }
+      : null;
+  const prevSig = activeListeningTrack ? `${activeListeningTrack.title}|${activeListeningTrack.artist}` : "";
+  const nextSig = clean ? `${clean.title}|${clean.artist}` : "";
+  if (prevSig === nextSig) return;
+  activeListeningTrack = clean;
+  try {
+    window.dispatchEvent(new CustomEvent("sunshine-listening-change", { detail: activeListeningTrack }));
+  } catch {}
+  if (listeningHeartbeatTimer) window.clearTimeout(listeningHeartbeatTimer);
+  listeningHeartbeatTimer = window.setTimeout(() => {
+    listeningHeartbeatTimer = null;
+    sendHeartbeat();
+  }, 250);
+}
+
 function sendHeartbeat(page?: string, overrideGame?: string): void {
   if (idleDisconnected) return;
   const clientId = getClientId();
@@ -1819,6 +1855,7 @@ function sendHeartbeat(page?: string, overrideGame?: string): void {
       game: activeGame,
       isPlayingGame,
       gameStartedAt,
+      listeningTrack: activeListeningTrack,
       idle: currentAutoIdle,
       fingerprint_id: devSig.fingerprint_id,
       storage_token: devSig.storage_token,

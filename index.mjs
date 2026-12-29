@@ -7646,6 +7646,7 @@ function getPresenceSnapshot() {
         game: cPlayingGame ? (c.game || "browsing") : "browsing",
         isPlayingGame: cPlayingGame,
         gameStartedAt: cPlayingGame ? (Number(c.gameStartedAt) || 0) : 0,
+        listeningTrack: c.listeningTrack || null,
         lastSeen: c.lastSeen,
         bio: prof.bio || "",
         statusText: prof.statusText || "",
@@ -7987,6 +7988,15 @@ app.get("/api/live/stream", async (req, res) => {
   }
 });
 
+function sanitizeListeningTrack(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const title = String(raw.title || "").trim().slice(0, 120);
+  const artist = String(raw.artist || "").trim().slice(0, 80);
+  if (!title) return null;
+  const artwork = typeof raw.artwork === "string" && /^https?:\/\//i.test(raw.artwork) ? raw.artwork.slice(0, 300) : "";
+  return { title, artist: artist || "unknown artist", artwork };
+}
+
 app.post("/api/live/heartbeat", async (req, res) => {
   const [authUser] = await Promise.all([
     getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt: USE_SUPABASE_CLOUDSYNC }).catch(() => null),
@@ -7994,7 +8004,8 @@ app.post("/api/live/heartbeat", async (req, res) => {
       ? getCloudSyncUsersMapAsync().catch(() => null)
       : Promise.resolve(null),
   ]);
-  const { clientId, instanceId, username, page, game, isPlayingGame, gameStartedAt, idle } = req.body || {};
+  const { clientId, instanceId, username, page, game, isPlayingGame, gameStartedAt, idle, listeningTrack } = req.body || {};
+  const cleanListening = listeningTrack !== undefined ? sanitizeListeningTrack(listeningTrack) : undefined;
   const hbDevSig = extractDeviceSigFromReqSync(req);
   const hbFp = String(req.body?.fingerprint_id || hbDevSig.fingerprint_id || "").trim().slice(0, 120);
   const hbSt = String(req.body?.storage_token || hbDevSig.storage_token || "").trim().slice(0, 120);
@@ -8048,6 +8059,12 @@ app.post("/api/live/heartbeat", async (req, res) => {
     if (typeof gameStartedAt === "number") {
       client.gameStartedAt = gameStartedAt;
     }
+    if (cleanListening !== undefined) {
+      const prevSig = client.listeningTrack ? `${client.listeningTrack.title}|${client.listeningTrack.artist}` : "";
+      const nextSig = cleanListening ? `${cleanListening.title}|${cleanListening.artist}` : "";
+      if (prevSig !== nextSig) changed = true;
+      client.listeningTrack = cleanListening;
+    }
     if (typeof idle === "boolean" && client.isIdle !== idle) {
       client.isIdle = idle;
       changed = true;
@@ -8077,11 +8094,15 @@ app.post("/api/live/heartbeat", async (req, res) => {
 
   if (clientId && effectiveUser) {
     const prevHb = httpHeartbeats.get(clientId);
+    const prevListenSig = prevHb?.listeningTrack ? `${prevHb.listeningTrack.title}|${prevHb.listeningTrack.artist}` : "";
+    const resolvedListening = cleanListening !== undefined ? cleanListening : (prevHb?.listeningTrack || null);
+    const nextListenSig = resolvedListening ? `${resolvedListening.title}|${resolvedListening.artist}` : "";
     if (
       !prevHb ||
       prevHb.username !== effectiveUser ||
       prevHb.isIdle !== Boolean(idle) ||
-      prevHb.game !== (typeof game === "string" ? game : "browsing")
+      prevHb.game !== (typeof game === "string" ? game : "browsing") ||
+      prevListenSig !== nextListenSig
     ) {
       changed = true;
     }
@@ -8096,6 +8117,7 @@ app.post("/api/live/heartbeat", async (req, res) => {
       game: typeof game === "string" ? game.slice(0, 120) : "browsing",
       isPlayingGame: Boolean(isPlayingGame),
       gameStartedAt: Number(gameStartedAt) || 0,
+      listeningTrack: resolvedListening,
       isIdle: Boolean(idle),
       lastSeen: now,
       ip: hbIp,
@@ -8107,7 +8129,7 @@ app.post("/api/live/heartbeat", async (req, res) => {
   if (changed) {
     const snap = getPresenceSnapshot();
     const onlineSig = snap.onlineUsers
-      .map((u) => `${u.username.toLowerCase()}:${u.isIdle ? 1 : 0}:${u.game || ""}`)
+      .map((u) => `${u.username.toLowerCase()}:${u.isIdle ? 1 : 0}:${u.game || ""}:${u.listeningTrack?.title || ""}`)
       .sort()
       .join("|");
     const nextKey = `${onlineSig}::${snap.usersLoaded ? snap.registeredUsers.length : "pending"}`;
@@ -12251,6 +12273,7 @@ app.get("/api/chat/user-profile", async (req, res) => {
       game: onlineEntry ? onlineEntry.game || "browsing" : "",
       isPlayingGame: Boolean(onlineEntry?.isPlayingGame),
       gameStartedAt: Number(onlineEntry?.gameStartedAt) || 0,
+      listeningTrack: onlineEntry?.listeningTrack || null,
       lastSeen: onlineEntry?.lastSeen || offlineEntry?.lastSeen || 0,
       stats: {
         totalSeconds,
