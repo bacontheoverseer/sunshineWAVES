@@ -428,8 +428,11 @@ self.addEventListener("fetch", (event) => {
     dest === "frame";
   const url = new URL(request.url);
 
-  // Never intercept Operation Cookie's own /api/* calls (especially POST/DELETE/PUT)
-  if (url.origin === self.location.origin && url.pathname.startsWith("/api/")) {
+  // Never intercept Operation Cookie's own /api/* calls or Tako /stream/* relay paths
+  if (
+    url.origin === self.location.origin &&
+    (url.pathname.startsWith("/api/") || url.pathname.startsWith("/stream/"))
+  ) {
     return;
   }
 

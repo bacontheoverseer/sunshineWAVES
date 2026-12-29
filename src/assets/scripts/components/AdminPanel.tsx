@@ -8,6 +8,7 @@ import { StaffManagerContent } from "./StaffManagerModal";
 import OxiumAdminTab from "./OxiumAdminTab";
 import BlockabilityAdminTab from "./BlockabilityAdminTab";
 import AdminLinksTab from "./AdminLinksTab";
+import AdminStreamTab from "./AdminStreamTab";
 import { AdminPricingTab, AdminToolsTab } from "./AdminPricingToolsTabs";
 
 interface ClientRecord {
@@ -71,7 +72,7 @@ export default function AdminPanel() {
   const [adminUsername, setAdminUsername] = useState("bacon");
   const [keyInput, setKeyInput] = useState("");
   const [authError, setAuthError] = useState("");
-  const [activeTab, setActiveTab] = useState<"soundboard" | "tts" | "pranks" | "ai-puppet" | "coins" | "pricing" | "tools" | "users" | "staff" | "oxium" | "blockability" | "links">("soundboard");
+  const [activeTab, setActiveTab] = useState<"soundboard" | "tts" | "pranks" | "ai-puppet" | "coins" | "pricing" | "tools" | "users" | "staff" | "oxium" | "blockability" | "links" | "stream">("soundboard");
   const [target, setTarget] = useState<string>("all");
   const [targetDropdownOpen, setTargetDropdownOpen] = useState(false);
   const [clients, setClients] = useState<ClientRecord[]>([]);
@@ -661,6 +662,7 @@ export default function AdminPanel() {
     { id: "staff" as const, icon: "fa-shield-halved", label: "staff & mods" },
     { id: "oxium" as const, icon: "fa-cubes", label: "oxium network" },
     { id: "links" as const, icon: "fa-link", label: "link generator" },
+    { id: "stream" as const, icon: "fa-clapperboard", label: "stream (tako)" },
   ];
 
   return (
@@ -1841,6 +1843,13 @@ export default function AdminPanel() {
               {activeTab === "links" && (
                 <div class="admin-section">
                   <AdminLinksTab adminKey={adminKey} />
+                </div>
+              )}
+
+              {/* TAB: STREAM (TAKO) */}
+              {activeTab === "stream" && (
+                <div class="admin-section">
+                  <AdminStreamTab adminKey={adminKey} />
                 </div>
               )}
             </div>

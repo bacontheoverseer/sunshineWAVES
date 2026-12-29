@@ -41,7 +41,7 @@ export default function TopBar() {
   const [candyCanes, setCandyCanes] = useState<number>(() => getCandyCanes());
   const [musicState, setMusicState] = useState<ChristmasMusicState>(() => getChristmasMusicState());
   const [musicPlayerOpen, setMusicPlayerOpen] = useState<boolean>(false);
-  const [openCategory, setOpenCategory] = useState<"play" | "social" | "shop" | null>(null);
+  const [openCategory, setOpenCategory] = useState<"play" | "stream" | "social" | "shop" | null>(null);
   const topLeftRef = useRef<HTMLDivElement | null>(null);
   const musicPlayerWrapRef = useRef<HTMLDivElement | null>(null);
   const showChristmasShop = isChristmasSeason();
@@ -302,6 +302,64 @@ export default function TopBar() {
             >
               <span class="top-cat-item-icon"><i class="fa-solid fa-cubes"></i></span>
               <span class="top-cat-item-label">creative studio</span>
+            </a>
+          </div>
+        </div>
+
+        {/* Stream Category Dropdown */}
+        <div class={`top-cat-wrap${openCategory === "stream" ? " is-open" : ""}`}>
+          <button
+            type="button"
+            class="text-icon-btn top-cat-trigger"
+            aria-expanded={openCategory === "stream"}
+            onClick={() => setOpenCategory((cur) => (cur === "stream" ? null : "stream"))}
+          >
+            <i class="fa-solid fa-clapperboard"></i>
+            <span>stream</span>
+            <i class="fa-solid fa-chevron-down top-cat-chevron"></i>
+          </button>
+          <div class="top-cat-menu" role="menu">
+            <a
+              href="#"
+              id="stream-movies-btn"
+              class="top-cat-item"
+              title="Movies & TV Shows"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpenCategory(null);
+                document.dispatchEvent(new CustomEvent("openStreamView", { detail: { section: "movies" } }));
+              }}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-film"></i></span>
+              <span class="top-cat-item-label">movies & tv</span>
+            </a>
+            <a
+              href="#"
+              id="stream-anime-btn"
+              class="top-cat-item"
+              title="Anime (Sub & Dub)"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpenCategory(null);
+                document.dispatchEvent(new CustomEvent("openStreamView", { detail: { section: "anime" } }));
+              }}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-tv"></i></span>
+              <span class="top-cat-item-label">anime</span>
+            </a>
+            <a
+              href="#"
+              id="stream-manga-btn"
+              class="top-cat-item"
+              title="Manga, Manhwa & Webtoons"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpenCategory(null);
+                document.dispatchEvent(new CustomEvent("openStreamView", { detail: { section: "manga" } }));
+              }}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-book-open"></i></span>
+              <span class="top-cat-item-label">manga</span>
             </a>
           </div>
         </div>

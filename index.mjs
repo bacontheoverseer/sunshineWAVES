@@ -1,3 +1,4 @@
+import { Readable } from "stream";
 import dotenv from "dotenv";
 dotenv.config();
 import fs from "fs";
@@ -398,12 +399,171 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
+  if (req.path && req.path.startsWith("/stream/")) return next();
   // Do NOT set Cross-Origin-Embedder-Policy or Cross-Origin-Opener-Policy on top-level
   // pages: COEP causes Chromium to abort Service Worker proxy iframes (/b/s/r/* and /b/u/r/*)
   // with net::ERR_ABORTED whenever upstream responses lack a matching COEP header.
   res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
   next();
+});
+
+
+// ==================== TAKO /stream/* RELAY (Mounted early before JSON/compression/security headers) ====================
+const TAKO_API_ORIGIN = "https://tako.lyra.zip";
+const TAKO_ALLOWED_METHODS = new Set(["GET", "HEAD", "POST"]);
+const TAKO_FORWARD_HEADERS = [
+  "accept", "accept-language", "content-type", "if-modified-since", "if-none-match", "if-range", "range",
+  "sec-fetch-site", "user-agent", "x-tako-embed-session",
+];
+const TAKO_PASS_BACK_HEADERS = [
+  "accept-ranges", "cache-control", "content-language", "content-length", "content-range", "content-security-policy",
+  "content-type", "cross-origin-resource-policy", "etag", "last-modified", "permissions-policy", "referrer-policy",
+  "retry-after", "vary", "x-content-type-options",
+];
+const TAKO_MAX_BODY = 256 * 1024;
+const STREAM_CONFIG_KV_KEY = "stream_config_v1";
+
+function getStreamConfig() {
+  const fromKv = typeof kvGetJson === "function" ? kvGetJson(STREAM_CONFIG_KV_KEY, null) : null;
+  const takoKey = String(fromKv?.takoKey || process.env.TAKO_KEY || "").trim();
+  const tmdbKey = String(fromKv?.tmdbKey || process.env.TMDB_API_KEY || "").trim();
+  return { takoKey, tmdbKey };
+}
+
+function readTakoPostBody(req) {
+  return new Promise((resolve, reject) => {
+    const cl = Number(req.headers["content-length"] || 0);
+    if (cl > TAKO_MAX_BODY) return resolve(null);
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    req.on("data", (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > TAKO_MAX_BODY) {
+        settled = true;
+        return resolve(null);
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks, total));
+    });
+    req.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
+app.use("/stream", async (req, res) => {
+  if (!TAKO_ALLOWED_METHODS.has(req.method)) {
+    res.setHeader("Allow", "GET, HEAD, POST");
+    return res.status(405).end();
+  }
+  try {
+    if (typeof ensureChatMetaReadyAsync === "function") {
+      await ensureChatMetaReadyAsync().catch(() => {});
+    }
+  } catch {}
+  const { takoKey } = getStreamConfig();
+  if (!takoKey) {
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(503).json({
+      error: {
+        code: "tako_not_configured",
+        message: "TAKO_KEY is not configured yet. Add it in Admin Panel -> stream or set TAKO_KEY in .env.",
+      },
+    });
+  }
+
+  const viewerIp = getClientIpSimple(req, req.socket);
+  const headers = new Headers({
+    "x-tako-proxy": takoKey,
+    "accept-encoding": "identity",
+  });
+  if (viewerIp && viewerIp !== "-") {
+    headers.set("x-tako-viewer-ip", viewerIp);
+  }
+  for (const name of TAKO_FORWARD_HEADERS) {
+    const val = req.headers[name];
+    if (typeof val === "string" && val) {
+      headers.set(name, val);
+    } else if (Array.isArray(val) && val.length > 0) {
+      headers.set(name, val.join(", "));
+    }
+  }
+
+  let body;
+  if (req.method === "POST") {
+    try {
+      body = await readTakoPostBody(req);
+    } catch {
+      return res.status(400).end();
+    }
+    if (body === null) {
+      return res.status(413).end();
+    }
+  }
+
+  const upstreamUrl = new URL("/stream" + (req.url || "/"), TAKO_API_ORIGIN);
+  const ac = new AbortController();
+  res.on("close", () => {
+    if (!res.writableEnded) ac.abort();
+  });
+
+  let upstream;
+  try {
+    upstream = await fetch(upstreamUrl, {
+      method: req.method,
+      headers,
+      body,
+      redirect: "manual",
+      signal: ac.signal,
+    });
+  } catch {
+    if (!res.headersSent) return res.status(502).end();
+    return;
+  }
+
+  if (upstream.status >= 300 && upstream.status < 400 && upstream.status !== 304) {
+    const location = upstream.headers.get("location") || "";
+    if (!location.startsWith("/stream/embed/")) {
+      try { await upstream.body?.cancel(); } catch {}
+      return res.status(502).end();
+    }
+    res.setHeader("location", location);
+  }
+
+  for (const name of TAKO_PASS_BACK_HEADERS) {
+    const value = upstream.headers.get(name);
+    if (value) res.setHeader(name, value);
+  }
+
+  const restPath = (req.url || "/").split("?")[0];
+  const isShared = restPath.startsWith("/assets/") || restPath.startsWith("/!cover!/");
+  const curCc = String(res.getHeader("cache-control") || "");
+  if (!isShared && !/no-store/i.test(curCc)) {
+    res.setHeader("cache-control", "private, no-cache");
+  }
+
+  res.status(upstream.status);
+  if (req.method === "HEAD" || !upstream.body) {
+    return res.end();
+  }
+  try {
+    const nodeStream = Readable.fromWeb(upstream.body);
+    nodeStream.on("error", () => {
+      if (!res.writableEnded) res.end();
+    });
+    nodeStream.pipe(res);
+  } catch {
+    if (!res.writableEnded) res.end();
+  }
 });
 
 // Immediately block paused/banned accounts & devices from using Operation Cookie APIs/proxy
@@ -1466,7 +1626,7 @@ if (NODE_ENV === "development") {
 app.use(
   compression({
     filter: (req, res) => {
-      if (req.path === "/api/live/stream" || req.headers["x-no-compression"]) return false;
+      if (req.path === "/api/live/stream" || req.path.startsWith("/stream/") || req.headers["x-no-compression"]) return false;
       const ct = String(res.getHeader("Content-Type") || "").toLowerCase();
       if (
         ct.includes("application/wasm") ||
@@ -1967,6 +2127,7 @@ const CHAT_META_KV_KEYS = [
   OXIUM_SYNC_KV_KEY,
   OXIUM_PROMOS_KV_KEY,
   "link_generator_state_v1",
+  "stream_config_v1",
 ];
 
 function getStudioGameContentKey(g) {
@@ -22441,6 +22602,315 @@ app.post("/api/admin/links/config", verifyAdmin, async (req, res) => {
     mirrorPool: saved.mirrorPool || [],
     recentDeploys: (saved.recentDeploys || []).slice(0, 25),
   });
+});
+
+
+// ==================== STREAM CATALOG APIs (Official AniList GraphQL + TMDB API / Open TMDB Catalog) ====================
+const streamCatalogCache = new LRUCache({ max: 200, ttl: 1000 * 60 * 5 });
+
+function proxyStreamCover(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  if (rawUrl.startsWith("/")) return rawUrl;
+  if (/^https?:\/\//i.test(rawUrl)) {
+    return `/!cover!/${encodeMochiToken(rawUrl)}/`;
+  }
+  return "";
+}
+
+app.get("/api/stream/status", async (_req, res) => {
+  await ensureChatMetaReadyAsync().catch(() => {});
+  const { takoKey, tmdbKey } = getStreamConfig();
+  res.json({
+    ok: true,
+    takoConfigured: Boolean(takoKey),
+    tmdbConfigured: Boolean(tmdbKey),
+  });
+});
+
+app.get("/api/admin/stream/config", verifyAdmin, async (_req, res) => {
+  await ensureChatMetaReadyAsync().catch(() => {});
+  const { takoKey, tmdbKey } = getStreamConfig();
+  res.json({
+    ok: true,
+    hasTakoKey: Boolean(takoKey),
+    takoPreview: takoKey ? `${takoKey.slice(0, 6)}...${takoKey.slice(-4)}` : "",
+    hasTmdbKey: Boolean(tmdbKey),
+    tmdbPreview: tmdbKey ? `${tmdbKey.slice(0, 5)}...${tmdbKey.slice(-4)}` : "",
+  });
+});
+
+app.post("/api/admin/stream/config", verifyAdmin, async (req, res) => {
+  await ensureChatMetaReadyAsync().catch(() => {});
+  const cur = kvGetJson(STREAM_CONFIG_KV_KEY, {}) || {};
+  const body = req.body || {};
+  if (typeof body.takoKey === "string" && body.takoKey.trim()) {
+    cur.takoKey = body.takoKey.trim();
+  }
+  if (body.clearTakoKey === true) delete cur.takoKey;
+  if (typeof body.tmdbKey === "string" && body.tmdbKey.trim()) {
+    cur.tmdbKey = body.tmdbKey.trim();
+  }
+  if (body.clearTmdbKey === true) delete cur.tmdbKey;
+  kvSetJson(STREAM_CONFIG_KV_KEY, cur);
+  if (USE_SUPABASE_CLOUDSYNC && typeof persistKvKeyToSupabaseAsync === "function") {
+    await persistKvKeyToSupabaseAsync(STREAM_CONFIG_KV_KEY).catch(() => {});
+  }
+  const { takoKey, tmdbKey } = getStreamConfig();
+  res.json({
+    ok: true,
+    hasTakoKey: Boolean(takoKey),
+    hasTmdbKey: Boolean(tmdbKey),
+  });
+});
+
+// Official AniList GraphQL API (free, public, no key needed)
+app.get("/api/stream/anime", async (req, res) => {
+  const q = String(req.query.q || "").trim().slice(0, 100);
+  const sortParam = String(req.query.sort || "trending").toLowerCase();
+  const genre = String(req.query.genre || "").trim().slice(0, 40);
+  const page = Math.max(1, Math.min(50, parseInt(String(req.query.page || "1"), 10) || 1));
+  const cacheKey = `anime:${sortParam}:${genre}:${q}:${page}`;
+  const hit = streamCatalogCache.get(cacheKey);
+  if (hit) return res.json(hit);
+
+  const sortMap = {
+    trending: "TRENDING_DESC",
+    popular: "POPULARITY_DESC",
+    top: "SCORE_DESC",
+    airing: "TRENDING_DESC",
+  };
+  const sortEnum = q ? "SEARCH_MATCH" : (sortMap[sortParam] || "TRENDING_DESC");
+  const statusFilter = sortParam === "airing" && !q ? "RELEASING" : null;
+
+  const gql = `query ($page: Int, $search: String, $genre: String, $sort: [MediaSort], $status: MediaStatus) {
+    Page(page: $page, perPage: 24) {
+      pageInfo { hasNextPage currentPage }
+      media(type: ANIME, isAdult: false, search: $search, genre: $genre, sort: $sort, status: $status) {
+        id
+        title { english romaji }
+        coverImage { large extraLarge }
+        bannerImage
+        averageScore
+        episodes
+        seasonYear
+        status
+        format
+        genres
+        description(asHtml: false)
+      }
+    }
+  }`;
+  const variables = {
+    page,
+    sort: [sortEnum],
+    ...(q ? { search: q } : {}),
+    ...(genre ? { genre } : {}),
+    ...(statusFilter ? { status: statusFilter } : {}),
+  };
+
+  try {
+    const r = await fetch("https://graphql.anilist.co", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ query: gql, variables }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) return res.status(502).json({ ok: false, error: `AniList returned ${r.status}` });
+    const data = await r.json();
+    const media = data?.data?.Page?.media || [];
+    const items = media.map((m) => ({
+      id: m.id,
+      title: m.title?.english || m.title?.romaji || "Untitled",
+      nativeTitle: m.title?.romaji || "",
+      cover: proxyStreamCover(m.coverImage?.extraLarge || m.coverImage?.large || ""),
+      banner: proxyStreamCover(m.bannerImage || ""),
+      score: typeof m.averageScore === "number" ? Number((m.averageScore / 10).toFixed(1)) : null,
+      episodes: m.episodes || null,
+      year: m.seasonYear || null,
+      status: String(m.status || "").toLowerCase().replace(/_/g, " "),
+      format: m.format || "",
+      genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+      description: String(m.description || "").replace(/<[^>]+>/g, "").slice(0, 400),
+    }));
+    const payload = {
+      ok: true,
+      items,
+      page,
+      hasNextPage: Boolean(data?.data?.Page?.pageInfo?.hasNextPage),
+    };
+    streamCatalogCache.set(cacheKey, payload);
+    return res.json(payload);
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: err?.message || "Failed to load anime catalog" });
+  }
+});
+
+// Official TMDB API v3 (when TMDB_API_KEY is set) or open TMDB catalog API fallback (zero scraping)
+app.get("/api/stream/movies", async (req, res) => {
+  await ensureChatMetaReadyAsync().catch(() => {});
+  const type = String(req.query.type || "movie").toLowerCase() === "tv" ? "tv" : "movie";
+  const sort = String(req.query.sort || "trending").toLowerCase();
+  const q = String(req.query.q || "").trim().slice(0, 100);
+  const page = Math.max(1, Math.min(20, parseInt(String(req.query.page || "1"), 10) || 1));
+  const { tmdbKey } = getStreamConfig();
+  const cacheKey = `movies:${tmdbKey ? "v3" : "open"}:${type}:${sort}:${q}:${page}`;
+  const hit = streamCatalogCache.get(cacheKey);
+  if (hit) return res.json(hit);
+
+  try {
+    if (tmdbKey) {
+      let endpoint = "";
+      const params = new URLSearchParams({ api_key: tmdbKey, language: "en-US", page: String(page), include_adult: "false" });
+      if (q) {
+        endpoint = `https://api.themoviedb.org/3/search/${type}`;
+        params.set("query", q);
+      } else if (sort === "top") {
+        endpoint = `https://api.themoviedb.org/3/${type}/top_rated`;
+      } else if (sort === "popular") {
+        endpoint = `https://api.themoviedb.org/3/${type}/popular`;
+      } else {
+        endpoint = `https://api.themoviedb.org/3/trending/${type}/week`;
+      }
+      const r = await fetch(`${endpoint}?${params.toString()}`, { signal: AbortSignal.timeout(10000) });
+      if (!r.ok) return res.status(502).json({ ok: false, error: `TMDB API returned ${r.status}` });
+      const data = await r.json();
+      const items = (data?.results || []).map((m) => ({
+        id: m.id,
+        type,
+        title: m.title || m.name || "Untitled",
+        cover: m.poster_path ? proxyStreamCover(`https://image.tmdb.org/t/p/w500${m.poster_path}`) : "",
+        banner: m.backdrop_path ? proxyStreamCover(`https://image.tmdb.org/t/p/w780${m.backdrop_path}`) : "",
+        score: typeof m.vote_average === "number" && m.vote_average > 0 ? Number(m.vote_average.toFixed(1)) : null,
+        year: String(m.release_date || m.first_air_date || "").slice(0, 4) || null,
+        description: String(m.overview || "").slice(0, 400),
+      }));
+      const payload = {
+        ok: true,
+        items,
+        page,
+        hasNextPage: page < Number(data?.total_pages || 1),
+        source: "tmdb",
+      };
+      streamCatalogCache.set(cacheKey, payload);
+      return res.json(payload);
+    }
+
+    // Open TMDB catalog API fallback (no API key needed, zero HTML scraping)
+    const addonType = type === "tv" ? "series" : "movie";
+    const skip = (page - 1) * 20;
+    const url = `https://94c8cb9f702d-tmdb-addon.baby-beamup.club/catalog/${addonType}/tmdb.trending${skip > 0 ? `/skip=${skip}` : ""}.json`;
+    const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    if (!r.ok) return res.status(502).json({ ok: false, error: `Catalog returned ${r.status}` });
+    const data = await r.json();
+    let metas = Array.isArray(data?.metas) ? data.metas : [];
+    if (q) {
+      const ql = q.toLowerCase();
+      metas = metas.filter((m) => String(m?.name || "").toLowerCase().includes(ql));
+    }
+    const items = metas
+      .map((m) => {
+        const numId = Number(String(m?.id || "").replace(/^tmdb:/i, ""));
+        if (!Number.isFinite(numId) || numId <= 0) return null;
+        return {
+          id: numId,
+          type,
+          title: m.name || "Untitled",
+          cover: proxyStreamCover(m.poster || ""),
+          banner: proxyStreamCover(m.background || ""),
+          score: m.imdbRating ? Number(m.imdbRating) : null,
+          year: String(m.releaseInfo || "").slice(0, 4) || null,
+          description: String(m.description || "").slice(0, 400),
+        };
+      })
+      .filter(Boolean);
+    const payload = {
+      ok: true,
+      items,
+      page,
+      hasNextPage: !q && items.length >= 18,
+      source: "open-tmdb",
+      needsTmdbKeyForFullSearch: true,
+    };
+    streamCatalogCache.set(cacheKey, payload);
+    return res.json(payload);
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: err?.message || "Failed to load movies/tv catalog" });
+  }
+});
+
+// TV show seasons & episodes metadata (by TMDB ID)
+app.get("/api/stream/tv/:id", async (req, res) => {
+  await ensureChatMetaReadyAsync().catch(() => {});
+  const id = parseInt(String(req.params.id || ""), 10);
+  if (!Number.isFinite(id) || id <= 0) {
+    return res.status(400).json({ ok: false, error: "Invalid TMDB show id" });
+  }
+  const cacheKey = `tv-meta:${id}`;
+  const hit = streamCatalogCache.get(cacheKey);
+  if (hit) return res.json(hit);
+
+  const { tmdbKey } = getStreamConfig();
+  try {
+    if (tmdbKey) {
+      const r = await fetch(`https://api.themoviedb.org/3/tv/${id}?api_key=${encodeURIComponent(tmdbKey)}&language=en-US`, {
+        signal: AbortSignal.timeout(10000),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        const seasons = (d?.seasons || [])
+          .filter((s) => s && s.season_number > 0 && s.episode_count > 0)
+          .map((s) => ({
+            season: s.season_number,
+            name: s.name || `Season ${s.season_number}`,
+            episodes: Array.from({ length: s.episode_count }, (_, i) => ({
+              episode: i + 1,
+              title: `Episode ${i + 1}`,
+            })),
+          }));
+        const payload = {
+          ok: true,
+          id,
+          title: d.name || "TV Show",
+          description: d.overview || "",
+          seasons,
+        };
+        streamCatalogCache.set(cacheKey, payload);
+        return res.json(payload);
+      }
+    }
+
+    const r = await fetch(`https://94c8cb9f702d-tmdb-addon.baby-beamup.club/meta/series/tmdb:${id}.json`, {
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) return res.status(502).json({ ok: false, error: "Could not load seasons" });
+    const d = await r.json();
+    const bySeason = new Map();
+    for (const v of d?.meta?.videos || []) {
+      const sn = Number(v?.season);
+      const ep = Number(v?.episode);
+      if (!Number.isFinite(sn) || sn <= 0 || !Number.isFinite(ep) || ep <= 0) continue;
+      if (!bySeason.has(sn)) bySeason.set(sn, []);
+      bySeason.get(sn).push({ episode: ep, title: v.title || v.name || `Episode ${ep}` });
+    }
+    const seasons = Array.from(bySeason.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([season, episodes]) => ({
+        season,
+        name: `Season ${season}`,
+        episodes: episodes.sort((a, b) => a.episode - b.episode),
+      }));
+    const payload = {
+      ok: true,
+      id,
+      title: d?.meta?.name || "TV Show",
+      description: d?.meta?.description || "",
+      seasons,
+    };
+    streamCatalogCache.set(cacheKey, payload);
+    return res.json(payload);
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: err?.message || "Failed to load TV show info" });
+  }
 });
 
 app.use((_req, res) => {
