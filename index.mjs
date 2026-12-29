@@ -22771,8 +22771,7 @@ function proxyStreamCover(rawUrl) {
   return "";
 }
 
-app.post("/api/admin/links/boomurl/request-code", async (req, res) => {
-  if (!isAuthorizedAdminRequest(req)) return res.status(401).json({ ok: false, error: "unauthorized" });
+app.post("/api/admin/links/boomurl/request-code", verifyAdmin, async (req, res) => {
   const email = String(req.body?.email || "").trim();
   if (!email || !email.includes("@")) return res.status(400).json({ ok: false, error: "enter a valid email" });
   try {
@@ -22790,8 +22789,7 @@ app.post("/api/admin/links/boomurl/request-code", async (req, res) => {
   }
 });
 
-app.post("/api/admin/links/boomurl/mint-key", async (req, res) => {
-  if (!isAuthorizedAdminRequest(req)) return res.status(401).json({ ok: false, error: "unauthorized" });
+app.post("/api/admin/links/boomurl/mint-key", verifyAdmin, async (req, res) => {
   const email = String(req.body?.email || "").trim();
   const code = String(req.body?.code || "").trim();
   if (!email || !code) return res.status(400).json({ ok: false, error: "enter both email and 6-digit code" });
@@ -23709,18 +23707,31 @@ async function findBestFullSoundCloudMatch(title, artist, expectedDurationSec = 
   return null;
 }
 
-async function findYouTubeMusicVideoId(title, artist) {
+async function findYouTubeMusicVideoIds(title, artist) {
   const cleanTitle = String(title || "")
     .replace(/\s*[\(\[](?:remaster(?:ed)?|deluxe|explicit|clean|official|single|radio|album|bonus)[^\)\]]*[\)\]]/gi, "")
     .trim();
   const q = `${cleanTitle} ${String(artist || "").trim()}`.trim();
-  if (!q) return null;
-  const cacheKey = `ytm:vid:${q.toLowerCase()}`;
+  if (!q) return [];
+  const cacheKey = `ytm:vids2:${q.toLowerCase()}`;
   const hit = streamCatalogCache.get(cacheKey);
   if (hit) return hit;
 
+  const collected = [];
+  const seen = new Set();
+  const extractIds = (txt) => {
+    for (const m of txt.matchAll(/"videoId":"([a-zA-Z0-9_-]{11})"/g)) {
+      const id = m[1];
+      if (!seen.has(id)) {
+        seen.add(id);
+        collected.push(id);
+        if (collected.length >= 6) break;
+      }
+    }
+  };
+
   try {
-    // Official YouTube Music Songs filter (EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D) returns exact studio originals
+    // Official YouTube Music Songs filter returns exact studio originals first
     const r = await fetch("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", {
       method: "POST",
       headers: {
@@ -23736,39 +23747,46 @@ async function findYouTubeMusicVideoId(title, artist) {
       }),
       signal: AbortSignal.timeout(8000),
     });
-    if (!r.ok) return null;
-    const txt = await r.text();
-    const m = txt.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
-    if (m && m[1]) {
-      streamCatalogCache.set(cacheKey, m[1]);
-      return m[1];
-    }
-    // Broader fallback without strict songs-only filter
-    const r2 = await fetch("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-      },
-      body: JSON.stringify({
-        context: {
-          client: { clientName: "WEB_REMIX", clientVersion: "1.20250101.01.00", hl: "en", gl: "US" },
+    if (r.ok) extractIds(await r.text());
+
+    if (collected.length < 3) {
+      const r2 = await fetch("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         },
-        query: `${q} official audio`,
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (r2.ok) {
-      const txt2 = await r2.text();
-      const m2 = txt2.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
-      if (m2 && m2[1]) {
-        streamCatalogCache.set(cacheKey, m2[1]);
-        return m2[1];
-      }
+        body: JSON.stringify({
+          context: {
+            client: { clientName: "WEB_REMIX", clientVersion: "1.20250101.01.00", hl: "en", gl: "US" },
+          },
+          query: `${q} official audio`,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (r2.ok) extractIds(await r2.text());
     }
   } catch {}
-  return null;
+
+  if (collected.length > 0) {
+    streamCatalogCache.set(cacheKey, collected);
+  }
+  return collected;
 }
+
+async function findYouTubeMusicVideoId(title, artist) {
+  const list = await findYouTubeMusicVideoIds(title, artist);
+  return list[0] || null;
+}
+
+app.get("/api/music/yt-fallback", async (req, res) => {
+  const title = String(req.query.title || "").trim();
+  const artist = String(req.query.artist || "").trim();
+  const duration = Number(req.query.duration || 0);
+  const vids = await findYouTubeMusicVideoIds(title, artist);
+  if (!vids.length) return res.status(404).json({ ok: false, error: "No fallback video found" });
+  return res.json({ ok: true, mode: "youtube", videoId: vids[0], altVideoIds: vids.slice(1, 5), duration });
+});
 
 app.get("/api/music/play", async (req, res) => {
   const rawId = String(req.query.id || "").trim();
@@ -23794,8 +23812,8 @@ app.get("/api/music/play", async (req, res) => {
           expectedDur || dur,
         );
         if (fallback && fallback.mode !== "widget") return res.json(fallback);
-        const ytmVid = await findYouTubeMusicVideoId(title || track?.title, artist || track?.user?.username);
-        if (ytmVid) return res.json({ ok: true, mode: "youtube", videoId: ytmVid, duration: expectedDur || dur || 0 });
+        const ytmVids = await findYouTubeMusicVideoIds(title || track?.title, artist || track?.user?.username);
+        if (ytmVids.length > 0) return res.json({ ok: true, mode: "youtube", videoId: ytmVids[0], altVideoIds: ytmVids.slice(1, 5), duration: expectedDur || dur || 0 });
         if (fallback) return res.json(fallback);
         return res.json({
           ok: true,
@@ -23810,12 +23828,13 @@ app.get("/api/music/play", async (req, res) => {
     const matched = await findBestFullSoundCloudMatch(title, artist, expectedDur);
     if (matched && matched.mode !== "widget") return res.json(matched);
 
-    const ytmVid = await findYouTubeMusicVideoId(title, artist);
-    if (ytmVid) {
+    const ytmVids = await findYouTubeMusicVideoIds(title, artist);
+    if (ytmVids.length > 0) {
       return res.json({
         ok: true,
         mode: "youtube",
-        videoId: ytmVid,
+        videoId: ytmVids[0],
+        altVideoIds: ytmVids.slice(1, 5),
         duration: expectedDur || 0,
       });
     }

@@ -5169,3 +5169,19 @@ html.chromebook-mode body.studio-view.game-active-perf-mode .studio-quickstart-b
   width: 0;
   height: 0;
 }
+
+
+/* ── FIX HIDDEN AUDIO ENGINE IFRAME SIZING (REQUIRED FOR YOUTUBE/SOUNDCLOUD AUTOPLAY) ── */
+.music-hidden-widget {
+  position: fixed !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  left: auto !important;
+  top: auto !important;
+  width: 240px !important;
+  height: 240px !important;
+  opacity: 0.001 !important;
+  pointer-events: none !important;
+  border: 0 !important;
+  z-index: -1 !important;
+}

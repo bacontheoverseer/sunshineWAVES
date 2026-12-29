@@ -27,6 +27,73 @@ interface SyncedLyricLine {
   text: string;
 }
 
+interface YtPlayerInstance {
+  loadVideoById(videoId: string): void;
+  playVideo(): void;
+  pauseVideo(): void;
+  stopVideo(): void;
+  seekTo(seconds: number, allowSeekAhead?: boolean): void;
+  setVolume(vol: number): void;
+  getCurrentTime(): number;
+  getDuration(): number;
+  getPlayerState(): number;
+  destroy(): void;
+}
+
+declare global {
+  interface Window {
+    YT?: {
+      Player: new (
+        el: HTMLElement | string,
+        opts: {
+          width?: number | string;
+          height?: number | string;
+          host?: string;
+          videoId?: string;
+          playerVars?: Record<string, string | number>;
+          events?: {
+            onReady?: (ev: { target: YtPlayerInstance }) => void;
+            onStateChange?: (ev: { data: number; target: YtPlayerInstance }) => void;
+            onError?: (ev: { data: number; target: YtPlayerInstance }) => void;
+          };
+        },
+      ) => YtPlayerInstance;
+    };
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+let ytApiPromise: Promise<void> | null = null;
+function loadYouTubeIframeApi(): Promise<void> {
+  if (typeof window === "undefined") return Promise.reject(new Error("no window"));
+  if (window.YT && typeof window.YT.Player === "function") return Promise.resolve();
+  if (ytApiPromise) return ytApiPromise;
+  ytApiPromise = new Promise<void>((resolve, reject) => {
+    const prev = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      try {
+        if (prev) prev();
+      } catch {}
+      resolve();
+    };
+    const existing = document.querySelector('script[src*="youtube.com/iframe_api"]');
+    if (!existing) {
+      const s = document.createElement("script");
+      s.src = "https://www.youtube.com/iframe_api";
+      s.async = true;
+      s.onerror = () => {
+        ytApiPromise = null;
+        reject(new Error("Failed to load YouTube IFrame API"));
+      };
+      document.head.appendChild(s);
+    }
+    window.setTimeout(() => {
+      if (window.YT && typeof window.YT.Player === "function") resolve();
+    }, 5000);
+  });
+  return ytApiPromise;
+}
+
 type EqPresetKey = "flat" | "bass" | "vocal" | "lofi" | "bright";
 
 const EQ_BANDS = [
@@ -123,7 +190,6 @@ export default function MusicStreamView() {
   const [history, setHistory] = useState<MusicTrack[]>([]);
   const [playbackMode, setPlaybackMode] = useState<"audio" | "hls" | "widget" | "youtube">("audio");
   const [widgetUrl, setWidgetUrl] = useState<string>("");
-  const [ytVideoId, setYtVideoId] = useState<string>("");
   const [streamLoading, setStreamLoading] = useState(false);
   const [playError, setPlayError] = useState("");
   const [isPlaying, setIsPlaying] = useState(false);
@@ -147,11 +213,23 @@ export default function MusicStreamView() {
   const [plainLyrics, setPlainLyrics] = useState<string>("");
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
 
-  // Audio & WebAudio refs
+  // Engine refs
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const widgetRef = useRef<HTMLIFrameElement | null>(null);
-  const ytRef = useRef<HTMLIFrameElement | null>(null);
+  const ytContainerRef = useRef<HTMLDivElement | null>(null);
+  const ytPlayerRef = useRef<YtPlayerInstance | null>(null);
+  const ytReadyRef = useRef(false);
+  const ytPendingVideoRef = useRef<string | null>(null);
+  const ytAltIdsRef = useRef<string[]>([]);
+  const playSeqRef = useRef(0);
+  const playNextRef = useRef<() => void>(() => {});
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
+  volumeRef.current = volume;
+  mutedRef.current = muted;
+
+  // Lazy Web Audio EQ refs (only attached when user edits EQ, never stalls playback!)
   const audioCtxRef = useRef<AudioContext | null>(null);
   const filtersRef = useRef<BiquadFilterNode[]>([]);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -191,7 +269,6 @@ export default function MusicStreamView() {
     }
   }, [shelves.length]);
 
-  // Load genre tracklist
   const loadGenre = useCallback(async (g: string) => {
     setLoading(true);
     setError("");
@@ -212,7 +289,6 @@ export default function MusicStreamView() {
     }
   }, []);
 
-  // Load search results (studio songs + SoundCloud)
   const loadSearch = useCallback(async (q: string, scope: "all" | "soundcloud") => {
     if (!q.trim()) return;
     setLoading(true);
@@ -243,10 +319,16 @@ export default function MusicStreamView() {
     else if (view === "search" && activeQuery) void loadSearch(activeQuery, searchScope);
   }, [view, activeGenre, activeQuery, searchScope, loadHome, loadGenre, loadSearch]);
 
-  // Web Audio API graph (5-band EQ + Analyser)
-  const ensureAudioGraph = useCallback(() => {
+  // Lazy Web Audio API graph — ONLY called when user explicitly tweaks EQ (inside click/input gesture)
+  const ensureAudioGraphLazy = useCallback((gains: number[]) => {
     const audio = audioRef.current;
-    if (!audio || sourceConnectedRef.current) return;
+    if (!audio) return;
+    if (sourceConnectedRef.current) {
+      if (audioCtxRef.current?.state === "suspended") {
+        void audioCtxRef.current.resume().catch(() => {});
+      }
+      return;
+    }
     try {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
@@ -257,7 +339,7 @@ export default function MusicStreamView() {
         f.type = i === 0 ? "lowshelf" : i === EQ_BANDS.length - 1 ? "highshelf" : "peaking";
         f.frequency.value = b.freq;
         f.Q.value = 1.1;
-        f.gain.value = eqGains[i] || 0;
+        f.gain.value = gains[i] || 0;
         return f;
       });
       const analyser = ctx.createAnalyser();
@@ -276,8 +358,9 @@ export default function MusicStreamView() {
       filtersRef.current = filters;
       analyserRef.current = analyser;
       sourceConnectedRef.current = true;
+      void ctx.resume().catch(() => {});
     } catch {}
-  }, [eqGains]);
+  }, []);
 
   useEffect(() => {
     filtersRef.current.forEach((f, idx) => {
@@ -303,6 +386,7 @@ export default function MusicStreamView() {
     } catch {}
   }, [playbackRate, preservePitch, currentTrack]);
 
+  // Apply volume & mute across all engines
   useEffect(() => {
     const effVol = muted ? 0 : volume;
     if (audioRef.current) audioRef.current.volume = effVol;
@@ -312,13 +396,135 @@ export default function MusicStreamView() {
         "https://w.soundcloud.com",
       );
     }
-    if (playbackMode === "youtube" && ytRef.current?.contentWindow) {
-      ytRef.current.contentWindow.postMessage(
-        JSON.stringify({ event: "command", func: "setVolume", args: [Math.round(effVol * 100)] }),
-        "*",
-      );
+    if (playbackMode === "youtube" && ytPlayerRef.current && ytReadyRef.current) {
+      try {
+        ytPlayerRef.current.setVolume(Math.round(effVol * 100));
+      } catch {}
     }
   }, [volume, muted, playbackMode]);
+
+  // Start or reuse the official YT.Player instance
+  const startYouTubeVideo = useCallback(async (videoId: string, altIds: string[] = []) => {
+    ytAltIdsRef.current = [...altIds];
+    setPlaybackMode("youtube");
+
+    // Reuse existing ready player for instant switching with zero autoplay block
+    if (ytPlayerRef.current && ytReadyRef.current) {
+      try {
+        ytPlayerRef.current.setVolume(Math.round((mutedRef.current ? 0 : volumeRef.current) * 100));
+        ytPlayerRef.current.loadVideoById(videoId);
+        ytPlayerRef.current.playVideo();
+        setStreamLoading(false);
+        return;
+      } catch {}
+    }
+
+    ytPendingVideoRef.current = videoId;
+    try {
+      await loadYouTubeIframeApi();
+      const hostEl = ytContainerRef.current;
+      if (!hostEl || !window.YT?.Player) {
+        setPlayError("YouTube player blocked by network — try SoundCloud search");
+        setStreamLoading(false);
+        return;
+      }
+      if (ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.destroy();
+        } catch {}
+        ytPlayerRef.current = null;
+        ytReadyRef.current = false;
+      }
+      hostEl.innerHTML = "";
+      const mountDiv = document.createElement("div");
+      hostEl.appendChild(mountDiv);
+
+      ytPlayerRef.current = new window.YT.Player(mountDiv, {
+        width: 240,
+        height: 240,
+        host: "https://www.youtube-nocookie.com",
+        videoId: ytPendingVideoRef.current || videoId,
+        playerVars: {
+          autoplay: 1,
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
+          modestbranding: 1,
+          playsinline: 1,
+          rel: 0,
+          origin: window.location.origin,
+        },
+        events: {
+          onReady: (ev) => {
+            ytReadyRef.current = true;
+            try {
+              ev.target.setVolume(Math.round((mutedRef.current ? 0 : volumeRef.current) * 100));
+              if (ytPendingVideoRef.current && ytPendingVideoRef.current !== videoId) {
+                ev.target.loadVideoById(ytPendingVideoRef.current);
+              }
+              ev.target.playVideo();
+            } catch {}
+            setStreamLoading(false);
+          },
+          onStateChange: (ev) => {
+            // 1 = PLAYING, 2 = PAUSED, 0 = ENDED, 3 = BUFFERING
+            if (ev.data === 1) {
+              setIsPlaying(true);
+              setStreamLoading(false);
+              setPlayError("");
+              try {
+                const d = ev.target.getDuration();
+                if (Number.isFinite(d) && d > 0) setDuration(d);
+              } catch {}
+            } else if (ev.data === 2) {
+              setIsPlaying(false);
+            } else if (ev.data === 0) {
+              setIsPlaying(false);
+              playNextRef.current();
+            }
+          },
+          onError: () => {
+            // Label disabled embedding (101/150) or unavailable -> try next candidate videoId automatically!
+            const nextId = ytAltIdsRef.current.shift();
+            if (nextId && ytPlayerRef.current) {
+              try {
+                ytPlayerRef.current.loadVideoById(nextId);
+                ytPlayerRef.current.playVideo();
+                return;
+              } catch {}
+            }
+            setPlayError("This track is restricted on YouTube — try another version in search");
+            setStreamLoading(false);
+            setIsPlaying(false);
+          },
+        },
+      });
+    } catch {
+      setPlayError("Could not initialize music player");
+      setStreamLoading(false);
+    }
+  }, []);
+
+  // Poll YouTube player currentTime & duration smoothly every 250ms
+  useEffect(() => {
+    if (playbackMode !== "youtube") return;
+    const timer = window.setInterval(() => {
+      const p = ytPlayerRef.current;
+      if (!p || !ytReadyRef.current) return;
+      try {
+        const t = p.getCurrentTime();
+        const d = p.getDuration();
+        const st = p.getPlayerState();
+        if (Number.isFinite(t) && t >= 0) setCurrentTime(t);
+        if (Number.isFinite(d) && d > 0) setDuration(d);
+        if (st === 1) {
+          setIsPlaying(true);
+          setStreamLoading(false);
+        }
+      } catch {}
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [playbackMode]);
 
   // Live canvas visualizer
   useEffect(() => {
@@ -395,6 +601,12 @@ export default function MusicStreamView() {
         hlsRef.current = null;
       }
       if (audioRef.current) audioRef.current.pause();
+      if (ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.destroy();
+        } catch {}
+        ytPlayerRef.current = null;
+      }
     };
   }, []);
 
@@ -448,23 +660,53 @@ export default function MusicStreamView() {
     }
   }, [activeLyricIdx, drawer]);
 
-  // Core playTrack using unified full-length /api/music/play resolver
+  // Automatic fallback to YouTube Music if SoundCloud HLS/audio fails at runtime
+  const fallbackToYoutube = useCallback(
+    async (track: MusicTrack, seq: number) => {
+      try {
+        const params = new URLSearchParams({
+          title: track.title,
+          artist: track.artist,
+          duration: String(track.duration || 0),
+        });
+        const r = await fetch(`/api/music/yt-fallback?${params.toString()}`);
+        const d = await r.json();
+        if (playSeqRef.current !== seq) return;
+        if (r.ok && d?.ok && d?.videoId) {
+          void startYouTubeVideo(String(d.videoId), Array.isArray(d.altVideoIds) ? d.altVideoIds : []);
+          return;
+        }
+      } catch {}
+      if (playSeqRef.current === seq) {
+        setPlayError("Could not play this track — try another song");
+        setStreamLoading(false);
+        setIsPlaying(false);
+      }
+    },
+    [startYouTubeVideo],
+  );
+
+  // Core playTrack
   const playTrack = useCallback(
     async (track: MusicTrack, addToHistory = true, customQueue?: MusicTrack[]) => {
+      const seq = ++playSeqRef.current;
+
       if (addToHistory && currentTrack && String(currentTrack.id) !== String(track.id)) {
         setHistory((prev) => [currentTrack, ...prev.slice(0, 29)]);
       }
       if (customQueue && customQueue.length > 0) {
         setQueue(customQueue.filter((q) => String(q.id) !== String(track.id)).slice(0, 25));
       }
+
       setCurrentTrack(track);
       setPlayError("");
       setStreamLoading(true);
+      setIsPlaying(false);
       setCurrentTime(0);
       setDuration(track.duration || 0);
       setWidgetUrl("");
-      setYtVideoId("");
 
+      // Stop all active engines before starting the new track
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -473,6 +715,11 @@ export default function MusicStreamView() {
         audioRef.current.pause();
         audioRef.current.removeAttribute("src");
         audioRef.current.load();
+      }
+      if (ytPlayerRef.current && ytReadyRef.current) {
+        try {
+          ytPlayerRef.current.pauseVideo();
+        } catch {}
       }
 
       try {
@@ -484,26 +731,22 @@ export default function MusicStreamView() {
         });
         const r = await fetch(`/api/music/play?${params.toString()}`);
         const d = await r.json();
+        if (playSeqRef.current !== seq) return;
+
         if (!r.ok || !d?.ok) {
-          setPlayError(d?.error || "Could not find a full stream for this track");
-          setStreamLoading(false);
-          setIsPlaying(false);
+          await fallbackToYoutube(track, seq);
           return;
         }
         if (d.duration && d.duration > 35) setDuration(d.duration);
 
         if (d.mode === "youtube" && d.videoId) {
-          setPlaybackMode("youtube");
-          setYtVideoId(String(d.videoId));
-          setIsPlaying(true);
-          setStreamLoading(false);
+          await startYouTubeVideo(String(d.videoId), Array.isArray(d.altVideoIds) ? d.altVideoIds : []);
         } else if (d.mode === "widget") {
           setPlaybackMode("widget");
           const targetUrl = encodeURIComponent(d.permalinkUrl || `https://api.soundcloud.com/tracks/${track.id}`);
           setWidgetUrl(
             `https://w.soundcloud.com/player/?url=${targetUrl}&auto_play=true&hide_related=true&show_comments=false&show_user=false&show_reposts=false&show_teaser=false&visual=false`,
           );
-          setIsPlaying(true);
           setStreamLoading(false);
         } else {
           const audio = audioRef.current;
@@ -511,10 +754,11 @@ export default function MusicStreamView() {
             setStreamLoading(false);
             return;
           }
-          ensureAudioGraph();
+          // Resume AudioContext only if user already enabled EQ previously
           if (audioCtxRef.current?.state === "suspended") {
             void audioCtxRef.current.resume().catch(() => {});
           }
+          audio.volume = mutedRef.current ? 0 : volumeRef.current;
 
           if (d.mode === "hls") {
             setPlaybackMode("hls");
@@ -524,32 +768,39 @@ export default function MusicStreamView() {
               hls.loadSource(d.url);
               hls.attachMedia(audio);
               hls.on(Hls.Events.MANIFEST_PARSED, () => {
+                if (playSeqRef.current !== seq) return;
                 setStreamLoading(false);
-                void audio.play().catch(() => {});
+                void audio.play().catch(() => {
+                  if (playSeqRef.current === seq) void fallbackToYoutube(track, seq);
+                });
               });
               hls.on(Hls.Events.ERROR, (_ev, data) => {
-                if (data.fatal) {
+                if (data.fatal && playSeqRef.current === seq) {
                   hls.destroy();
                   hlsRef.current = null;
-                  setPlayError("Audio stream interrupted — try skipping to next");
-                  setStreamLoading(false);
-                  setIsPlaying(false);
+                  void fallbackToYoutube(track, seq);
                 }
               });
             } else if (audio.canPlayType("application/vnd.apple.mpegurl")) {
               audio.src = d.url;
               setStreamLoading(false);
-              void audio.play().catch(() => {});
+              void audio.play().catch(() => {
+                if (playSeqRef.current === seq) void fallbackToYoutube(track, seq);
+              });
+            } else {
+              await fallbackToYoutube(track, seq);
             }
           } else {
             setPlaybackMode("audio");
             audio.src = d.url;
             setStreamLoading(false);
-            void audio.play().catch(() => {});
+            void audio.play().catch(() => {
+              if (playSeqRef.current === seq) void fallbackToYoutube(track, seq);
+            });
           }
         }
 
-        // Auto-fill Up Next radio queue if low
+        // Auto-fill Up Next queue
         if (!customQueue) {
           setQueue((prev) => {
             const filtered = prev.filter((q) => String(q.id) !== String(track.id));
@@ -571,19 +822,21 @@ export default function MusicStreamView() {
           });
         }
       } catch {
-        setPlayError("Failed to connect to music stream");
-        setStreamLoading(false);
-        setIsPlaying(false);
+        if (playSeqRef.current === seq) {
+          await fallbackToYoutube(track, seq);
+        }
       }
     },
-    [currentTrack, ensureAudioGraph],
+    [currentTrack, startYouTubeVideo, fallbackToYoutube],
   );
 
   const playNext = useCallback(() => {
     if (repeat === "one" && currentTrack) {
-      if (playbackMode === "youtube" && ytRef.current?.contentWindow) {
-        ytRef.current.contentWindow.postMessage(JSON.stringify({ event: "command", func: "seekTo", args: [0, true] }), "*");
-        ytRef.current.contentWindow.postMessage(JSON.stringify({ event: "command", func: "playVideo", args: [] }), "*");
+      if (playbackMode === "youtube" && ytPlayerRef.current && ytReadyRef.current) {
+        try {
+          ytPlayerRef.current.seekTo(0, true);
+          ytPlayerRef.current.playVideo();
+        } catch {}
       } else if (playbackMode === "widget" && widgetRef.current?.contentWindow) {
         widgetRef.current.contentWindow.postMessage(JSON.stringify({ method: "seekTo", value: 0 }), "https://w.soundcloud.com");
         widgetRef.current.contentWindow.postMessage(JSON.stringify({ method: "play" }), "https://w.soundcloud.com");
@@ -605,10 +858,14 @@ export default function MusicStreamView() {
     }
   }, [repeat, currentTrack, playbackMode, queue, shuffle, shelves, playTrack]);
 
+  playNextRef.current = playNext;
+
   const playPrev = useCallback(() => {
     if (currentTime > 4) {
-      if (playbackMode === "youtube" && ytRef.current?.contentWindow) {
-        ytRef.current.contentWindow.postMessage(JSON.stringify({ event: "command", func: "seekTo", args: [0, true] }), "*");
+      if (playbackMode === "youtube" && ytPlayerRef.current && ytReadyRef.current) {
+        try {
+          ytPlayerRef.current.seekTo(0, true);
+        } catch {}
       } else if (playbackMode === "widget" && widgetRef.current?.contentWindow) {
         widgetRef.current.contentWindow.postMessage(JSON.stringify({ method: "seekTo", value: 0 }), "https://w.soundcloud.com");
       } else if (audioRef.current) {
@@ -627,12 +884,16 @@ export default function MusicStreamView() {
 
   const togglePlayPause = useCallback(() => {
     if (!currentTrack) return;
-    if (playbackMode === "youtube" && ytRef.current?.contentWindow) {
-      ytRef.current.contentWindow.postMessage(
-        JSON.stringify({ event: "command", func: isPlaying ? "pauseVideo" : "playVideo", args: [] }),
-        "*",
-      );
-      setIsPlaying((p) => !p);
+    if (playbackMode === "youtube" && ytPlayerRef.current && ytReadyRef.current) {
+      try {
+        if (isPlaying) {
+          ytPlayerRef.current.pauseVideo();
+          setIsPlaying(false);
+        } else {
+          ytPlayerRef.current.playVideo();
+          setIsPlaying(true);
+        }
+      } catch {}
       return;
     }
     if (playbackMode === "widget" && widgetRef.current?.contentWindow) {
@@ -656,11 +917,10 @@ export default function MusicStreamView() {
     (sec: number) => {
       const clamped = Math.max(0, Math.min(duration || 0, sec));
       setCurrentTime(clamped);
-      if (playbackMode === "youtube" && ytRef.current?.contentWindow) {
-        ytRef.current.contentWindow.postMessage(
-          JSON.stringify({ event: "command", func: "seekTo", args: [clamped, true] }),
-          "*",
-        );
+      if (playbackMode === "youtube" && ytPlayerRef.current && ytReadyRef.current) {
+        try {
+          ytPlayerRef.current.seekTo(clamped, true);
+        } catch {}
       } else if (playbackMode === "widget" && widgetRef.current?.contentWindow) {
         widgetRef.current.contentWindow.postMessage(
           JSON.stringify({ method: "seekTo", value: Math.round(clamped * 1000) }),
@@ -691,7 +951,7 @@ export default function MusicStreamView() {
           win.postMessage(JSON.stringify({ method: "addEventListener", value: evName }), "https://w.soundcloud.com");
         }
         win.postMessage(
-          JSON.stringify({ method: "setVolume", value: Math.round((muted ? 0 : volume) * 100) }),
+          JSON.stringify({ method: "setVolume", value: Math.round((mutedRef.current ? 0 : volumeRef.current) * 100) }),
           "https://w.soundcloud.com",
         );
         win.postMessage(JSON.stringify({ method: "play" }), "https://w.soundcloud.com");
@@ -699,58 +959,11 @@ export default function MusicStreamView() {
       else if (data.method === "pause") setIsPlaying(false);
       else if (data.method === "playProgress" && data.value && typeof data.value === "object") {
         setCurrentTime(Number((data.value as { currentPosition?: number }).currentPosition || 0) / 1000);
-      } else if (data.method === "finish") playNext();
+      } else if (data.method === "finish") playNextRef.current();
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
-  }, [playbackMode, widgetUrl, muted, volume, playNext]);
-
-  // Hidden YouTube Music IFrame postMessage bridge (for official studio tracks)
-  useEffect(() => {
-    if (playbackMode !== "youtube" || !ytVideoId) return;
-    const onMsg = (ev: MessageEvent) => {
-      if (!ev.origin.includes("youtube")) return;
-      let data: { event?: string; info?: Record<string, unknown> | number } | null = null;
-      try {
-        data = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
-      } catch {
-        return;
-      }
-      if (!data) return;
-      if (data.event === "onReady" && ytRef.current?.contentWindow) {
-        ytRef.current.contentWindow.postMessage(
-          JSON.stringify({ event: "command", func: "setVolume", args: [Math.round((muted ? 0 : volume) * 100)] }),
-          "*",
-        );
-        ytRef.current.contentWindow.postMessage(
-          JSON.stringify({ event: "command", func: "playVideo", args: [] }),
-          "*",
-        );
-      } else if (data.event === "infoDelivery" && data.info && typeof data.info === "object") {
-        const info = data.info as { currentTime?: number; duration?: number; playerState?: number };
-        if (typeof info.currentTime === "number") setCurrentTime(info.currentTime);
-        if (typeof info.duration === "number" && info.duration > 0) setDuration(info.duration);
-        if (info.playerState === 1) setIsPlaying(true);
-        else if (info.playerState === 2) setIsPlaying(false);
-        else if (info.playerState === 0) playNext();
-      } else if (data.event === "onStateChange") {
-        if (data.info === 1) setIsPlaying(true);
-        else if (data.info === 2) setIsPlaying(false);
-        else if (data.info === 0) playNext();
-      }
-    };
-    window.addEventListener("message", onMsg);
-    // Send listening handshake so YouTube pushes infoDelivery updates
-    const handshake = window.setInterval(() => {
-      if (ytRef.current?.contentWindow) {
-        ytRef.current.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1 }), "*");
-      }
-    }, 600);
-    return () => {
-      window.removeEventListener("message", onMsg);
-      window.clearInterval(handshake);
-    };
-  }, [playbackMode, ytVideoId, muted, volume, playNext]);
+  }, [playbackMode, widgetUrl]);
 
   // MediaSession keyboard controls
   useEffect(() => {
@@ -825,23 +1038,25 @@ export default function MusicStreamView() {
 
   return (
     <div class={`music-stream-root${currentTrack ? " has-player" : ""}`}>
-      {/* Audio engines */}
+      {/* Audio engines (always mounted cleanly with real viewport size so autoplay never stalls) */}
       <audio
         ref={audioRef}
         crossOrigin="anonymous"
         preload="auto"
-        onPlay={() => setIsPlaying(true)}
+        onPlay={() => {
+          setIsPlaying(true);
+          setStreamLoading(false);
+        }}
         onPause={() => setIsPlaying(false)}
         onTimeUpdate={(e) => setCurrentTime((e.currentTarget as HTMLAudioElement).currentTime || 0)}
         onLoadedMetadata={(e) => {
           const d = (e.currentTarget as HTMLAudioElement).duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
         }}
-        onEnded={() => playNext()}
+        onEnded={() => playNextRef.current()}
         onError={() => {
           if (playbackMode !== "widget" && playbackMode !== "youtube" && currentTrack) {
-            setPlayError("Stream hiccup — try another track");
-            setIsPlaying(false);
+            void fallbackToYoutube(currentTrack, playSeqRef.current);
           }
         }}
       />
@@ -855,16 +1070,7 @@ export default function MusicStreamView() {
           class="music-hidden-widget"
         />
       )}
-      {playbackMode === "youtube" && ytVideoId && (
-        <iframe
-          ref={ytRef}
-          key={ytVideoId}
-          src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytVideoId)}?enablejsapi=1&autoplay=1&controls=0&playsinline=1&rel=0&origin=${encodeURIComponent(window.location.origin)}`}
-          title="Music Audio Engine"
-          allow="autoplay; encrypted-media"
-          class="music-hidden-widget"
-        />
-      )}
+      <div ref={ytContainerRef} class="music-hidden-widget" aria-hidden="true" />
 
       {/* Real Music Streaming App Shell */}
       <div class={`music-app-shell${drawer !== "none" ? " has-drawer" : ""}`}>
@@ -911,7 +1117,6 @@ export default function MusicStreamView() {
 
         {/* Main Content Pane */}
         <main class="music-main">
-          {/* Sleek Dark Search Header */}
           <div class="music-search-bar-row">
             <form
               class="music-search-box"
@@ -972,7 +1177,7 @@ export default function MusicStreamView() {
           {error && <div class="stream-error">{error}</div>}
           {playError && <div class="stream-error">{playError}</div>}
 
-          {/* VIEW 1: DISCOVER HOME (REAL CHARTS & SHELVES) */}
+          {/* VIEW 1: DISCOVER HOME */}
           {view === "home" && (
             <div class="music-home">
               {heroTrack && (
@@ -1134,7 +1339,7 @@ export default function MusicStreamView() {
             </div>
           )}
 
-          {/* VIEW 4: SEARCH RESULTS (REAL SONGS + SOUNDCLOUD) */}
+          {/* VIEW 4: SEARCH RESULTS */}
           {view === "search" && (
             <div class="music-list-view">
               <div class="music-list-header">
@@ -1230,6 +1435,11 @@ export default function MusicStreamView() {
 
             {drawer === "eq" && (
               <div class="music-eq-body">
+                {(playbackMode === "widget" || playbackMode === "youtube") && (
+                  <div class="music-eq-note">
+                    eq & speed apply to direct soundcloud tracks.
+                  </div>
+                )}
                 <div class="music-eq-presets">
                   {(Object.keys(EQ_PRESETS) as EqPresetKey[]).map((key) => (
                     <button
@@ -1237,8 +1447,12 @@ export default function MusicStreamView() {
                       type="button"
                       class={`stream-mini-pill${eqPreset === key ? " active" : ""}`}
                       onClick={() => {
+                        const gains = [...EQ_PRESETS[key].gains];
                         setEqPreset(key);
-                        setEqGains([...EQ_PRESETS[key].gains]);
+                        setEqGains(gains);
+                        if (key !== "flat" && (playbackMode === "audio" || playbackMode === "hls")) {
+                          ensureAudioGraphLazy(gains);
+                        }
                       }}
                     >
                       {EQ_PRESETS[key].label}
@@ -1259,7 +1473,11 @@ export default function MusicStreamView() {
                         value={eqGains[idx]}
                         onInput={(e) => {
                           const v = Number((e.currentTarget as HTMLInputElement).value);
-                          setEqGains((prev) => prev.map((g, i) => (i === idx ? v : g)));
+                          const next = eqGains.map((g, i) => (i === idx ? v : g));
+                          setEqGains(next);
+                          if (playbackMode === "audio" || playbackMode === "hls") {
+                            ensureAudioGraphLazy(next);
+                          }
                         }}
                       />
                       <span class="music-eq-label">{b.label}</span>
