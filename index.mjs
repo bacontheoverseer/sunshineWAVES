@@ -21855,17 +21855,31 @@ function randomSchoolFilename(ext) {
   return `${word}-${suffix}.${ext}`;
 }
 
-function resolveLinkTargetUrl(req, state, overrideTarget) {
-  const primaryTarget = getPrimaryLinkConfig(state, "target");
-  const candidate = String(
-    overrideTarget || primaryTarget?.targetUrl || DEFAULT_VPS_LINK_TARGET || "",
-  ).trim();
-  if (candidate && /^https?:\/\//i.test(candidate)) {
-    return candidate.replace(/\/+$/, "");
+function resolveLinkTargetUrls(req, state, overrideTarget) {
+  const urls = [];
+  const add = (u) => {
+    const clean = String(u || "").trim().replace(/\/+$/, "");
+    if (clean && /^https?:\/\//i.test(clean) && !urls.includes(clean)) {
+      urls.push(clean);
+    }
+  };
+  if (overrideTarget) add(overrideTarget);
+  const targets = (state.savedConfigs || []).filter((c) => c.type === "target");
+  const primary = targets.find((c) => c.isPrimary);
+  if (primary?.targetUrl) add(primary.targetUrl);
+  for (const t of targets) {
+    if (t?.targetUrl) add(t.targetUrl);
   }
+  add(DEFAULT_VPS_LINK_TARGET);
+  add("https://162.35.58.55.nip.io");
   const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim();
-  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "162-35-58-55.sslip.io").split(",")[0].trim();
-  return `${proto}://${host}`;
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+  if (host) add(`${proto}://${host}`);
+  return urls;
+}
+
+function resolveLinkTargetUrl(req, state, overrideTarget) {
+  return resolveLinkTargetUrls(req, state, overrideTarget)[0] || "https://162-35-58-55.sslip.io";
 }
 
 function resolveCloakInfo(cloakPreset, customTitle) {
@@ -21874,11 +21888,18 @@ function resolveCloakInfo(cloakPreset, customTitle) {
   return { title, favicon: preset.favicon, id: preset.id };
 }
 
-function buildCloakedHtmlWrapper(targetUrl, cloakTitle, cloakFavicon) {
+function buildAutoFallbackScript(targetUrls) {
+  const list = Array.isArray(targetUrls) && targetUrls.length > 0 ? targetUrls : [DEFAULT_VPS_LINK_TARGET];
+  const jsonList = JSON.stringify(list).replace(/</g, "\\u003c");
+  return `(function(){var u=${jsonList},f=document.getElementById("ocf");if(!f||!u.length)return;if(u.length===1){f.src=u[0];return;}var i=0,done=false;function pick(url){if(done)return;done=true;f.src=url;}function next(){if(done)return;if(i>=u.length){pick(u[0]);return;}var cur=u[i++];var ac=typeof AbortController==="function"?new AbortController():null;var tm=setTimeout(function(){try{if(ac)ac.abort();}catch(e){}next();},2400);fetch(cur+"/api/stuff",{mode:"cors",cache:"no-store",signal:ac?ac.signal:undefined}).then(function(r){clearTimeout(tm);if(r&&r.ok)pick(cur);else next();}).catch(function(){clearTimeout(tm);next();});}next();})();`;
+}
+
+function buildCloakedHtmlWrapper(targetUrls, cloakTitle, cloakFavicon) {
+  const list = Array.isArray(targetUrls) ? targetUrls : [targetUrls];
   const nonce = crypto.randomBytes(6).toString("hex");
   const safeTitle = escapeXmlAttr(cloakTitle);
   const safeFavicon = escapeXmlAttr(cloakFavicon);
-  const safeTarget = escapeXmlAttr(targetUrl);
+  const fallbackJs = buildAutoFallbackScript(list);
   return `<!doctype html>
 <html lang="en">
 <!-- ${nonce} -->
@@ -21890,22 +21911,25 @@ function buildCloakedHtmlWrapper(targetUrl, cloakTitle, cloakFavicon) {
 <style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;overflow:hidden;background:#050505}</style>
 </head>
 <body>
-<iframe src="${safeTarget}" allow="autoplay; fullscreen; gamepad; pointer-lock; clipboard-read; clipboard-write; microphone; camera" allowfullscreen></iframe>
+<iframe id="ocf" src="about:blank" allow="autoplay; fullscreen; gamepad; pointer-lock; clipboard-read; clipboard-write; microphone; camera" allowfullscreen></iframe>
+<script>${fallbackJs}</script>
 </body>
 </html>`;
 }
 
-function buildCloakedSvgWrapper(targetUrl, cloakTitle) {
+function buildCloakedSvgWrapper(targetUrls, cloakTitle) {
+  const list = Array.isArray(targetUrls) ? targetUrls : [targetUrls];
   const nonce = crypto.randomBytes(6).toString("hex");
   const safeTitle = escapeXmlAttr(cloakTitle);
-  const safeTarget = escapeXmlAttr(targetUrl);
+  const fallbackJs = buildAutoFallbackScript(list);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!-- ${nonce} -->
 <svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%">
   <title>${safeTitle}</title>
   <foreignObject width="100%" height="100%">
     <body xmlns="http://www.w3.org/1999/xhtml" style="margin:0;padding:0;width:100vw;height:100vh;overflow:hidden;background:#050505;">
-      <iframe src="${safeTarget}" style="border:0;width:100vw;height:100vh;display:block;" allow="autoplay; fullscreen; gamepad; pointer-lock; clipboard-read; clipboard-write" allowfullscreen="true"></iframe>
+      <iframe id="ocf" src="about:blank" style="border:0;width:100vw;height:100vh;display:block;" allow="autoplay; fullscreen; gamepad; pointer-lock; clipboard-read; clipboard-write" allowfullscreen="true"></iframe>
+      <script><![CDATA[${fallbackJs}]]></script>
     </body>
   </foreignObject>
 </svg>`;
@@ -22125,12 +22149,13 @@ app.post("/api/links/generate", async (req, res) => {
     const state = getLinkGenState();
     const provider = String(req.body?.provider || "here-now-svg").trim();
     const cloak = resolveCloakInfo(req.body?.cloakPreset, req.body?.customTitle);
-    const targetUrl = resolveLinkTargetUrl(req, state);
+    const targetUrls = resolveLinkTargetUrls(req, state);
+    const targetUrl = targetUrls[0] || DEFAULT_VPS_LINK_TARGET;
 
     if (provider === "here-now-svg") {
       const filename = randomSchoolFilename("svg");
-      const svg = buildCloakedSvgWrapper(targetUrl, cloak.title);
-      const html = buildCloakedHtmlWrapper(targetUrl, cloak.title, cloak.favicon);
+      const svg = buildCloakedSvgWrapper(targetUrls, cloak.title);
+      const html = buildCloakedHtmlWrapper(targetUrls, cloak.title, cloak.favicon);
       const deployed = await deployToHereNow([
         { path: "index.html", content: html, contentType: "text/html" },
         { path: filename, content: svg, contentType: "image/svg+xml" },
@@ -22150,7 +22175,7 @@ app.post("/api/links/generate", async (req, res) => {
     }
 
     if (provider === "here-now-html") {
-      const html = buildCloakedHtmlWrapper(targetUrl, cloak.title, cloak.favicon);
+      const html = buildCloakedHtmlWrapper(targetUrls, cloak.title, cloak.favicon);
       const deployed = await deployToHereNow([
         { path: "index.html", content: html, contentType: "text/html" },
       ]);
@@ -22168,7 +22193,7 @@ app.post("/api/links/generate", async (req, res) => {
 
     if (provider === "hosted-svg") {
       const filename = randomSchoolFilename("svg");
-      const svg = buildCloakedSvgWrapper(targetUrl, cloak.title);
+      const svg = buildCloakedSvgWrapper(targetUrls, cloak.title);
       mintedSvgMap.set(filename, { svg, createdAt: Date.now() });
       if (mintedSvgMap.size > 500) {
         const oldest = mintedSvgMap.keys().next().value;
@@ -22188,7 +22213,7 @@ app.post("/api/links/generate", async (req, res) => {
 
     if (provider === "jsdelivr-svg") {
       const filename = randomSchoolFilename("svg");
-      const svg = buildCloakedSvgWrapper(targetUrl, cloak.title);
+      const svg = buildCloakedSvgWrapper(targetUrls, cloak.title);
       const deployed = await deploySvgToGithubJsdelivr(state, svg, filename);
       const result = {
         ok: true,
@@ -22204,7 +22229,7 @@ app.post("/api/links/generate", async (req, res) => {
 
     if (provider === "oracle-svg") {
       const filename = randomSchoolFilename("svg");
-      const svg = buildCloakedSvgWrapper(targetUrl, cloak.title);
+      const svg = buildCloakedSvgWrapper(targetUrls, cloak.title);
       const deployed = await deploySvgToOracle(state, svg, filename);
       const result = {
         ok: true,

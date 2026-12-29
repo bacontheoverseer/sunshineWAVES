@@ -26,6 +26,66 @@ interface GeneratedLinkEntry {
   createdAt: number;
 }
 
+interface BlockerProfile {
+  id: string;
+  name: string;
+  icon: string;
+  tip: string;
+  preferredProviders: string[];
+  defaultCloak: string;
+}
+
+const SCHOOL_BLOCKERS: BlockerProfile[] = [
+  {
+    id: "goguardian",
+    name: "goguardian",
+    icon: "fa-shield-halved",
+    tip: "svg links & oracle cloud have the highest success rate on goguardian",
+    preferredProviders: ["oracle-svg", "here-now-svg", "jsdelivr-svg", "here-now-html"],
+    defaultCloak: "google-docs",
+  },
+  {
+    id: "securly",
+    name: "securly",
+    icon: "fa-lock",
+    tip: "oracle cloud & here.now(svg) work best against securly",
+    preferredProviders: ["oracle-svg", "here-now-svg", "jsdelivr-svg", "mirror-pool"],
+    defaultCloak: "google-classroom",
+  },
+  {
+    id: "lightspeed",
+    name: "lightspeed",
+    icon: "fa-bolt",
+    tip: "jsdelivr + githack & here.now(svg) usually slip past lightspeed",
+    preferredProviders: ["jsdelivr-svg", "here-now-svg", "oracle-svg", "here-now-html"],
+    defaultCloak: "canvas",
+  },
+  {
+    id: "linewize",
+    name: "linewize / blocksi",
+    icon: "fa-filter",
+    tip: "here.now(svg) & here.now(html) work great on linewize & blocksi",
+    preferredProviders: ["here-now-svg", "here-now-html", "oracle-svg", "jsdelivr-svg"],
+    defaultCloak: "google-docs",
+  },
+  {
+    id: "hapara",
+    name: "hapara / bark / aristotle",
+    icon: "fa-eye-slash",
+    tip: "disguised html links & hidden tabs work best here",
+    preferredProviders: ["here-now-html", "here-now-svg", "oracle-svg", "hosted-svg"],
+    defaultCloak: "google-classroom",
+  },
+  {
+    id: "other",
+    name: "not sure / other",
+    icon: "fa-circle-question",
+    tip: "here.now(svg) is the fastest all-around option to try first",
+    preferredProviders: ["here-now-svg", "oracle-svg", "jsdelivr-svg", "here-now-html"],
+    defaultCloak: "google-docs",
+  },
+];
+
 const DEFAULT_CLOAKS: CloakPreset[] = [
   { id: "google-docs", label: "google docs", title: "Untitled document - Google Docs", favicon: "https://ssl.gstatic.com/docs/documents/images/kix-favicon7.ico" },
   { id: "google-classroom", label: "google classroom", title: "Home - Classroom", favicon: "https://ssl.gstatic.com/classroom/favicon.png" },
@@ -95,13 +155,12 @@ function buildLocalSvg(targetUrl: string, title: string): string {
 
 export default function LinksGeneratorModal() {
   const [open, setOpen] = useState(false);
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [selectedBlockerId, setSelectedBlockerId] = useState<string>("other");
   const [mode, setMode] = useState<"deploy" | "offline">("deploy");
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [cloaks, setCloaks] = useState<CloakPreset[]>(DEFAULT_CLOAKS);
-  const [targetUrl, setTargetUrl] = useState<string>(() =>
-    typeof window !== "undefined" ? window.location.origin : "https://analytics.bakeryos.net",
-  );
+  const [targetUrl, setTargetUrl] = useState<string>("https://162-35-58-55.sslip.io");
   const [selectedProvider, setSelectedProvider] = useState<string>("here-now-svg");
   const [cloakPreset, setCloakPreset] = useState<string>("google-docs");
   const [customTitle, setCustomTitle] = useState<string>("");
@@ -173,11 +232,25 @@ export default function LinksGeneratorModal() {
     };
   }, [fetchProviders, show24hWarning]);
 
+  const activeBlocker =
+    SCHOOL_BLOCKERS.find((b) => b.id === selectedBlockerId) || SCHOOL_BLOCKERS[SCHOOL_BLOCKERS.length - 1]!;
   const activeCloak = cloaks.find((c) => c.id === cloakPreset) || cloaks[0] || DEFAULT_CLOAKS[0]!;
   const resolvedTitle = customTitle.trim() || activeCloak.title;
   const activeProviderObj = providers.find((p) => p.id === selectedProvider);
   const isHereNowSelected =
     selectedProvider === "here-now-svg" || selectedProvider === "here-now-html";
+
+  // Sort providers so ready + best-for-blocker options always appear first
+  const sortedProviders = [...providers].sort((a, b) => {
+    if (a.ready !== b.ready) return a.ready ? -1 : 1;
+    const ai = activeBlocker.preferredProviders.indexOf(a.id);
+    const bi = activeBlocker.preferredProviders.indexOf(b.id);
+    const aRank = ai === -1 ? 99 : ai;
+    const bRank = bi === -1 ? 99 : bi;
+    return aRank - bRank;
+  });
+
+  const bestReadyProviderId = sortedProviders.find((p) => p.ready)?.id || "here-now-svg";
 
   const copyText = async (text: string, label = "link") => {
     try {
@@ -192,7 +265,7 @@ export default function LinksGeneratorModal() {
 
   const runGenerate = async () => {
     setShow24hWarning(false);
-    setStep(3);
+    setStep(4);
     setGenerating(true);
     setErrorMsg("");
     setLatest(null);
@@ -295,8 +368,8 @@ export default function LinksGeneratorModal() {
 
   const stepLabels =
     mode === "offline"
-      ? ["pick option", "disguise", "open or save"]
-      : ["pick link", "disguise", "your link"];
+      ? ["blocker", "option", "disguise", "open / save"]
+      : ["blocker", "link type", "disguise", "your link"];
 
   return (
     <div
@@ -314,7 +387,7 @@ export default function LinksGeneratorModal() {
             <div>
               <h2 class="links-gen-title">links generator</h2>
               <p class="links-gen-sub">
-                step {step} of 3 · {stepLabels[step - 1]}
+                step {step} of 4 · {stepLabels[step - 1]}
               </p>
             </div>
           </div>
@@ -345,7 +418,7 @@ export default function LinksGeneratorModal() {
         {!showHistory && (
           <div class="links-gen-stepper">
             {stepLabels.map((label, idx) => {
-              const num = (idx + 1) as 1 | 2 | 3;
+              const num = (idx + 1) as 1 | 2 | 3 | 4;
               const isDone = step > num;
               const isCurrent = step === num;
               return (
@@ -421,31 +494,81 @@ export default function LinksGeneratorModal() {
               </div>
             </div>
           ) : step === 1 ? (
-            /* STEP 1: PICK LINK TYPE */
+            /* STEP 1: PICK YOUR SCHOOL'S BLOCKER */
             <div class="links-gen-step-panel">
-              <div class="links-gen-step-heading">pick a link type</div>
-              <div class="links-gen-providers">
-                {providers.map((p) => (
+              <div class="links-gen-step-heading">what blocker does your school use?</div>
+              <div class="links-gen-blocker-grid">
+                {SCHOOL_BLOCKERS.map((b) => (
                   <button
-                    key={p.id}
+                    key={b.id}
                     type="button"
-                    disabled={!p.ready}
-                    class={`links-gen-provider-card${mode === "deploy" && selectedProvider === p.id ? " active" : ""}${!p.ready ? " disabled" : ""}`}
+                    class={`links-gen-blocker-card${selectedBlockerId === b.id ? " active" : ""}`}
                     onClick={() => {
-                      if (!p.ready) return;
-                      setMode("deploy");
-                      setSelectedProvider(p.id);
+                      setSelectedBlockerId(b.id);
+                      setCloakPreset(b.defaultCloak);
                       setErrorMsg("");
                       setStep(2);
                     }}
                   >
-                    <div class="links-gen-provider-top">
-                      <span class="links-gen-provider-name">{p.name}</span>
-                      <span class={`links-gen-badge${p.ready ? " live" : ""}`}>{p.badge}</span>
-                    </div>
-                    <div class="links-gen-provider-desc">{p.description}</div>
+                    <span class="links-gen-blocker-icon">
+                      <i class={`fa-solid ${b.icon}`}></i>
+                    </span>
+                    <span class="links-gen-blocker-name">{b.name}</span>
                   </button>
                 ))}
+              </div>
+              <div class="links-gen-muted" style={{ textAlign: "center" }}>
+                we’ll recommend the link type with the highest chance of working on your network
+              </div>
+            </div>
+          ) : step === 2 ? (
+            /* STEP 2: PICK LINK TYPE (RECOMMENDED FIRST) */
+            <div class="links-gen-step-panel">
+              <div class="links-gen-chosen-bar">
+                <span>
+                  blocker: <strong>{activeBlocker.name}</strong>
+                </span>
+                <button
+                  type="button"
+                  class="links-gen-change-btn"
+                  onClick={() => setStep(1)}
+                >
+                  change
+                </button>
+              </div>
+
+              <div class="links-gen-tip-bar">
+                <i class="fa-solid fa-sparkles"></i>
+                <span>{activeBlocker.tip}</span>
+              </div>
+
+              <div class="links-gen-providers">
+                {sortedProviders.map((p) => {
+                  const isBest = p.ready && p.id === bestReadyProviderId;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      disabled={!p.ready}
+                      class={`links-gen-provider-card${isBest ? " recommended" : ""}${!p.ready ? " disabled" : ""}`}
+                      onClick={() => {
+                        if (!p.ready) return;
+                        setMode("deploy");
+                        setSelectedProvider(p.id);
+                        setErrorMsg("");
+                        setStep(3);
+                      }}
+                    >
+                      <div class="links-gen-provider-top">
+                        <span class="links-gen-provider-name">{p.name}</span>
+                        <span class={`links-gen-badge${isBest ? " best" : p.ready ? " live" : ""}`}>
+                          {isBest ? "best match" : p.badge}
+                        </span>
+                      </div>
+                      <div class="links-gen-provider-desc">{p.description}</div>
+                    </button>
+                  );
+                })}
                 {loadingProviders && providers.length === 0 && (
                   <div class="links-gen-muted">loading options...</div>
                 )}
@@ -457,7 +580,7 @@ export default function LinksGeneratorModal() {
                 onClick={() => {
                   setMode("offline");
                   setErrorMsg("");
-                  setStep(2);
+                  setStep(3);
                 }}
               >
                 <div class="links-gen-offline-banner-left">
@@ -470,8 +593,8 @@ export default function LinksGeneratorModal() {
                 <i class="fa-solid fa-arrow-right" style={{ opacity: 0.7 }}></i>
               </button>
             </div>
-          ) : step === 2 ? (
-            /* STEP 2: PICK DISGUISE */
+          ) : step === 3 ? (
+            /* STEP 3: PICK DISGUISE */
             <div class="links-gen-step-panel">
               <div class="links-gen-chosen-bar">
                 <span>
@@ -485,7 +608,7 @@ export default function LinksGeneratorModal() {
                 <button
                   type="button"
                   class="links-gen-change-btn"
-                  onClick={() => setStep(1)}
+                  onClick={() => setStep(2)}
                 >
                   change
                 </button>
@@ -519,7 +642,7 @@ export default function LinksGeneratorModal() {
                 <button
                   type="button"
                   class="links-gen-secondary-btn"
-                  onClick={() => setStep(1)}
+                  onClick={() => setStep(2)}
                 >
                   <i class="fa-solid fa-arrow-left"></i>
                   <span>back</span>
@@ -537,7 +660,7 @@ export default function LinksGeneratorModal() {
                   <button
                     type="button"
                     class="links-gen-primary-btn"
-                    onClick={() => setStep(3)}
+                    onClick={() => setStep(4)}
                   >
                     <span>continue</span>
                     <i class="fa-solid fa-arrow-right"></i>
@@ -546,7 +669,7 @@ export default function LinksGeneratorModal() {
               </div>
             </div>
           ) : (
-            /* STEP 3: RESULT OR OFFLINE ACTIONS */
+            /* STEP 4: RESULT OR OFFLINE ACTIONS */
             <div class="links-gen-step-panel">
               {mode === "offline" ? (
                 <>
@@ -557,7 +680,7 @@ export default function LinksGeneratorModal() {
                     <button
                       type="button"
                       class="links-gen-change-btn"
-                      onClick={() => setStep(2)}
+                      onClick={() => setStep(3)}
                     >
                       edit
                     </button>
@@ -625,7 +748,7 @@ export default function LinksGeneratorModal() {
                     <button
                       type="button"
                       class="links-gen-secondary-btn"
-                      onClick={() => setStep(1)}
+                      onClick={() => setStep(2)}
                     >
                       <i class="fa-solid fa-arrow-left"></i>
                       <span>pick another</span>
