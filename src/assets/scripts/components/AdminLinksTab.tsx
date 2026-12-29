@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "preact/hooks";
 
 interface SavedConfigRow {
   id: string;
-  type: "target" | "jsdelivr" | "oracle";
+  type: "target" | "jsdelivr" | "oracle" | "boomurl";
   label: string;
   preview: string;
   isPrimary: boolean;
@@ -32,6 +32,7 @@ const TYPE_LABELS: Record<SavedConfigRow["type"], string> = {
   target: "site url",
   jsdelivr: "jsdelivr + githack",
   oracle: "oracle cloud",
+  boomurl: "boomurl",
 };
 
 export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
@@ -39,13 +40,18 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
   const [mirrorPool, setMirrorPool] = useState<MirrorItem[]>([]);
   const [recentDeploys, setRecentDeploys] = useState<RecentDeploy[]>([]);
 
-  const [addType, setAddType] = useState<"jsdelivr" | "oracle" | "target">("jsdelivr");
+  const [addType, setAddType] = useState<"jsdelivr" | "oracle" | "boomurl" | "target">("boomurl");
   const [label, setLabel] = useState("");
   const [targetUrl, setTargetUrl] = useState("");
   const [githubRepo, setGithubRepo] = useState("");
   const [githubBranch, setGithubBranch] = useState("main");
   const [githubToken, setGithubToken] = useState("");
   const [oracleParUrl, setOracleParUrl] = useState("");
+  const [boomApiKey, setBoomApiKey] = useState("");
+  const [boomEmail, setBoomEmail] = useState("");
+  const [boomCode, setBoomCode] = useState("");
+  const [boomCodeSent, setBoomCodeSent] = useState(false);
+  const [boomBusy, setBoomBusy] = useState(false);
   const [makePrimary, setMakePrimary] = useState(true);
 
   const [bulkMirrors, setBulkMirrors] = useState("");
@@ -114,6 +120,8 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
       addConfig.githubToken = githubToken.trim();
     } else if (addType === "oracle") {
       addConfig.oracleParUrl = oracleParUrl.trim();
+    } else if (addType === "boomurl") {
+      addConfig.boomApiKey = boomApiKey.trim();
     }
     const ok = await sendUpdate({ addConfig }, "saved config row!");
     if (ok) {
@@ -122,6 +130,57 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
       setGithubRepo("");
       setGithubToken("");
       setOracleParUrl("");
+      setBoomApiKey("");
+    }
+  };
+
+  const handleBoomRequestCode = async () => {
+    if (!boomEmail.trim()) return;
+    setBoomBusy(true);
+    setStatusMsg("");
+    setErrorMsg("");
+    try {
+      const r = await fetch("/api/admin/links/boomurl/request-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
+        body: JSON.stringify({ email: boomEmail.trim() }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d?.ok) throw new Error(d?.error || "failed to send code");
+      setBoomCodeSent(true);
+      setStatusMsg("6-digit code sent to your email!");
+    } catch (e) {
+      setErrorMsg((e as Error)?.message || "error sending code");
+    } finally {
+      setBoomBusy(false);
+    }
+  };
+
+  const handleBoomMintAndSave = async () => {
+    if (!boomEmail.trim() || !boomCode.trim()) return;
+    setBoomBusy(true);
+    setStatusMsg("");
+    setErrorMsg("");
+    try {
+      const r = await fetch("/api/admin/links/boomurl/mint-key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
+        body: JSON.stringify({ email: boomEmail.trim(), code: boomCode.trim() }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d?.ok || !d?.key) throw new Error(d?.error || "could not mint key");
+      const ok = await sendUpdate(
+        { addConfig: { type: "boomurl", label: label.trim() || boomEmail.trim(), boomApiKey: d.key, makePrimary } },
+        "minted & saved boomurl api key to aiven!",
+      );
+      if (ok) {
+        setBoomCode("");
+        setBoomCodeSent(false);
+      }
+    } catch (e) {
+      setErrorMsg((e as Error)?.message || "error minting key");
+    } finally {
+      setBoomBusy(false);
     }
   };
 
@@ -249,7 +308,7 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
         {/* Add New Config Row Form */}
         <div style={{ borderTop: "1px solid rgba(255,255,255,0.08)", paddingTop: "12px", display: "grid", gap: "10px" }}>
           <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-            {(["jsdelivr", "oracle", "target"] as const).map((t) => (
+            {(["boomurl", "jsdelivr", "oracle", "target"] as const).map((t) => (
               <button
                 key={t}
                 type="button"
@@ -324,6 +383,78 @@ export default function AdminLinksTab({ adminKey }: { adminKey: string }) {
               value={oracleParUrl}
               onInput={(e) => setOracleParUrl((e.target as HTMLInputElement).value)}
             />
+          )}
+
+          {addType === "boomurl" && (
+            <div style={{ display: "grid", gap: "8px" }}>
+              <input
+                type="password"
+                class="admin-input"
+                placeholder="paste existing boomurl api key (boom_sk_...)"
+                value={boomApiKey}
+                onInput={(e) => setBoomApiKey((e.target as HTMLInputElement).value)}
+              />
+              <div style={{ fontSize: "11px", opacity: 0.65 }}>
+                or mint a free boomurl key right here (no signup — just verify a 6-digit email code):
+              </div>
+              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                <input
+                  type="email"
+                  class="admin-input"
+                  style={{ flex: 1, minWidth: "180px" }}
+                  placeholder="your email for boomurl 6-digit code"
+                  value={boomEmail}
+                  onInput={(e) => setBoomEmail((e.target as HTMLInputElement).value)}
+                />
+                <button
+                  type="button"
+                  disabled={boomBusy || !boomEmail.trim()}
+                  onClick={() => void handleBoomRequestCode()}
+                  style={{
+                    fontSize: "12px",
+                    padding: "6px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid rgba(255,255,255,0.2)",
+                    background: "rgba(255,255,255,0.08)",
+                    color: "#fff",
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {boomBusy ? "sending..." : "send code"}
+                </button>
+              </div>
+              {boomCodeSent && (
+                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                  <input
+                    type="text"
+                    class="admin-input"
+                    style={{ flex: 1, minWidth: "140px" }}
+                    placeholder="enter 6-digit code from email"
+                    value={boomCode}
+                    onInput={(e) => setBoomCode((e.target as HTMLInputElement).value)}
+                  />
+                  <button
+                    type="button"
+                    disabled={boomBusy || !boomCode.trim()}
+                    onClick={() => void handleBoomMintAndSave()}
+                    style={{
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      padding: "6px 12px",
+                      borderRadius: "8px",
+                      border: "1px solid rgba(34,197,94,0.45)",
+                      background: "rgba(34,197,94,0.22)",
+                      color: "#86efac",
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {boomBusy ? "minting..." : "verify & save key"}
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>

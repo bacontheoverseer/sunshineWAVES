@@ -21995,6 +21995,10 @@ function sanitizeConfigRowForAdmin(c) {
     const u = String(c.oracleParUrl || "");
     preview = u.length > 42 ? `${u.slice(0, 32)}...${u.slice(-8)}` : u;
   }
+  if (c.type === "boomurl") {
+    const k = String(c.boomApiKey || "");
+    preview = k.length > 14 ? `${k.slice(0, 10)}...••••${k.slice(-4)}` : (k ? "boom_sk_••••" : "");
+  }
   return {
     id: c.id,
     type: c.type,
@@ -22260,6 +22264,64 @@ app.get("/s-link/:slug", (req, res) => {
   return res.status(200).send(entry.svg);
 });
 
+async function deployToShipPage(html) {
+  const res = await fetch("https://ship.page/deploy", {
+    method: "POST",
+    headers: { "Content-Type": "text/html" },
+    body: html,
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`ship.page failed (${res.status}): ${errText.slice(0, 120)}`);
+  }
+  const data = await res.json();
+  if (!data?.url) throw new Error("ship.page returned no url");
+  return {
+    url: String(data.url),
+    slug: String(data.slug || ""),
+    expiresAt: data.expires_at || null,
+  };
+}
+
+function randomBoomSlug() {
+  const words = ["notes", "study", "docs", "class", "lab", "sheet", "guide", "math", "bio", "hist", "read", "prep"];
+  const w1 = words[Math.floor(Math.random() * words.length)];
+  const w2 = words[Math.floor(Math.random() * words.length)];
+  const hex = crypto.randomBytes(3).toString("hex");
+  return `${w1}-${w2}-${hex}`;
+}
+
+async function deployToBoomUrl(state, html, svg, svgFilename) {
+  const cfg = getPrimaryLinkConfig(state, "boomurl");
+  const apiKey = String(cfg?.boomApiKey || process.env.BOOMURL_API_KEY || "").trim();
+  if (!apiKey) {
+    throw new Error("boomurl is not configured yet (add a boom_sk_ key in admin panel → link gen)");
+  }
+  const slug = randomBoomSlug();
+  const files = { "index.html": html };
+  if (svg && svgFilename) files[svgFilename] = svg;
+  const res = await fetch(`https://boomurl.com/api/v1/sites/${encodeURIComponent(slug)}`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ files }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.url) {
+    throw new Error(data?.error || `boomurl failed (${res.status})`);
+  }
+  const baseUrl = String(data.url).replace(/\/+$/, "");
+  return {
+    url: `${baseUrl}/`,
+    altUrl: svgFilename ? `${baseUrl}/${svgFilename}` : null,
+    slug,
+  };
+}
+
 app.get("/api/links/providers", async (req, res) => {
   await ensureChatMetaReadyAsync().catch(() => {});
   const state = getLinkGenState();
@@ -22271,11 +22333,27 @@ app.get("/api/links/providers", async (req, res) => {
       (process.env.GITHUB_LINKS_TOKEN && process.env.GITHUB_LINKS_REPO),
   );
   const oracleReady = Boolean(oracleCfg?.oracleParUrl || process.env.ORACLE_PAR_URL);
+  const boomCfg = getPrimaryLinkConfig(state, "boomurl");
+  const boomReady = Boolean(boomCfg?.boomApiKey || process.env.BOOMURL_API_KEY);
   res.json({
     ok: true,
     targetUrl: resolveLinkTargetUrl(req, state),
     cloakPresets: LINK_CLOAK_PRESETS,
     providers: [
+      {
+        id: "ship-page",
+        name: "ship.page",
+        badge: "ready · 7d",
+        description: "instant disguised link on a fresh subdomain — works for 7 days",
+        ready: true,
+      },
+      {
+        id: "boomurl",
+        name: "boomurl",
+        badge: boomReady ? "ready · permanent" : "offline",
+        description: "permanent backup link on a fresh boomurl.me subdomain",
+        ready: boomReady,
+      },
       {
         id: "here-now-svg",
         name: "here.now(svg)",
@@ -22335,6 +22413,38 @@ app.post("/api/links/generate", async (req, res) => {
     const cloak = resolveCloakInfo(req.body?.cloakPreset, req.body?.customTitle);
     const targetUrls = resolveLinkTargetUrls(req, state);
     const targetUrl = targetUrls[0] || DEFAULT_VPS_LINK_TARGET;
+
+    if (provider === "ship-page") {
+      const html = buildCloakedHtmlWrapper(targetUrls, cloak.title, cloak.favicon);
+      const deployed = await deployToShipPage(html);
+      const result = {
+        ok: true,
+        provider: "ship.page",
+        url: deployed.url,
+        filename: "index.html",
+        expiresAt: deployed.expiresAt,
+        note: `disguised as "${cloak.title}" — lasts 7 days on a fresh .ship.place link`,
+      };
+      recordRecentLinkDeploy(state, result);
+      return res.json(result);
+    }
+
+    if (provider === "boomurl") {
+      const filename = randomSchoolFilename("svg");
+      const html = buildCloakedHtmlWrapper(targetUrls, cloak.title, cloak.favicon);
+      const svg = buildCloakedSvgWrapper(targetUrls, cloak.title);
+      const deployed = await deployToBoomUrl(state, html, svg, filename);
+      const result = {
+        ok: true,
+        provider: "boomurl",
+        url: deployed.url,
+        altUrl: deployed.altUrl,
+        filename,
+        note: `permanent disguised link as "${cloak.title}" on boomurl.me`,
+      };
+      recordRecentLinkDeploy(state, result);
+      return res.json(result);
+    }
 
     if (provider === "here-now-svg") {
       const filename = randomSchoolFilename("svg");
@@ -22544,6 +22654,25 @@ app.post("/api/admin/links/config", verifyAdmin, async (req, res) => {
         locked: false,
         createdAt: Date.now(),
       });
+    } else if (type === "boomurl") {
+      const boomApiKey = String(cfg.boomApiKey || "").trim();
+      if (!boomApiKey || !boomApiKey.startsWith("boom_sk_")) {
+        return res.status(400).json({ ok: false, error: "enter a valid boomurl api key (starts with boom_sk_)" });
+      }
+      const existingOfType = state.savedConfigs.filter((c) => c.type === "boomurl");
+      const makePrimary = existingOfType.length === 0 || Boolean(cfg.makePrimary);
+      if (makePrimary) {
+        for (const c of state.savedConfigs) if (c.type === "boomurl") c.isPrimary = false;
+      }
+      state.savedConfigs.push({
+        id: crypto.randomBytes(4).toString("hex"),
+        type: "boomurl",
+        label: label || "boomurl api key",
+        boomApiKey,
+        isPrimary: makePrimary,
+        locked: false,
+        createdAt: Date.now(),
+      });
     } else {
       return res.status(400).json({ ok: false, error: "invalid config type" });
     }
@@ -22585,6 +22714,8 @@ app.post("/api/admin/links/config", verifyAdmin, async (req, res) => {
       else if (url.includes("oraclecloud.com")) label = "oracle cloud";
       else if (url.includes("jsdelivr.net")) label = "jsdelivr";
       else if (url.includes("here.now")) label = "here.now";
+      else if (url.includes("ship.place") || url.includes("ship.page")) label = "ship.page";
+      else if (url.includes("boomurl.me")) label = "boomurl";
       state.mirrorPool.push({
         id: crypto.randomBytes(4).toString("hex"),
         url,
@@ -22639,6 +22770,45 @@ function proxyStreamCover(rawUrl) {
   }
   return "";
 }
+
+app.post("/api/admin/links/boomurl/request-code", async (req, res) => {
+  if (!isAuthorizedAdminRequest(req)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const email = String(req.body?.email || "").trim();
+  if (!email || !email.includes("@")) return res.status(400).json({ ok: false, error: "enter a valid email" });
+  try {
+    const r = await fetch("https://boomurl.com/api/v1/keys/request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return res.status(r.status).json({ ok: false, error: d?.error || "failed to send code" });
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: err?.message || "boomurl request failed" });
+  }
+});
+
+app.post("/api/admin/links/boomurl/mint-key", async (req, res) => {
+  if (!isAuthorizedAdminRequest(req)) return res.status(401).json({ ok: false, error: "unauthorized" });
+  const email = String(req.body?.email || "").trim();
+  const code = String(req.body?.code || "").trim();
+  if (!email || !code) return res.status(400).json({ ok: false, error: "enter both email and 6-digit code" });
+  try {
+    const r = await fetch("https://boomurl.com/api/v1/keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, code, label: "operation-cookie" }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d?.key) return res.status(r.status || 400).json({ ok: false, error: d?.error || "could not mint key" });
+    return res.json({ ok: true, key: String(d.key) });
+  } catch (err) {
+    return res.status(502).json({ ok: false, error: err?.message || "boomurl mint failed" });
+  }
+});
 
 app.get("/api/stream/status", async (_req, res) => {
   await ensureChatMetaReadyAsync().catch(() => {});
