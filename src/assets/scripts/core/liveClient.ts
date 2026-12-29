@@ -1870,6 +1870,11 @@ function sendHeartbeat(page?: string, overrideGame?: string): void {
       if (typeof data?.guestUsername === "string" && /^guest_\d{4,5}$/i.test(data.guestUsername.trim())) {
         setLockedGuestUsername(data.guestUsername.trim());
       }
+      if (Array.isArray(data?.actions) && data.actions.length > 0) {
+        for (const act of data.actions) {
+          handleIncomingLiveMessage(act);
+        }
+      }
     })
     .catch(() => {
       // ignore failed heartbeats
@@ -1928,10 +1933,35 @@ function connectLiveEventSource(): void {
     try {
       const msg = JSON.parse(event.data);
       if (!msg) return;
+      handleIncomingLiveMessage(msg);
+    } catch (err) {
+      console.warn("Failed to parse SSE live message:", err);
+    }
+  };
 
-      if (msg.type === "connected" && msg.isGuest && typeof msg.username === "string") {
-        setLockedGuestUsername(msg.username);
-      } else if (msg.type === "admin-chaos") {
+  es.onerror = () => {
+    try {
+      es.close();
+    } catch {}
+    if (eventSource === es) eventSource = null;
+    if (idleDisconnected) return;
+    const delayMs = Math.min(30000, 2000 * Math.pow(2, Math.min(sseRetryCount++, 4)));
+    if (sseRetryTimer) window.clearTimeout(sseRetryTimer);
+    sseRetryTimer = window.setTimeout(() => {
+      sseRetryTimer = null;
+      connectLiveEventSource();
+    }, delayMs);
+  };
+}
+
+// Shared dispatcher for both SSE stream messages and HTTP-heartbeat queued admin actions
+function handleIncomingLiveMessage(msg: any): void {
+  try {
+    if (!msg || typeof msg !== "object") return;
+
+    if (msg.type === "connected" && msg.isGuest && typeof msg.username === "string") {
+      setLockedGuestUsername(msg.username);
+    } else if (msg.type === "admin-chaos") {
         executeTrollAction(msg.action, msg.data, msg.data?.trollEventId || msg.trollEventId);
       } else if (msg.type === "ai-puppet-action" && msg.action) {
         const targetLower = String(msg.targetUsername || "").trim().toLowerCase();
@@ -2049,27 +2079,12 @@ function connectLiveEventSource(): void {
             }
           } catch {}
         })();
-      } else if (msg.type === "oxium:promo" && msg.promo) {
-        showOxiumPromoToast(msg.promo);
-      }
-    } catch (err) {
-      console.warn("Failed to parse SSE live message:", err);
+    } else if (msg.type === "oxium:promo" && msg.promo) {
+      showOxiumPromoToast(msg.promo);
     }
-  };
-
-  es.onerror = () => {
-    try {
-      es.close();
-    } catch {}
-    if (eventSource === es) eventSource = null;
-    if (idleDisconnected) return;
-    const delayMs = Math.min(30000, 2000 * Math.pow(2, Math.min(sseRetryCount++, 4)));
-    if (sseRetryTimer) window.clearTimeout(sseRetryTimer);
-    sseRetryTimer = window.setTimeout(() => {
-      sseRetryTimer = null;
-      connectLiveEventSource();
-    }, delayMs);
-  };
+  } catch (err) {
+    console.warn("Failed to handle live message:", err);
+  }
 }
 
 export function initLiveClient(): void {

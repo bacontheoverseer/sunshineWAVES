@@ -7798,6 +7798,38 @@ function verifyAdmin(req, res, next) {
   next();
 }
 
+// Action queue so HTTP-heartbeat clients (whose SSE dropped or is firewalled) still receive ALL admin actions & trolls
+const pendingClientActions = new Map(); // key (clientId or "u:<userLower>") -> Array<{ payload, expiresAt }>
+const PENDING_ACTION_TTL_MS = 2 * 60 * 1000;
+const SKIP_QUEUE_TYPES = new Set(["presence-event", "chat-event", "voice-event", "studio-event", "cloudplay-event"]);
+
+function enqueuePendingClientAction(key, payload) {
+  if (!key || !payload) return;
+  const now = Date.now();
+  const list = (pendingClientActions.get(key) || []).filter((e) => e.expiresAt > now);
+  list.push({ payload, expiresAt: now + PENDING_ACTION_TTL_MS });
+  if (list.length > 15) list.splice(0, list.length - 15);
+  pendingClientActions.set(key, list);
+}
+
+function drainPendingClientActions(clientId, username) {
+  const now = Date.now();
+  const out = [];
+  const keys = [];
+  if (clientId) keys.push(String(clientId));
+  const uLow = String(username || "").trim().toLowerCase();
+  if (uLow && uLow !== "anonymous") keys.push(`u:${uLow}`);
+  for (const k of keys) {
+    const list = pendingClientActions.get(k);
+    if (!list || !list.length) continue;
+    pendingClientActions.delete(k);
+    for (const item of list) {
+      if (item.expiresAt > now && item.payload) out.push(item.payload);
+    }
+  }
+  return out;
+}
+
 function broadcastToClients(actionPayload, target = "all", options = {}) {
   const { excludeClientId = null } = options || {};
   const payloadStr = `data: ${JSON.stringify(actionPayload)}\n\n`;
@@ -7828,6 +7860,37 @@ function broadcastToClients(actionPayload, target = "all", options = {}) {
         delivered++;
       } catch {
         liveClients.delete(id);
+      }
+    }
+  }
+  // Also queue actionable admin/troll commands for HTTP-heartbeat clients that lack an active SSE socket
+  const payloadType = String(actionPayload?.type || "");
+  if (payloadType && !SKIP_QUEUE_TYPES.has(payloadType) && typeof httpHeartbeats !== "undefined") {
+    const now = Date.now();
+    const sseMatchedIds = new Set();
+    for (const [id, c] of liveClients.entries()) {
+      if (!c.res?.writableEnded && !c.res?.destroyed) sseMatchedIds.add(id);
+    }
+    const queuedUsers = new Set();
+    for (const [hbId, hb] of httpHeartbeats.entries()) {
+      if (!hb || now - (hb.lastSeen || 0) > HTTP_HEARTBEAT_PRESENCE_TTL_MS) continue;
+      if (sseMatchedIds.has(hbId)) continue;
+      if (excludeClientId && hbId === excludeClientId && target === "all") continue;
+      const hbUserLower = String(hb.username || "").trim().toLowerCase();
+      if (
+        target === "all" ||
+        target === hbId ||
+        (targetUserLower && hbUserLower && hbUserLower !== "anonymous" && hbUserLower === targetUserLower)
+      ) {
+        const dedupU = hbUserLower && hbUserLower !== "anonymous" ? hbUserLower : hbId;
+        if (!queuedUsers.has(dedupU)) {
+          queuedUsers.add(dedupU);
+          enqueuePendingClientAction(hbId, actionPayload);
+          if (hbUserLower && hbUserLower !== "anonymous") {
+            enqueuePendingClientAction(`u:${hbUserLower}`, actionPayload);
+          }
+          delivered++;
+        }
       }
     }
   }
@@ -8206,7 +8269,8 @@ app.post("/api/live/heartbeat", async (req, res) => {
       broadcastToClients({ type: "presence-event", ...snap }, "all");
     }
   }
-  res.json({ success: true, guestUsername: authUser ? null : effectiveUser });
+  const actions = drainPendingClientActions(clientId, effectiveUser);
+  res.json({ success: true, guestUsername: authUser ? null : effectiveUser, actions });
 });
 
 // Auto-kick idle SSE clients so forgotten background tabs don't keep Fly.io machines from suspending
@@ -8318,7 +8382,7 @@ app.get("/api/admin/clients", verifyAdmin, (_req, res) => {
     byId.set(hb.id, {
       id: hb.id,
       username: hb.username,
-      ip: "http-heartbeat",
+      ip: hb.ip || "unknown",
       page: hb.page,
       game: hb.game,
       connectedAt: hb.lastSeen,
