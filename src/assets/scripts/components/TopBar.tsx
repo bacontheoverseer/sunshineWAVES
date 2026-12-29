@@ -41,6 +41,8 @@ export default function TopBar() {
   const [candyCanes, setCandyCanes] = useState<number>(() => getCandyCanes());
   const [musicState, setMusicState] = useState<ChristmasMusicState>(() => getChristmasMusicState());
   const [musicPlayerOpen, setMusicPlayerOpen] = useState<boolean>(false);
+  const [openCategory, setOpenCategory] = useState<"play" | "social" | "shop" | null>(null);
+  const topLeftRef = useRef<HTMLDivElement | null>(null);
   const musicPlayerWrapRef = useRef<HTMLDivElement | null>(null);
   const showChristmasShop = isChristmasSeason();
   const [masterActive, setMasterActive] = useState<boolean>(() =>
@@ -180,6 +182,25 @@ export default function TopBar() {
   }, [syncProfile]);
 
   useEffect(() => {
+    if (!openCategory) return;
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (topLeftRef.current && target && !topLeftRef.current.contains(target)) {
+        setOpenCategory(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenCategory(null);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [openCategory]);
+
+  useEffect(() => {
     if (!musicPlayerOpen) return;
     const onDocDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
@@ -217,7 +238,7 @@ export default function TopBar() {
 
   return (
     <>
-      <div id="top-left-stuff">
+      <div id="top-left-stuff" ref={topLeftRef}>
         <div id="branding-container" class="icon-btn">
           <img
             src="/sunshinelogo.png"
@@ -225,109 +246,188 @@ export default function TopBar() {
           />
           <span id="brand">Operation Cookie</span>
         </div>
-        <a
-          href="#"
-          id="master-btn"
-          class="icon-btn"
-          title="Cookie Master — $2/mo Ad-Free & Daily Cookie Coins"
-        >
-          <i
-            class="fa-solid fa-crown"
-            style={{ color: masterActive ? "#fbbf24" : undefined }}
-          ></i>
-        </a>
-        <a
-          href="#"
-          id="chat-btn"
-          class="icon-btn"
-          title="Chatroom"
-          onClick={(e) => {
-            e.preventDefault();
-            document.dispatchEvent(new CustomEvent("toggleChatModal"));
-          }}
-        >
-          <i class="fa-solid fa-comments"></i>
-        </a>
-        <a href="#" id="choi" class="icon-btn" title="Games">
-          <i class="fa-solid fa-gamepad"></i>
-        </a>
-        <a
-          href="#"
-          id="apps-btn"
-          class="icon-btn"
-          title="Apps (Proxy)"
-          onClick={(e) => {
-            e.preventDefault();
-            const w = window as unknown as {
-              toggleAppsMenu?: () => void;
-              __pendingTopNav?: string;
-            };
-            if (typeof w.toggleAppsMenu === "function") {
-              w.toggleAppsMenu();
-            } else {
-              w.__pendingTopNav = w.__pendingTopNav === "apps" ? undefined : "apps";
-              window.dispatchEvent(new CustomEvent("sunshine:toggle-apps"));
-            }
-          }}
-        >
-          <i class="fa-solid fa-table-cells-large"></i>
-        </a>
-        <a
-          href="#"
-          id="studio-btn"
-          class="text-icon-btn"
-          title="Creative Studio"
-          style={{ fontSize: "13px", padding: "10px 14px" }}
-        >
-          <i class="fa-solid fa-cubes"></i>
-          <span>creative studio</span>
-        </a>
-        <a
-          href="#"
-          id="ai-assistant-btn"
-          class="text-icon-btn"
-          title="Cookie AI"
-          style={{ fontSize: "13px", padding: "10px 14px" }}
-          onClick={(e) => {
-            e.preventDefault();
-            document.dispatchEvent(new CustomEvent("toggleAiAssistant"));
-          }}
-        >
-          <i class="fa-solid fa-robot"></i>
-          <span>ai</span>
-        </a>
-        <a
-          href="#"
-          id="shop-btn"
-          class="text-icon-btn"
-          title={`Cookie Shop — ${coins.toLocaleString()} Cookie Coins`}
-          style={{ fontSize: "13px", padding: "10px 14px" }}
-        >
-          <i class="fa-solid fa-cookie-bite"></i>
-          <span>shop · {formatCookieCoins(coins)}</span>
-        </a>
-        {showChristmasShop && (
-          <a
-            href="#"
-            id="seasonal-shop-btn"
-            class="text-icon-btn"
-            title={`Christmas Seasonal Shop — ${candyCanes.toLocaleString()} Candy Canes`}
-            style={{
-              fontSize: "13px",
-              padding: "10px 14px",
-              borderColor: "rgba(248, 113, 113, 0.45)",
-              background: "rgba(220, 38, 38, 0.16)",
-              color: "#fecaca",
-            }}
-            onClick={(e) => {
-              e.preventDefault();
-              document.dispatchEvent(new CustomEvent("openChristmasShop"));
-            }}
+
+        {/* Play Category Dropdown */}
+        <div class={`top-cat-wrap${openCategory === "play" ? " is-open" : ""}`}>
+          <button
+            type="button"
+            class="text-icon-btn top-cat-trigger"
+            aria-expanded={openCategory === "play"}
+            onClick={() => setOpenCategory((cur) => (cur === "play" ? null : "play"))}
           >
-            <i class="fa-solid fa-candy-cane" style={{ color: "#f87171" }}></i>
-            <span>seasonal · {candyCanes.toLocaleString()}</span>
-          </a>
-        )}
+            <i class="fa-solid fa-gamepad"></i>
+            <span>play</span>
+            <i class="fa-solid fa-chevron-down top-cat-chevron"></i>
+          </button>
+          <div class="top-cat-menu" role="menu">
+            <a
+              href="#"
+              id="choi"
+              class="top-cat-item"
+              title="Games"
+              onClick={() => setOpenCategory(null)}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-gamepad"></i></span>
+              <span class="top-cat-item-label">games</span>
+            </a>
+            <a
+              href="#"
+              id="apps-btn"
+              class="top-cat-item"
+              title="Apps (Proxy)"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpenCategory(null);
+                const w = window as unknown as {
+                  toggleAppsMenu?: () => void;
+                  __pendingTopNav?: string;
+                };
+                if (typeof w.toggleAppsMenu === "function") {
+                  w.toggleAppsMenu();
+                } else {
+                  w.__pendingTopNav = w.__pendingTopNav === "apps" ? undefined : "apps";
+                  window.dispatchEvent(new CustomEvent("sunshine:toggle-apps"));
+                }
+              }}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-table-cells-large"></i></span>
+              <span class="top-cat-item-label">apps</span>
+            </a>
+            <a
+              href="#"
+              id="studio-btn"
+              class="top-cat-item"
+              title="Creative Studio"
+              onClick={() => setOpenCategory(null)}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-cubes"></i></span>
+              <span class="top-cat-item-label">creative studio</span>
+            </a>
+          </div>
+        </div>
+
+        {/* Social Category Dropdown */}
+        <div class={`top-cat-wrap${openCategory === "social" ? " is-open" : ""}`}>
+          <button
+            type="button"
+            class="text-icon-btn top-cat-trigger"
+            aria-expanded={openCategory === "social"}
+            onClick={() => setOpenCategory((cur) => (cur === "social" ? null : "social"))}
+          >
+            <i class="fa-solid fa-comments"></i>
+            <span>social</span>
+            <i class="fa-solid fa-chevron-down top-cat-chevron"></i>
+          </button>
+          <div class="top-cat-menu" role="menu">
+            <a
+              href="#"
+              id="chat-btn"
+              class="top-cat-item"
+              title="Chatroom"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpenCategory(null);
+                document.dispatchEvent(new CustomEvent("toggleChatModal"));
+              }}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-comments"></i></span>
+              <span class="top-cat-item-label">chatroom</span>
+            </a>
+            <a
+              href="#"
+              id="ai-assistant-btn"
+              class="top-cat-item"
+              title="Cookie AI"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpenCategory(null);
+                document.dispatchEvent(new CustomEvent("toggleAiAssistant"));
+              }}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-robot"></i></span>
+              <span class="top-cat-item-label">cookie ai</span>
+            </a>
+          </div>
+        </div>
+
+        {/* Shop Category Dropdown */}
+        <div class={`top-cat-wrap${openCategory === "shop" ? " is-open" : ""}`}>
+          <button
+            type="button"
+            class="text-icon-btn top-cat-trigger"
+            aria-expanded={openCategory === "shop"}
+            onClick={() => setOpenCategory((cur) => (cur === "shop" ? null : "shop"))}
+          >
+            <i class="fa-solid fa-cookie-bite"></i>
+            <span>shop</span>
+            <i class="fa-solid fa-chevron-down top-cat-chevron"></i>
+          </button>
+          <div class="top-cat-menu" role="menu">
+            <a
+              href="#"
+              id="shop-btn"
+              class="top-cat-item"
+              title={`Cookie Shop — ${coins.toLocaleString()} Cookie Coins`}
+              onClick={() => setOpenCategory(null)}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-cookie-bite"></i></span>
+              <span class="top-cat-item-label">cookie shop</span>
+              <span class="top-cat-item-pill">{formatCookieCoins(coins)}</span>
+            </a>
+            <a
+              href="#"
+              id="master-btn"
+              class="top-cat-item"
+              title="Cookie Master — $2/mo Ad-Free & Daily Cookie Coins"
+              onClick={() => setOpenCategory(null)}
+            >
+              <span class="top-cat-item-icon">
+                <i
+                  class="fa-solid fa-crown"
+                  style={{ color: masterActive ? "#fbbf24" : undefined }}
+                ></i>
+              </span>
+              <span class="top-cat-item-label">cookie master</span>
+              {masterActive && <span class="top-cat-item-pill is-gold">active</span>}
+            </a>
+            {showChristmasShop && (
+              <a
+                href="#"
+                id="seasonal-shop-btn"
+                class="top-cat-item is-seasonal"
+                title={`Christmas Seasonal Shop — ${candyCanes.toLocaleString()} Candy Canes`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  setOpenCategory(null);
+                  document.dispatchEvent(new CustomEvent("openChristmasShop"));
+                }}
+              >
+                <span class="top-cat-item-icon">
+                  <i class="fa-solid fa-candy-cane" style={{ color: "#f87171" }}></i>
+                </span>
+                <span class="top-cat-item-label">candy canes</span>
+                <span class="top-cat-item-pill is-seasonal">{candyCanes.toLocaleString()}</span>
+              </a>
+            )}
+          </div>
+        </div>
+
+        {/* Links Generator Button */}
+        <a
+          href="#"
+          id="links-generator-btn"
+          class="text-icon-btn"
+          title="Links Generator — Deploy Fresh SVG, here.now & Cloaked Links"
+          style={{ fontSize: "13px", padding: "10px 14px" }}
+          onClick={(e) => {
+            e.preventDefault();
+            setOpenCategory(null);
+            document.dispatchEvent(new CustomEvent("toggleLinksGenerator"));
+          }}
+        >
+          <i class="fa-solid fa-link"></i>
+          <span>links</span>
+        </a>
         {showChristmasShop && (
           <div
             ref={musicPlayerWrapRef}

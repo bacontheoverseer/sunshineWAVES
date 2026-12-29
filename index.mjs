@@ -21639,6 +21639,568 @@ app.post("/api/admin/oxium/promos", verifyAdmin, (req, res) => {
   res.json({ success: true, promo, promos, delivered });
 });
 
+// ==================== LINK GENERATOR (here.now, SVG, jsDelivr/GitHub, Oracle, Mirror Pool) ====================
+const LINK_GEN_DATA_DIR = path.join(process.cwd(), "data");
+const LINK_GEN_STATE_FILE = path.join(LINK_GEN_DATA_DIR, "link-generator.json");
+
+const LINK_CLOAK_PRESETS = [
+  { id: "google-docs", label: "google docs", title: "Untitled document - Google Docs", favicon: "https://ssl.gstatic.com/docs/documents/images/kix-favicon7.ico" },
+  { id: "google-classroom", label: "google classroom", title: "Home - Classroom", favicon: "https://ssl.gstatic.com/classroom/favicon.png" },
+  { id: "canvas", label: "canvas", title: "Dashboard", favicon: "https://du11hjcvx0uqb.cloudfront.net/dist/images/favicon-e10d657a73.ico" },
+  { id: "khan-academy", label: "khan academy", title: "Khan Academy", favicon: "https://cdn.kastatic.org/images/favicon.ico" },
+  { id: "clever", label: "clever", title: "Clever | Portal", favicon: "https://assets.clever.com/launchpad/favicon.ico" },
+  { id: "wikipedia", label: "wikipedia", title: "Wikipedia, the free encyclopedia", favicon: "https://en.wikipedia.org/static/favicon/wikipedia.ico" },
+];
+
+const LINK_SLUG_WORDS = [
+  "notes", "worksheet", "reading", "algebra", "biology", "history",
+  "outline", "rubric", "slides", "review", "chapter", "lab-report",
+  "study-guide", "essay", "homework", "journal", "vocab", "summary",
+];
+
+function createDefaultLinkGenState() {
+  return {
+    targetUrl: String(process.env.LINKS_TARGET_URL || "").trim(),
+    githubToken: String(process.env.GITHUB_LINKS_TOKEN || "").trim(),
+    githubRepo: String(process.env.GITHUB_LINKS_REPO || "").trim(),
+    githubBranch: String(process.env.GITHUB_LINKS_BRANCH || "main").trim(),
+    oracleParUrl: String(process.env.ORACLE_PAR_URL || "").trim(),
+    mirrorPool: [], // [{ id, url, label, provider, active, claims, reports, addedAt }]
+    recentDeploys: [], // [{ url, altUrl, provider, createdAt, expiresAt }]
+  };
+}
+
+let linkGenState = createDefaultLinkGenState();
+try {
+  if (fs.existsSync(LINK_GEN_STATE_FILE)) {
+    const raw = JSON.parse(fs.readFileSync(LINK_GEN_STATE_FILE, "utf8"));
+    if (raw && typeof raw === "object") {
+      linkGenState = {
+        ...linkGenState,
+        targetUrl: typeof raw.targetUrl === "string" ? raw.targetUrl : linkGenState.targetUrl,
+        githubToken: typeof raw.githubToken === "string" && raw.githubToken ? raw.githubToken : linkGenState.githubToken,
+        githubRepo: typeof raw.githubRepo === "string" && raw.githubRepo ? raw.githubRepo : linkGenState.githubRepo,
+        githubBranch: typeof raw.githubBranch === "string" && raw.githubBranch ? raw.githubBranch : linkGenState.githubBranch,
+        oracleParUrl: typeof raw.oracleParUrl === "string" && raw.oracleParUrl ? raw.oracleParUrl : linkGenState.oracleParUrl,
+        mirrorPool: Array.isArray(raw.mirrorPool) ? raw.mirrorPool : [],
+        recentDeploys: Array.isArray(raw.recentDeploys) ? raw.recentDeploys.slice(0, 60) : [],
+      };
+    }
+  }
+} catch {}
+
+function persistLinkGenState() {
+  try {
+    fs.mkdirSync(LINK_GEN_DATA_DIR, { recursive: true });
+    fs.writeFileSync(LINK_GEN_STATE_FILE, JSON.stringify(linkGenState, null, 2));
+  } catch (err) {
+    console.warn("[links] Failed to persist link generator state:", err?.message || err);
+  }
+}
+
+const mintedSvgMap = new Map(); // slug -> { svg, createdAt }
+const linkGenRateMap = new Map(); // ip -> { count, windowStart }
+
+function checkLinkGenRateLimit(req) {
+  const ip = getClientIpSimple(req) || "unknown";
+  const now = Date.now();
+  let rec = linkGenRateMap.get(ip);
+  if (!rec || now - rec.windowStart > 60_000) {
+    rec = { count: 0, windowStart: now };
+    linkGenRateMap.set(ip, rec);
+  }
+  rec.count++;
+  if (linkGenRateMap.size > 1000) {
+    const firstKey = linkGenRateMap.keys().next().value;
+    if (firstKey) linkGenRateMap.delete(firstKey);
+  }
+  return rec.count <= 12;
+}
+
+function escapeXmlAttr(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function randomSchoolFilename(ext) {
+  const word = LINK_SLUG_WORDS[Math.floor(Math.random() * LINK_SLUG_WORDS.length)] || "notes";
+  const suffix = crypto.randomBytes(3).toString("hex");
+  return `${word}-${suffix}.${ext}`;
+}
+
+function resolveLinkTargetUrl(req, overrideTarget) {
+  const candidate = String(overrideTarget || linkGenState.targetUrl || "").trim();
+  if (candidate && /^https?:\/\//i.test(candidate)) {
+    return candidate.replace(/\/+$/, "");
+  }
+  const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim();
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "analytics.bakeryos.net").split(",")[0].trim();
+  return `${proto}://${host}`;
+}
+
+function resolveCloakInfo(cloakPreset, customTitle) {
+  const preset = LINK_CLOAK_PRESETS.find((p) => p.id === cloakPreset) || LINK_CLOAK_PRESETS[0];
+  const title = String(customTitle || "").trim().slice(0, 80) || preset.title;
+  return { title, favicon: preset.favicon, id: preset.id };
+}
+
+function buildCloakedHtmlWrapper(targetUrl, cloakTitle, cloakFavicon) {
+  const nonce = crypto.randomBytes(6).toString("hex");
+  const safeTitle = escapeXmlAttr(cloakTitle);
+  const safeFavicon = escapeXmlAttr(cloakFavicon);
+  const safeTarget = escapeXmlAttr(targetUrl);
+  return `<!doctype html>
+<html lang="en">
+<!-- ${nonce} -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${safeTitle}</title>
+<link rel="icon" href="${safeFavicon}">
+<style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;overflow:hidden;background:#050505}</style>
+</head>
+<body>
+<iframe src="${safeTarget}" allow="autoplay; fullscreen; gamepad; pointer-lock; clipboard-read; clipboard-write; microphone; camera" allowfullscreen></iframe>
+</body>
+</html>`;
+}
+
+function buildCloakedSvgWrapper(targetUrl, cloakTitle) {
+  const nonce = crypto.randomBytes(6).toString("hex");
+  const safeTitle = escapeXmlAttr(cloakTitle);
+  const safeTarget = escapeXmlAttr(targetUrl);
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!-- ${nonce} -->
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%">
+  <title>${safeTitle}</title>
+  <foreignObject width="100%" height="100%">
+    <body xmlns="http://www.w3.org/1999/xhtml" style="margin:0;padding:0;width:100vw;height:100vh;overflow:hidden;background:#050505;">
+      <iframe src="${safeTarget}" style="border:0;width:100vw;height:100vh;display:block;" allow="autoplay; fullscreen; gamepad; pointer-lock; clipboard-read; clipboard-write" allowfullscreen="true"></iframe>
+    </body>
+  </foreignObject>
+</svg>`;
+}
+
+async function deployToHereNow(files) {
+  const payloadFiles = files.map((f) => {
+    const bytes = new TextEncoder().encode(f.content);
+    return { path: f.path, contentType: f.contentType, bytes };
+  });
+  const initRes = await fetch("https://here.now/api/v1/publish", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      files: payloadFiles.map((f) => ({
+        path: f.path,
+        size: f.bytes.length,
+        contentType: f.contentType,
+      })),
+    }),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!initRes.ok) {
+    const errText = await initRes.text().catch(() => "");
+    throw new Error(`here.now init failed (${initRes.status}): ${errText.slice(0, 140)}`);
+  }
+  const initData = await initRes.json();
+  const uploads = initData?.upload?.uploads || [];
+  if (!initData?.siteUrl || uploads.length !== payloadFiles.length || !initData?.upload?.finalizeUrl) {
+    throw new Error("here.now returned incomplete upload metadata");
+  }
+  for (let i = 0; i < payloadFiles.length; i++) {
+    const up = uploads[i];
+    const pf = payloadFiles[i];
+    const putRes = await fetch(up.url, {
+      method: "PUT",
+      headers: { "Content-Type": pf.contentType },
+      body: pf.bytes,
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!putRes.ok) {
+      throw new Error(`here.now upload failed (${putRes.status})`);
+    }
+  }
+  const finRes = await fetch(initData.upload.finalizeUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ versionId: initData.upload.versionId }),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!finRes.ok) {
+    throw new Error(`here.now finalize failed (${finRes.status})`);
+  }
+  return {
+    siteUrl: String(initData.siteUrl).replace(/\/+$/, ""),
+    expiresAt: initData.expiresAt || null,
+  };
+}
+
+async function deploySvgToGithubJsdelivr(svgContent, filename) {
+  const token = linkGenState.githubToken;
+  const repo = linkGenState.githubRepo;
+  const branch = linkGenState.githubBranch || "main";
+  if (!token || !repo || !repo.includes("/")) {
+    throw new Error("GitHub jsDelivr SVG provider is not configured in Admin Panel yet");
+  }
+  const repoPath = `s/${filename}`;
+  const apiUrl = `https://api.github.com/repos/${repo}/contents/${repoPath}`;
+  const res = await fetch(apiUrl, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "Content-Type": "application/json",
+      "User-Agent": "OperationCookie-LinkGen",
+    },
+    body: JSON.stringify({
+      message: `add ${filename}`,
+      branch,
+      content: Buffer.from(svgContent, "utf8").toString("base64"),
+    }),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    throw new Error(`GitHub deploy failed (${res.status}): ${txt.slice(0, 140)}`);
+  }
+  const data = await res.json().catch(() => ({}));
+  const sha = data?.commit?.sha || branch;
+  return {
+    url: `https://cdn.jsdelivr.net/gh/${repo}@${sha}/${repoPath}`,
+    altUrl: `https://raw.githack.com/${repo}/${sha}/${repoPath}`,
+  };
+}
+
+async function deploySvgToOracle(svgContent, filename) {
+  const par = String(linkGenState.oracleParUrl || "").trim();
+  if (!par || !/^https?:\/\//i.test(par)) {
+    throw new Error("Oracle Object Storage PAR URL is not configured in Admin Panel yet");
+  }
+  const base = par.endsWith("/") ? par : `${par}/`;
+  const target = `${base}${encodeURIComponent(filename)}`;
+  const res = await fetch(target, {
+    method: "PUT",
+    headers: { "Content-Type": "image/svg+xml" },
+    body: Buffer.from(svgContent, "utf8"),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!res.ok) {
+    throw new Error(`Oracle upload failed (${res.status})`);
+  }
+  return { url: target };
+}
+
+function recordRecentLinkDeploy(entry) {
+  linkGenState.recentDeploys.unshift({
+    url: entry.url,
+    altUrl: entry.altUrl || null,
+    provider: entry.provider,
+    createdAt: Date.now(),
+    expiresAt: entry.expiresAt || null,
+  });
+  if (linkGenState.recentDeploys.length > 60) {
+    linkGenState.recentDeploys.length = 60;
+  }
+  persistLinkGenState();
+}
+
+app.get("/s-link/:slug", (req, res) => {
+  const rawSlug = String(req.params.slug || "").replace(/[^a-zA-Z0-9._-]/g, "");
+  const entry = mintedSvgMap.get(rawSlug);
+  if (!entry) {
+    const fallbackTarget = resolveLinkTargetUrl(req);
+    const fallbackSvg = buildCloakedSvgWrapper(fallbackTarget, "Untitled document - Google Docs");
+    res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=300");
+    return res.status(200).send(fallbackSvg);
+  }
+  res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  return res.status(200).send(entry.svg);
+});
+
+app.get("/api/links/providers", (req, res) => {
+  const activePool = linkGenState.mirrorPool.filter((m) => m && m.active !== false);
+  const githubReady = Boolean(linkGenState.githubToken && linkGenState.githubRepo);
+  const oracleReady = Boolean(linkGenState.oracleParUrl);
+  res.json({
+    ok: true,
+    targetUrl: resolveLinkTargetUrl(req),
+    cloakPresets: LINK_CLOAK_PRESETS,
+    providers: [
+      {
+        id: "here-now-svg",
+        name: "here.now (svg)",
+        badge: "live · instant",
+        description: "deploys a fresh inline .svg wrapper on here.now (like linklet)",
+        ready: true,
+        instant: true,
+      },
+      {
+        id: "here-now-html",
+        name: "here.now (html)",
+        badge: "live · instant",
+        description: "deploys a fresh cloaked html page with custom tab title & icon",
+        ready: true,
+        instant: true,
+      },
+      {
+        id: "hosted-svg",
+        name: "svg direct link",
+        badge: "live · permanent",
+        description: "mints a unique inline .svg cloak url right away",
+        ready: true,
+        instant: true,
+      },
+      {
+        id: "jsdelivr-svg",
+        name: "jsdelivr / githack (svg)",
+        badge: githubReady ? "live · cdn" : "needs admin setup",
+        description: "mass-deploys an svg to github → cdn.jsdelivr.net & raw.githack.com",
+        ready: githubReady,
+        instant: true,
+      },
+      {
+        id: "oracle-svg",
+        name: "oracle cloud (svg)",
+        badge: oracleReady ? "live · oracle" : "needs admin setup",
+        description: "uploads a fresh inline .svg to oracle object storage",
+        ready: oracleReady,
+        instant: true,
+      },
+      {
+        id: "mirror-pool",
+        name: "apps script & mirrors",
+        badge: activePool.length > 0 ? `${activePool.length} active` : "pool empty",
+        description: "dispenses a fresh google apps script or custom mirror from the pool",
+        ready: activePool.length > 0,
+        poolCount: activePool.length,
+      },
+    ],
+  });
+});
+
+app.post("/api/links/generate", async (req, res) => {
+  if (!checkLinkGenRateLimit(req)) {
+    return res.status(429).json({ ok: false, error: "slow down! wait a few seconds before generating another link." });
+  }
+  try {
+    const provider = String(req.body?.provider || "here-now-svg").trim();
+    const cloak = resolveCloakInfo(req.body?.cloakPreset, req.body?.customTitle);
+    const targetUrl = resolveLinkTargetUrl(req);
+
+    if (provider === "here-now-svg") {
+      const filename = randomSchoolFilename("svg");
+      const svg = buildCloakedSvgWrapper(targetUrl, cloak.title);
+      const html = buildCloakedHtmlWrapper(targetUrl, cloak.title, cloak.favicon);
+      const deployed = await deployToHereNow([
+        { path: "index.html", content: html, contentType: "text/html" },
+        { path: filename, content: svg, contentType: "image/svg+xml" },
+      ]);
+      const svgUrl = `${deployed.siteUrl}/${filename}`;
+      const result = {
+        ok: true,
+        provider,
+        url: svgUrl,
+        altUrl: `${deployed.siteUrl}/`,
+        filename,
+        expiresAt: deployed.expiresAt,
+        note: "live inline svg deployed on here.now (anonymous links stay live for 24h)",
+      };
+      recordRecentLinkDeploy(result);
+      return res.json(result);
+    }
+
+    if (provider === "here-now-html") {
+      const html = buildCloakedHtmlWrapper(targetUrl, cloak.title, cloak.favicon);
+      const deployed = await deployToHereNow([
+        { path: "index.html", content: html, contentType: "text/html" },
+      ]);
+      const result = {
+        ok: true,
+        provider,
+        url: `${deployed.siteUrl}/`,
+        filename: "index.html",
+        expiresAt: deployed.expiresAt,
+        note: `cloaked as "${cloak.title}" on here.now (anonymous links stay live for 24h)`,
+      };
+      recordRecentLinkDeploy(result);
+      return res.json(result);
+    }
+
+    if (provider === "hosted-svg") {
+      const filename = randomSchoolFilename("svg");
+      const svg = buildCloakedSvgWrapper(targetUrl, cloak.title);
+      mintedSvgMap.set(filename, { svg, createdAt: Date.now() });
+      if (mintedSvgMap.size > 500) {
+        const oldest = mintedSvgMap.keys().next().value;
+        if (oldest) mintedSvgMap.delete(oldest);
+      }
+      const url = `${targetUrl}/s-link/${filename}`;
+      const result = {
+        ok: true,
+        provider,
+        url,
+        filename,
+        note: "inline svg cloak link ready immediately",
+      };
+      recordRecentLinkDeploy(result);
+      return res.json(result);
+    }
+
+    if (provider === "jsdelivr-svg") {
+      const filename = randomSchoolFilename("svg");
+      const svg = buildCloakedSvgWrapper(targetUrl, cloak.title);
+      const deployed = await deploySvgToGithubJsdelivr(svg, filename);
+      const result = {
+        ok: true,
+        provider,
+        url: deployed.url,
+        altUrl: deployed.altUrl,
+        filename,
+        note: "deployed svg to github → jsdelivr & githack",
+      };
+      recordRecentLinkDeploy(result);
+      return res.json(result);
+    }
+
+    if (provider === "oracle-svg") {
+      const filename = randomSchoolFilename("svg");
+      const svg = buildCloakedSvgWrapper(targetUrl, cloak.title);
+      const deployed = await deploySvgToOracle(svg, filename);
+      const result = {
+        ok: true,
+        provider,
+        url: deployed.url,
+        filename,
+        note: "deployed inline svg to oracle object storage",
+      };
+      recordRecentLinkDeploy(result);
+      return res.json(result);
+    }
+
+    if (provider === "mirror-pool") {
+      const activePool = linkGenState.mirrorPool.filter((m) => m && m.active !== false);
+      if (activePool.length === 0) {
+        return res.status(400).json({ ok: false, error: "no mirror links are in the pool yet (add them in admin panel)" });
+      }
+      // Pick least-claimed active mirror
+      activePool.sort((a, b) => (a.claims || 0) - (b.claims || 0));
+      const picked = activePool[0];
+      picked.claims = (picked.claims || 0) + 1;
+      persistLinkGenState();
+      return res.json({
+        ok: true,
+        provider,
+        url: picked.url,
+        poolId: picked.id,
+        note: picked.label || "verified mirror link from pool",
+      });
+    }
+
+    return res.status(400).json({ ok: false, error: "unknown provider" });
+  } catch (err) {
+    console.error("[links] generate error:", err?.message || err);
+    return res.status(502).json({ ok: false, error: err?.message || "failed to deploy link" });
+  }
+});
+
+app.post("/api/links/report-blocked", (req, res) => {
+  const url = String(req.body?.url || "").trim();
+  if (!url) return res.status(400).json({ ok: false, error: "missing url" });
+  const item = linkGenState.mirrorPool.find((m) => m && m.url === url);
+  if (item) {
+    item.reports = (item.reports || 0) + 1;
+    persistLinkGenState();
+  }
+  return res.json({ ok: true });
+});
+
+app.get("/api/admin/links/config", verifyAdmin, (_req, res) => {
+  res.json({
+    ok: true,
+    config: {
+      targetUrl: linkGenState.targetUrl,
+      githubRepo: linkGenState.githubRepo,
+      githubBranch: linkGenState.githubBranch,
+      hasGithubToken: Boolean(linkGenState.githubToken),
+      hasOracleParUrl: Boolean(linkGenState.oracleParUrl),
+      oracleParPreview: linkGenState.oracleParUrl
+        ? `${linkGenState.oracleParUrl.slice(0, 38)}...`
+        : "",
+    },
+    mirrorPool: linkGenState.mirrorPool,
+    recentDeploys: linkGenState.recentDeploys.slice(0, 25),
+  });
+});
+
+app.post("/api/admin/links/config", verifyAdmin, (req, res) => {
+  const body = req.body || {};
+  if (typeof body.targetUrl === "string") {
+    linkGenState.targetUrl = body.targetUrl.trim();
+  }
+  if (typeof body.githubRepo === "string") {
+    linkGenState.githubRepo = body.githubRepo.trim();
+  }
+  if (typeof body.githubBranch === "string" && body.githubBranch.trim()) {
+    linkGenState.githubBranch = body.githubBranch.trim();
+  }
+  if (typeof body.githubToken === "string" && body.githubToken.trim()) {
+    linkGenState.githubToken = body.githubToken.trim();
+  }
+  if (body.clearGithubToken === true) {
+    linkGenState.githubToken = "";
+  }
+  if (typeof body.oracleParUrl === "string" && body.oracleParUrl.trim()) {
+    linkGenState.oracleParUrl = body.oracleParUrl.trim();
+  }
+  if (body.clearOracleParUrl === true) {
+    linkGenState.oracleParUrl = "";
+  }
+  if (typeof body.addMirrorsText === "string" && body.addMirrorsText.trim()) {
+    const lines = body.addMirrorsText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => /^https?:\/\//i.test(l));
+    const existing = new Set(linkGenState.mirrorPool.map((m) => m.url));
+    for (const url of lines) {
+      if (existing.has(url)) continue;
+      existing.add(url);
+      let label = "custom mirror";
+      if (url.includes("script.google.com")) label = "google apps script";
+      else if (url.includes("oraclecloud.com")) label = "oracle cloud";
+      else if (url.includes("jsdelivr.net")) label = "jsdelivr";
+      else if (url.includes("here.now")) label = "here.now";
+      linkGenState.mirrorPool.push({
+        id: crypto.randomBytes(4).toString("hex"),
+        url,
+        label,
+        active: true,
+        claims: 0,
+        reports: 0,
+        addedAt: Date.now(),
+      });
+    }
+  }
+  if (typeof body.removeMirrorId === "string" && body.removeMirrorId.trim()) {
+    linkGenState.mirrorPool = linkGenState.mirrorPool.filter((m) => m.id !== body.removeMirrorId);
+  }
+  if (typeof body.toggleMirrorId === "string" && body.toggleMirrorId.trim()) {
+    const item = linkGenState.mirrorPool.find((m) => m.id === body.toggleMirrorId);
+    if (item) item.active = item.active === false ? true : false;
+  }
+  persistLinkGenState();
+  res.json({
+    ok: true,
+    mirrorPool: linkGenState.mirrorPool,
+    hasGithubToken: Boolean(linkGenState.githubToken),
+    hasOracleParUrl: Boolean(linkGenState.oracleParUrl),
+  });
+});
+
 app.use((_req, res) => {
   const fp = path.join(srcPath, "404.html");
   if (CACHING_ENABLED) {
