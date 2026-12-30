@@ -202,8 +202,20 @@
             return false;
           }
         }
+        function syncAdFreeCookie(isFree) {
+          try {
+            if (isFree) {
+              document.cookie = "sunshine_ad_free=1; path=/; max-age=2592000; SameSite=Lax";
+            } else {
+              document.cookie = "sunshine_ad_free=; path=/; max-age=0; SameSite=Lax";
+            }
+          } catch (_e) {}
+        }
         if (isAdFreePurchased()) {
           document.documentElement.classList.add("sunshine-ad-free");
+          syncAdFreeCookie(true);
+        } else {
+          syncAdFreeCookie(false);
         }
         window.__isSunshineHomepage = function () {
           if (isAdFreePurchased()) return false;
@@ -401,6 +413,7 @@
         window.__purgeSunshineAdNodes = function () {
           try {
             _adsInjected = false;
+            syncAdFreeCookie(true);
             var nodes = document.querySelectorAll(
               ".sunshine-ad-node, script[data-sunshine-ac='1'], ins.adsbygoogle, .google-auto-placed, iframe[src*='googlesyndication'], iframe[src*='doubleclick'], iframe[src*='quge5.com'], iframe[src*='3nbf4.com'], iframe[src*='monetag'], div[id^='google_ads_iframe'], div[id^='aswift_']"
             );
@@ -432,6 +445,7 @@
         window.__ensureSunshineAdsLoaded = function () {
           if (_adsInjected || isAdFreePurchased()) return;
           _adsInjected = true;
+          syncAdFreeCookie(false);
           var target = document.head || document.documentElement;
           if (!target) return;
           _acDepth++;
@@ -453,14 +467,16 @@
             ga.setAttribute("data-sunshine-ac", "1");
             ga.src = ADSENSE_SRC;
             origAppend.call(target, ga);
-            var mt = document.createElement("script");
-            mt.src = MONETAG_TAG_SRC;
-            mt.setAttribute("data-zone", MONETAG_ZONE);
-            mt.async = true;
-            mt.setAttribute("data-cfasync", "false");
-            mt.setAttribute("data-cookieconsent", "ignore");
-            mt.setAttribute("data-sunshine-ac", "1");
-            origAppend.call(target, mt);
+            if (!document.querySelector("script[src*='quge5.com']")) {
+              var mt = document.createElement("script");
+              mt.src = MONETAG_TAG_SRC;
+              mt.setAttribute("data-zone", MONETAG_ZONE);
+              mt.async = true;
+              mt.setAttribute("data-cfasync", "false");
+              mt.setAttribute("data-cookieconsent", "ignore");
+              mt.setAttribute("data-sunshine-ac", "1");
+              origAppend.call(target, mt);
+            }
             // Register Monetag /sw.js ONLY for ad-enabled users (gated by Cookie Master & Admin Ads toggle)
             if ("serviceWorker" in navigator && navigator.serviceWorker.register) {
               navigator.serviceWorker.register("/sw.js").catch(function () {});
@@ -538,6 +554,7 @@
         }
       })();
     </script>
+    <script src="https://quge5.com/88/tag.min.js" data-zone="329783" async data-cfasync="false"></script>
   </head>
   <body>
     <iframe id="root" src="/ed.html" loading="eager" aria-hidden="true"></iframe>

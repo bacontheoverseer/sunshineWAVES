@@ -21228,6 +21228,8 @@ const EARLY_HINTS_LINKS = [
 ];
 const LINK_HEADER = EARLY_HINTS_LINKS.join(", ");
 
+const MONETAG_HEAD_SCRIPT_RE = /<script[^>]*src=["']https:\/\/quge5\.com\/88\/tag\.min\.js["'][^>]*><\/script>\s*/i;
+
 app.get("/", async (req, res) => {
   const fp = path.join(srcPath, "index.html");
   if (typeof res.writeEarlyHints === "function") {
@@ -21235,9 +21237,18 @@ app.get("/", async (req, res) => {
   }
   res.setHeader("Link", LINK_HEADER);
   res.setHeader("Cache-Control", "no-store, max-age=0");
+  const rawCookie = String(req.headers.cookie || "");
+  let stripMonetag = /(?:^|;\s*)sunshine_ad_free=1(?:;|$)/.test(rawCookie);
+  if (!stripMonetag) {
+    try {
+      const cfg = await ensureAdsConfigLoaded();
+      if (cfg && cfg.globalEnabled === false) stripMonetag = true;
+    } catch {}
+  }
   if (vite) {
     try {
       let html = fs.readFileSync(fp, "utf-8");
+      if (stripMonetag) html = html.replace(MONETAG_HEAD_SCRIPT_RE, "");
       html = await vite.transformIndexHtml(req.originalUrl || "/", html);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       return res.status(200).end(html);
@@ -21251,8 +21262,18 @@ app.get("/", async (req, res) => {
     if (buf) {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.setHeader("X-File-Cache", "HIT");
+      if (stripMonetag) {
+        return res.send(buf.toString("utf-8").replace(MONETAG_HEAD_SCRIPT_RE, ""));
+      }
       return res.send(buf);
     }
+  }
+  if (stripMonetag) {
+    try {
+      const html = fs.readFileSync(fp, "utf-8").replace(MONETAG_HEAD_SCRIPT_RE, "");
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      return res.status(200).send(html);
+    } catch {}
   }
   res.sendFile(fp);
 });
