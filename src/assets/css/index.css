@@ -5243,6 +5243,12 @@ html.sunshine-ads-reduced .sunshine-ad-slot {
   height: 90px;
 }
 
+.sunshine-ad-frame--160 {
+  width: 160px;
+  height: 600px;
+  max-height: calc(100vh - 148px);
+}
+
 .sunshine-ad-frame--native {
   width: 100%;
 }

@@ -337,10 +337,10 @@ export default function App() {
       <div class="content-area">
         <NavBar />
         <div class="home-side-ad home-side-ad--left" aria-label="Advertisement">
-          <AdSlot placement="home-left" variant="native" />
+          <AdSlot placement="home-left" variant="skyscraper160" />
         </div>
         <div class="home-side-ad home-side-ad--right" aria-label="Advertisement">
-          <AdSlot placement="home-right" variant="native" />
+          <AdSlot placement="home-right" variant="skyscraper160" />
         </div>
         <div class="main-container">
           <div class="title"><img src="/sunshinelogo.png" /></div>

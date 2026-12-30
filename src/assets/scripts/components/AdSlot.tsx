@@ -7,6 +7,9 @@ const ADSTERRA_NATIVE_SRC = `https://bauval.org/21/${ADSTERRA_NATIVE_ID}`;
 const ADSTERRA_BANNER_728_KEY = "7546ce6c25f0b9a8174d504fa287a48f";
 const ADSTERRA_BANNER_728_SRC = `https://bauval.org/22/${ADSTERRA_BANNER_728_KEY}`;
 
+const ADSTERRA_SKYSCRAPER_160_KEY = "cfed1655280c6e81415751d4030b5fd4";
+const ADSTERRA_SKYSCRAPER_160_SRC = `https://bauval.org/22/${ADSTERRA_SKYSCRAPER_160_KEY}`;
+
 // Client-side cache so each ad creative URL is only moderated once per session
 const clientModCache = new Map<string, boolean>();
 
@@ -43,8 +46,8 @@ export interface AdSlotProps {
     | "chat-bottom"
     | "home-left"
     | "home-right";
-  /** Which Adsterra unit to render: 728x90 leaderboard banner or responsive native banner */
-  variant?: "banner728" | "native";
+  /** Which Adsterra unit to render: 728x90 leaderboard, 160x600 skyscraper, or responsive native banner */
+  variant?: "banner728" | "skyscraper160" | "native";
   /** Minimum tier required to render this slot (defaults to "full" — non-Cookie Master users) */
   minTier?: "full" | "reduced";
   className?: string;
@@ -66,7 +69,12 @@ function buildNativeBannerSrcDoc(): string {
   return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;width:100%;overflow:hidden;background:transparent;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;}#container-${ADSTERRA_NATIVE_ID}{width:100%;}</style></head><body><script async fetchpriority="high" data-cfasync="false" src="${ADSTERRA_NATIVE_SRC}"></script><div id="container-${ADSTERRA_NATIVE_ID}"></div></body></html>`;
 }
 
+function buildSkyscraper160SrcDoc(): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;display:flex;align-items:center;justify-content:center;}</style></head><body><script>atOptions={'key':'${ADSTERRA_SKYSCRAPER_160_KEY}','format':'iframe','height':600,'width':160,'params':{}};</script><script data-cfasync="false" src="${ADSTERRA_SKYSCRAPER_160_SRC}"></script></body></html>`;
+}
+
 const BANNER_728_SRCDOC = buildBanner728SrcDoc();
+const SKYSCRAPER_160_SRCDOC = buildSkyscraper160SrcDoc();
 const NATIVE_BANNER_SRCDOC = buildNativeBannerSrcDoc();
 
 export default function AdSlot({
@@ -206,18 +214,29 @@ export default function AdSlot({
 
   if (!visible) return null;
 
-  const resolvedVariant: "banner728" | "native" =
+  const resolvedVariant: "banner728" | "skyscraper160" | "native" =
     variant || (format === "rectangle" || format === "fluid" ? "native" : "banner728");
 
   const isNative = resolvedVariant === "native";
-  const isHomeSide = placement === "home-left" || placement === "home-right";
-  const iframeHeight = isHomeSide
-    ? 500
+  const isSkyscraper = resolvedVariant === "skyscraper160";
+  const iframeWidth = isNative ? "100%" : isSkyscraper ? 160 : 728;
+  const iframeHeight = isSkyscraper
+    ? 600
     : isNative
     ? placement.startsWith("chat-")
       ? 150
       : 210
     : 90;
+  const frameSrcDoc = isSkyscraper
+    ? SKYSCRAPER_160_SRCDOC
+    : isNative
+    ? NATIVE_BANNER_SRCDOC
+    : BANNER_728_SRCDOC;
+  const frameClass = isSkyscraper
+    ? "sunshine-ad-frame sunshine-ad-frame--160"
+    : isNative
+    ? "sunshine-ad-frame sunshine-ad-frame--native"
+    : "sunshine-ad-frame sunshine-ad-frame--728";
 
   return (
     <div
@@ -229,13 +248,13 @@ export default function AdSlot({
       <iframe
         ref={iframeRef}
         title="Advertisement"
-        srcDoc={isNative ? NATIVE_BANNER_SRCDOC : BANNER_728_SRCDOC}
-        width={isNative ? "100%" : 728}
+        srcDoc={frameSrcDoc}
+        width={iframeWidth}
         height={iframeHeight}
         scrolling="no"
         frameBorder="0"
         referrerPolicy="no-referrer-when-downgrade"
-        class={isNative ? "sunshine-ad-frame sunshine-ad-frame--native" : "sunshine-ad-frame sunshine-ad-frame--728"}
+        class={frameClass}
       />
       {flagged && (
         <div class="sunshine-ad-flagged-overlay" role="status">
