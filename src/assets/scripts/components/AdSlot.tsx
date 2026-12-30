@@ -13,25 +13,51 @@ const ADSTERRA_SKYSCRAPER_160_SRC = `https://bauval.org/22/${ADSTERRA_SKYSCRAPER
 // Client-side cache so each ad creative URL is only moderated once per session
 const clientModCache = new Map<string, boolean>();
 
-function extractImageUrlsFromDoc(doc: Document): string[] {
-  const urls = new Set<string>();
+function normalizeImageUrl(raw: string): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (s.startsWith("//")) return "https:" + s;
+  if (/^https?:\/\//i.test(s)) return s;
+  return "";
+}
+
+function collectUrlsFromRoot(root: Document | ShadowRoot, win: Window | null, urls: Set<string>): void {
   try {
-    const imgs = doc.querySelectorAll("img[src]");
+    const imgs = root.querySelectorAll("img");
     for (let i = 0; i < imgs.length; i++) {
-      const src = (imgs[i] as HTMLImageElement).currentSrc || imgs[i].getAttribute("src") || "";
-      if (/^https?:\/\//i.test(src) && !/pixel|beacon|track|1x1/i.test(src)) {
+      const img = imgs[i] as HTMLImageElement;
+      const src = normalizeImageUrl(img.currentSrc || img.getAttribute("src") || img.src || "");
+      if (src && !/pixel|beacon|track|1x1|\.svg(\?|$)/i.test(src)) {
         urls.add(src);
       }
     }
-    const styled = doc.querySelectorAll("[style*='background']");
-    for (let j = 0; j < styled.length; j++) {
-      const bg = (styled[j] as HTMLElement).style?.backgroundImage || "";
-      const m = bg.match(/url\(["']?(https?:\/\/[^"')]+)["']?\)/i);
-      if (m && m[1]) urls.add(m[1]);
+    const all = root.querySelectorAll("div, a, span, figure, section, article, li, td");
+    for (let j = 0; j < all.length; j++) {
+      const el = all[j] as HTMLElement;
+      const inlineBg = el.style?.backgroundImage || "";
+      const compBg = win ? win.getComputedStyle(el).backgroundImage || "" : "";
+      const bg = inlineBg || compBg;
+      if (bg && bg !== "none") {
+        const matches = bg.matchAll(/url\(["']?([^"')]+)["']?\)/gi);
+        for (const m of matches) {
+          const u = normalizeImageUrl(m[1] || "");
+          if (u && !/pixel|beacon|track|1x1|\.svg(\?|$)/i.test(u)) {
+            urls.add(u);
+          }
+        }
+      }
+      if (el.shadowRoot) {
+        collectUrlsFromRoot(el.shadowRoot, win, urls);
+      }
     }
   } catch {
-    // Cross-origin frame — skip passively
+    // Cross-origin or detached node — skip passively
   }
+}
+
+function extractImageUrlsFromDoc(doc: Document): string[] {
+  const urls = new Set<string>();
+  collectUrlsFromRoot(doc, doc.defaultView, urls);
   return Array.from(urls).slice(0, 8);
 }
 
@@ -197,18 +223,22 @@ export default function AdSlot({
     const iframe = iframeRef.current;
     const onLoad = () => attachObserver();
     iframe?.addEventListener("load", onLoad);
-    const t1 = window.setTimeout(attachObserver, 900);
-    const t2 = window.setTimeout(() => void runPassiveScan(), 2600);
-    const t3 = window.setTimeout(() => void runPassiveScan(), 5200);
+    const t0 = window.setTimeout(attachObserver, 350);
+    const t1 = window.setTimeout(() => { attachObserver(); void runPassiveScan(); }, 1100);
+    const t2 = window.setTimeout(() => void runPassiveScan(), 2500);
+    const t3 = window.setTimeout(() => void runPassiveScan(), 4800);
+    const t4 = window.setTimeout(() => void runPassiveScan(), 8000);
 
     return () => {
       cancelled = true;
       iframe?.removeEventListener("load", onLoad);
       observer?.disconnect();
       if (scanTimer !== null) window.clearTimeout(scanTimer);
+      window.clearTimeout(t0);
       window.clearTimeout(t1);
       window.clearTimeout(t2);
       window.clearTimeout(t3);
+      window.clearTimeout(t4);
     };
   }, [visible, placement, variant]);
 

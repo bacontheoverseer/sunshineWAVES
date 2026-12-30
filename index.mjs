@@ -11380,6 +11380,25 @@ async function moderateAdImageUrlWithOpenAI(rawUrl) {
         } catch {}
       }
 
+      let effectivePayload = validated.href;
+      if (!data) {
+        try {
+          const imgRes2 = await fetch(validated.href, {
+            headers: { "User-Agent": "Mozilla/5.0" },
+            signal: AbortSignal.timeout(6000),
+          });
+          const ct2 = String(imgRes2.headers.get("content-type") || "").toLowerCase();
+          if (imgRes2.ok && ct2.startsWith("image/")) {
+            const arr2 = await imgRes2.arrayBuffer();
+            if (arr2.byteLength > 0 && arr2.byteLength <= 2 * 1024 * 1024) {
+              const mime2 = ct2.split(";")[0] || "image/jpeg";
+              effectivePayload = "data:" + mime2 + ";base64," + Buffer.from(arr2).toString("base64");
+              data = await callMod(effectivePayload);
+            }
+          }
+        } catch {}
+      }
+
       const result = data?.results?.[0];
       let flagged = false;
       let category = "";
@@ -11389,19 +11408,64 @@ async function moderateAdImageUrlWithOpenAI(rawUrl) {
         if (
           cats["sexual"] === true ||
           cats["sexual/minors"] === true ||
+          cats["violence"] === true ||
           cats["violence/graphic"] === true ||
           cats["self-harm"] === true ||
-          (typeof scores["sexual"] === "number" && scores["sexual"] >= 0.18) ||
-          (typeof scores["sexual/minors"] === "number" && scores["sexual/minors"] >= 0.05) ||
-          (typeof scores["violence/graphic"] === "number" && scores["violence/graphic"] >= 0.35) ||
-          (typeof scores["self-harm"] === "number" && scores["self-harm"] >= 0.35)
+          (typeof scores["sexual"] === "number" && scores["sexual"] >= 0.04) ||
+          (typeof scores["sexual/minors"] === "number" && scores["sexual/minors"] >= 0.02) ||
+          (typeof scores["violence"] === "number" && scores["violence"] >= 0.15) ||
+          (typeof scores["violence/graphic"] === "number" && scores["violence/graphic"] >= 0.15) ||
+          (typeof scores["self-harm"] === "number" && scores["self-harm"] >= 0.15)
         ) {
           flagged = true;
           category =
-            (typeof scores["sexual"] === "number" && scores["sexual"] >= 0.18) || cats["sexual"]
+            (typeof scores["sexual"] === "number" && scores["sexual"] >= 0.04) || cats["sexual"]
               ? "sexual"
               : "inappropriate";
         }
+      }
+
+      // Secondary fast low-detail vision check for suggestive/bikini/thirst-trap/gambling/horror ad thumbnails
+      // that omni-moderation-latest scores below threshold (cached 6h per unique creative URL)
+      if (!flagged) {
+        try {
+          const visionRes = await fetch("https://api.openai.com/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: "Bearer " + OPENAI_MODERATION_API_KEY,
+            },
+            body: JSON.stringify({
+              model: "gpt-4o-mini",
+              max_tokens: 5,
+              temperature: 0,
+              messages: [
+                {
+                  role: "user",
+                  content: [
+                    {
+                      type: "text",
+                      text: "Is this ad thumbnail inappropriate for a school website (bikini, cleavage, revealing/tight suggestive pose, dating/thirst-trap selfie, horror/disturbing/scary face, gore, gambling/slots/casino, or adult content)? Reply ONLY YES or NO.",
+                    },
+                    {
+                      type: "image_url",
+                      image_url: { url: effectivePayload, detail: "low" },
+                    },
+                  ],
+                },
+              ],
+            }),
+            signal: AbortSignal.timeout(8000),
+          });
+          if (visionRes.ok) {
+            const vData = await visionRes.json();
+            const ans = String(vData?.choices?.[0]?.message?.content || "").trim().toUpperCase();
+            if (ans.startsWith("YES")) {
+              flagged = true;
+              category = "school-unsafe";
+            }
+          }
+        } catch {}
       }
       if (adImageModCache.size > 2000) {
         const firstKey = adImageModCache.keys().next().value;
