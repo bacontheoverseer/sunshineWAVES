@@ -605,6 +605,7 @@ export default function SettingsMenu() {
     "kanagawa",
     "solarized",
     "sakura",
+    "frutiger aero",
     ...customThemes.map((t) => t.id),
   ];
 

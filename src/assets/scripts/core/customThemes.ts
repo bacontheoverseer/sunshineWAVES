@@ -37,7 +37,7 @@ export const BUILTIN_SITE_THEMES: BuiltinThemeMeta[] = [
   { id: "kanagawa", label: "kanagawa", bg: "#1f1f28", surface: "#2a2a37", accent: "#7e9cd8", text: "#dcd7ba" },
   { id: "solarized", label: "solarized", bg: "#002b36", surface: "#073642", accent: "#2aa198", text: "#eee8d5" },
   { id: "sakura", label: "sakura", bg: "#120a10", surface: "#21121d", accent: "#f472b6", text: "#fce7f3" },
-  { id: "christmas-red", label: "christmas-red", bg: "#160508", surface: "#2a0a10", accent: "#ef4444", text: "#fef2f2", seasonal: true },
+  { id: "frutiger aero", label: "frutiger aero", bg: "#0ea5e9", surface: "#094a7a", accent: "#34d399", text: "#ffffff" },
 ];
 
 export const CUSTOM_THEME_PRESETS: Array<{

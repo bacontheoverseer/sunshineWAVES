@@ -9,6 +9,7 @@ import { startAchievementWatcher } from "./core/achievements.ts";
 import { initCustomCursor } from "./features/customCursors.ts";
 import { initCustomSiteThemes, syncSiteThemeFromStorage } from "./core/customThemes.ts";
 import { initChristmasEvent, syncChristmasEffects } from "./core/christmasEvent.ts";
+import { initFrutigerAeroEffects, syncFrutigerAeroEffects } from "./core/frutigerAeroEffects.ts";
 import { initModerationPauseGuard } from "./core/moderationPause.ts";
 import "../css/themes.css";
 import "../css/index.css";
@@ -68,6 +69,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initCustomCursor();
   initCustomSiteThemes();
   initChristmasEvent();
+  initFrutigerAeroEffects();
   try {
     const nav = navigator as Navigator & { deviceMemory?: number };
     const isReducedMotion =
@@ -93,6 +95,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("cloudsync-restored", syncAdFreeDomClass);
   document.addEventListener("cloudsync-restored", syncChristmasEffects);
   document.addEventListener("cloudsync-restored", syncSiteThemeFromStorage);
+  document.addEventListener("cloudsync-restored", syncFrutigerAeroEffects);
   document.addEventListener("cloudsync-restored", () => {
     void initCustomCursor();
   });

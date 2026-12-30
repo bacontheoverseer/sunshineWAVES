@@ -28,6 +28,7 @@ const PRECACHE = [
   "/",
   "/sunshinelogo.png",
   "/unsplashmainbackground.jpg",
+  "/frutiger-aero-bg.jpg",
   "/assets/images/icons/favicon.ico",
   ..."__PRECACHE_ASSETS__",
 ];
