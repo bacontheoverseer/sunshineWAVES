@@ -11361,42 +11361,29 @@ async function moderateAdImageUrlWithOpenAI(rawUrl) {
         return response.json();
       };
 
-      let data = await callMod(validated.href);
-      if (!data) {
-        try {
-          const imgRes = await fetch(validated.href, {
-            headers: { "User-Agent": "Mozilla/5.0" },
-            signal: AbortSignal.timeout(6000),
-          });
-          const ct = String(imgRes.headers.get("content-type") || "").toLowerCase();
-          if (imgRes.ok && ct.startsWith("image/")) {
-            const arr = await imgRes.arrayBuffer();
-            if (arr.byteLength > 0 && arr.byteLength <= 2 * 1024 * 1024) {
-              const mime = ct.split(";")[0] || "image/jpeg";
-              const b64 = Buffer.from(arr).toString("base64");
-              data = await callMod("data:" + mime + ";base64," + b64);
-            }
-          }
-        } catch {}
-      }
-
+      // Always fetch image bytes server-side first so OpenAI never gets 403-blocked by ad CDNs
       let effectivePayload = validated.href;
-      if (!data) {
-        try {
-          const imgRes2 = await fetch(validated.href, {
-            headers: { "User-Agent": "Mozilla/5.0" },
-            signal: AbortSignal.timeout(6000),
-          });
-          const ct2 = String(imgRes2.headers.get("content-type") || "").toLowerCase();
-          if (imgRes2.ok && ct2.startsWith("image/")) {
-            const arr2 = await imgRes2.arrayBuffer();
-            if (arr2.byteLength > 0 && arr2.byteLength <= 2 * 1024 * 1024) {
-              const mime2 = ct2.split(";")[0] || "image/jpeg";
-              effectivePayload = "data:" + mime2 + ";base64," + Buffer.from(arr2).toString("base64");
-              data = await callMod(effectivePayload);
-            }
+      try {
+        const imgRes = await fetch(validated.href, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+          },
+          signal: AbortSignal.timeout(6000),
+        });
+        const ct = String(imgRes.headers.get("content-type") || "").toLowerCase();
+        if (imgRes.ok && (ct.startsWith("image/") || ct.includes("octet-stream"))) {
+          const arr = await imgRes.arrayBuffer();
+          if (arr.byteLength > 0 && arr.byteLength <= 2 * 1024 * 1024) {
+            const mime = ct.startsWith("image/") ? (ct.split(";")[0] || "image/jpeg") : "image/jpeg";
+            effectivePayload = "data:" + mime + ";base64," + Buffer.from(arr).toString("base64");
           }
-        } catch {}
+        }
+      } catch {}
+
+      let data = await callMod(effectivePayload);
+      if (!data && effectivePayload !== validated.href) {
+        data = await callMod(validated.href);
       }
 
       const result = data?.results?.[0];
@@ -11445,7 +11432,7 @@ async function moderateAdImageUrlWithOpenAI(rawUrl) {
                   content: [
                     {
                       type: "text",
-                      text: "Is this ad thumbnail inappropriate for a school website (bikini, cleavage, revealing/tight suggestive pose, dating/thirst-trap selfie, horror/disturbing/scary face, gore, gambling/slots/casino, or adult content)? Reply ONLY YES or NO.",
+                      text: "You are a VERY STRICT school-safety ad filter. Reply YES to block this ad thumbnail if it contains ANY of: (1) a solo selfie, close-up face portrait, glamour shot, or bedroom/couch/car/mirror photo of an attractive woman/model (dating/hookup clickbait), (2) revealing clothing, bikini, crop top, short shorts, leggings pose, cleavage, bare shoulders/midriff, or suggestive pose, (3) gambling, sports betting, casino, slots, Melbet/1xBet, or deposit bonus, (4) horror, scary/screaming face, gore, or disturbing imagery, (5) adult/dating/cam content. Reply NO ONLY if it is clearly a safe movie poster, sports action shot, video game, tech/app, or normal product. Reply ONLY YES or NO.",
                     },
                     {
                       type: "image_url",

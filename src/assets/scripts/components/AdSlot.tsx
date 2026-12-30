@@ -26,7 +26,24 @@ function collectUrlsFromRoot(root: Document | ShadowRoot, win: Window | null, ur
     const imgs = root.querySelectorAll("img");
     for (let i = 0; i < imgs.length; i++) {
       const img = imgs[i] as HTMLImageElement;
-      const src = normalizeImageUrl(img.currentSrc || img.getAttribute("src") || img.src || "");
+      const candidates = [
+        img.currentSrc,
+        img.getAttribute("src"),
+        img.getAttribute("data-src"),
+        img.src,
+      ];
+      for (const c of candidates) {
+        const src = normalizeImageUrl(c || "");
+        if (src && !/pixel|beacon|track|1x1|\.svg(\?|$)/i.test(src)) {
+          urls.add(src);
+        }
+      }
+    }
+    const sources = root.querySelectorAll("source[srcset]");
+    for (let s = 0; s < sources.length; s++) {
+      const rawSet = sources[s].getAttribute("srcset") || "";
+      const firstUrl = rawSet.split(",")[0]?.trim().split(/\s+/)[0] || "";
+      const src = normalizeImageUrl(firstUrl);
       if (src && !/pixel|beacon|track|1x1|\.svg(\?|$)/i.test(src)) {
         urls.add(src);
       }
@@ -48,6 +65,15 @@ function collectUrlsFromRoot(root: Document | ShadowRoot, win: Window | null, ur
       }
       if (el.shadowRoot) {
         collectUrlsFromRoot(el.shadowRoot, win, urls);
+      }
+    }
+    const subFrames = root.querySelectorAll("iframe");
+    for (let f = 0; f < subFrames.length; f++) {
+      try {
+        const subDoc = (subFrames[f] as HTMLIFrameElement).contentDocument;
+        if (subDoc) collectUrlsFromRoot(subDoc, subDoc.defaultView, urls);
+      } catch {
+        // Cross-origin nested iframe
       }
     }
   } catch {
@@ -225,9 +251,15 @@ export default function AdSlot({
     iframe?.addEventListener("load", onLoad);
     const t0 = window.setTimeout(attachObserver, 350);
     const t1 = window.setTimeout(() => { attachObserver(); void runPassiveScan(); }, 1100);
-    const t2 = window.setTimeout(() => void runPassiveScan(), 2500);
-    const t3 = window.setTimeout(() => void runPassiveScan(), 4800);
-    const t4 = window.setTimeout(() => void runPassiveScan(), 8000);
+    let ticks = 0;
+    const intervalId = window.setInterval(() => {
+      ticks++;
+      attachObserver();
+      void runPassiveScan();
+      if (ticks >= 7) {
+        window.clearInterval(intervalId);
+      }
+    }, 2200);
 
     return () => {
       cancelled = true;
@@ -236,9 +268,7 @@ export default function AdSlot({
       if (scanTimer !== null) window.clearTimeout(scanTimer);
       window.clearTimeout(t0);
       window.clearTimeout(t1);
-      window.clearTimeout(t2);
-      window.clearTimeout(t3);
-      window.clearTimeout(t4);
+      window.clearInterval(intervalId);
     };
   }, [visible, placement, variant]);
 
