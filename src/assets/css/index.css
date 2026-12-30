@@ -5253,8 +5253,13 @@ html.sunshine-ads-reduced .sunshine-ad-slot {
   width: 100%;
 }
 
+.sunshine-ad-slot.is-ad-pending .sunshine-ad-frame {
+  filter: blur(22px) brightness(0.5);
+  transform: scale(1.06);
+}
+
 .sunshine-ad-slot.is-ad-flagged .sunshine-ad-frame {
-  filter: blur(22px) brightness(0.42);
+  filter: blur(24px) brightness(0.42);
   transform: scale(1.06);
   transition: filter 0.2s ease;
 }

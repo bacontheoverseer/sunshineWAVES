@@ -11443,11 +11443,11 @@ async function moderateAdImageUrlWithOpenAI(rawInput) {
                   content: [
                     {
                       type: "text",
-                      text: "You are an EXTREMELY STRICT K-12 school ad filter. Default to YES (block). Reply NO ONLY if the image is 100% undeniably a safe cartoon/animated movie, video game screenshot, sports match, VPN/software/tech graphic, or ordinary consumer product with NO attractive/glamour/selfie person. Reply YES (block) if the image shows ANY solo woman or girl selfie, ANY close-up face portrait of a woman/girl, ANY bikini/swimwear/lingerie/cleavage/bare shoulders/crop top/tight clothes/suggestive pose, ANY bedroom/mirror/car selfie, ANY dating/chat/hookup ad, ANY gambling/slots/betting/casino/bonus ad, ANY horror/scary/disturbing face, or if you are even slightly unsure. Reply ONLY YES or NO.",
+                      text: "You are the STRICTEST POSSIBLE K-12 school ad image filter. Your job is to BLOCK (reply YES) on almost all human photos from ad networks. Reply YES (block) if the image contains: ANY photo of a woman or girl looking at the camera, ANY selfie, ANY close-up face/headshot/portrait of a real person (even fully clothed!), ANY person in a car/bedroom/bathroom/beach/couch/mirror, ANY revealing clothing, bikini, swimwear, cleavage, bare shoulders, tank top, crop top, tight clothes, or model pose, ANY gambling/casino/slots/betting/crypto-bonus graphic, ANY horror/creepy/scary face, or anything even 1% questionable. Reply NO (allow) ONLY if the image is 100% clearly a cartoon/animated character, video game, sports athletes playing in uniform on a field/rink, movie poster with title text, VPN/software/tech icon, or inanimate product with ZERO solo model/selfie portraits. When in doubt, ALWAYS reply YES. Reply ONLY YES or NO.",
                     },
                     {
                       type: "image_url",
-                      image_url: { url: imgUrl, detail: "low" },
+                      image_url: { url: imgUrl, detail: "auto" },
                     },
                   ],
                 },
@@ -11469,7 +11469,8 @@ async function moderateAdImageUrlWithOpenAI(rawInput) {
           if (!ans && fallbackHttpUrl && effectivePayload !== fallbackHttpUrl) {
             ans = await callVision(fallbackHttpUrl);
           }
-          if (ans && ans.startsWith("YES")) {
+          // Fail-closed: unless OpenAI explicitly replies NO, treat as flagged
+          if (!ans || !ans.startsWith("NO")) {
             flagged = true;
             category = "school-unsafe";
           }

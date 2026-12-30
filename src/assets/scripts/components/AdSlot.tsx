@@ -160,7 +160,13 @@ export default function AdSlot({
   format = "horizontal",
 }: AdSlotProps) {
   const [adMode, setAdMode] = useState<AdMode>(() => getAdMode());
-  const [flagged, setFlagged] = useState(false);
+  const resolvedVariant: "banner728" | "skyscraper160" | "native" =
+    variant || (format === "rectangle" || format === "fluid" ? "native" : "banner728");
+  const isNative = resolvedVariant === "native";
+  // Native banners start softly blurred ("pending") until OpenAI confirms all thumbnails are safe
+  const [scanState, setScanState] = useState<"pending" | "safe" | "flagged">(() =>
+    isNative ? "pending" : "safe"
+  );
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const checkedUrlsRef = useRef<Set<string>>(new Set());
 
@@ -182,10 +188,12 @@ export default function AdSlot({
   // without altering or intercepting any ad script, request, or inner DOM.
   useEffect(() => {
     if (!visible) {
-      setFlagged(false);
+      setScanState(isNative ? "pending" : "safe");
       checkedUrlsRef.current.clear();
       return;
     }
+    setScanState(isNative ? "pending" : "safe");
+    checkedUrlsRef.current.clear();
     let cancelled = false;
     let observer: MutationObserver | null = null;
     let scanTimer: number | null = null;
@@ -208,7 +216,7 @@ export default function AdSlot({
       // Check local cache first
       for (const u of urls) {
         if (clientModCache.get(u) === true) {
-          if (!cancelled) setFlagged(true);
+          if (!cancelled) setScanState("flagged");
           return;
         }
       }
@@ -216,7 +224,13 @@ export default function AdSlot({
       const toCheck = urls.filter(
         (u) => !clientModCache.has(u) && !checkedUrlsRef.current.has(u)
       );
-      if (toCheck.length === 0) return;
+      if (toCheck.length === 0) {
+        const allSafe = urls.every((u) => clientModCache.get(u) === false);
+        if (allSafe && !cancelled) {
+          setScanState((prev) => (prev === "flagged" ? "flagged" : "safe"));
+        }
+        return;
+      }
       for (const u of toCheck) checkedUrlsRef.current.add(u);
 
       try {
@@ -234,10 +248,15 @@ export default function AdSlot({
           clientModCache.set(u, flaggedSet.has(u));
         }
         if (data?.flagged && !cancelled) {
-          setFlagged(true);
+          setScanState("flagged");
+        } else if (!cancelled && data?.checked > 0) {
+          const allSafeNow = urls.every((u) => clientModCache.get(u) === false);
+          if (allSafeNow) {
+            setScanState((prev) => (prev === "flagged" ? "flagged" : "safe"));
+          }
         }
       } catch {
-        // Non-fatal: never disturb ad rendering on network blip
+        // Keep pending/safe state unchanged on network blip
       }
     };
 
@@ -245,7 +264,7 @@ export default function AdSlot({
       if (scanTimer !== null) window.clearTimeout(scanTimer);
       scanTimer = window.setTimeout(() => {
         void runPassiveScan();
-      }, 450);
+      }, 300);
     };
 
     const attachObserver = () => {
@@ -272,17 +291,12 @@ export default function AdSlot({
     const iframe = iframeRef.current;
     const onLoad = () => attachObserver();
     iframe?.addEventListener("load", onLoad);
-    const t0 = window.setTimeout(attachObserver, 350);
-    const t1 = window.setTimeout(() => { attachObserver(); void runPassiveScan(); }, 1100);
-    let ticks = 0;
+    const t0 = window.setTimeout(attachObserver, 300);
+    const t1 = window.setTimeout(() => { attachObserver(); void runPassiveScan(); }, 1000);
     const intervalId = window.setInterval(() => {
-      ticks++;
       attachObserver();
       void runPassiveScan();
-      if (ticks >= 7) {
-        window.clearInterval(intervalId);
-      }
-    }, 2200);
+    }, 3000);
 
     return () => {
       cancelled = true;
@@ -293,14 +307,12 @@ export default function AdSlot({
       window.clearTimeout(t1);
       window.clearInterval(intervalId);
     };
-  }, [visible, placement, variant]);
+  }, [visible, placement, variant, isNative]);
 
   if (!visible) return null;
 
-  const resolvedVariant: "banner728" | "skyscraper160" | "native" =
-    variant || (format === "rectangle" || format === "fluid" ? "native" : "banner728");
-
-  const isNative = resolvedVariant === "native";
+  const flagged = scanState === "flagged";
+  const pending = scanState === "pending";
   const isSkyscraper = resolvedVariant === "skyscraper160";
   const iframeWidth = isNative ? "100%" : isSkyscraper ? 160 : 728;
   const iframeHeight = isSkyscraper
@@ -323,7 +335,7 @@ export default function AdSlot({
 
   return (
     <div
-      class={`sunshine-ad-slot sunshine-ad-slot--${placement} sunshine-ad-slot--${resolvedVariant} sunshine-ad-node${flagged ? " is-ad-flagged" : ""} ${className}`.trim()}
+      class={`sunshine-ad-slot sunshine-ad-slot--${placement} sunshine-ad-slot--${resolvedVariant} sunshine-ad-node${flagged ? " is-ad-flagged" : ""}${pending ? " is-ad-pending" : ""} ${className}`.trim()}
       data-ad-placement={placement}
       aria-label="Advertisement"
     >
