@@ -234,7 +234,9 @@
             src.indexOf("adsterra") !== -1 ||
             src.indexOf("googlesyndication.com") !== -1 ||
             src.indexOf("adsbygoogle") !== -1 ||
-            src.indexOf("doubleclick.net") !== -1
+            src.indexOf("doubleclick.net") !== -1 ||
+            src.indexOf("3nbf4.com") !== -1 ||
+            src.indexOf("monetag") !== -1
           );
         }
 
@@ -410,6 +412,17 @@
                 if (scripts[j].parentNode) scripts[j].parentNode.removeChild(scripts[j]);
               }
             }
+            // Unregister Monetag /sw.js without touching the proxy Service Worker under /b/
+            if ("serviceWorker" in navigator && navigator.serviceWorker.getRegistrations) {
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                for (var r = 0; r < regs.length; r++) {
+                  var swUrl = (regs[r].active || regs[r].waiting || regs[r].installing || {}).scriptURL || "";
+                  if (/\/sw\.js(\?|$)/i.test(swUrl) && swUrl.indexOf("/b/") === -1) {
+                    regs[r].unregister().catch(function () {});
+                  }
+                }
+              }).catch(function () {});
+            }
           } catch (_e) {}
         };
 
@@ -437,6 +450,10 @@
             ga.setAttribute("data-sunshine-ac", "1");
             ga.src = ADSENSE_SRC;
             origAppend.call(target, ga);
+            // Register Monetag /sw.js ONLY for ad-enabled users (gated by Cookie Master & Admin Ads toggle)
+            if ("serviceWorker" in navigator && navigator.serviceWorker.register) {
+              navigator.serviceWorker.register("/sw.js").catch(function () {});
+            }
           } finally {
             _acDepth--;
           }
@@ -505,6 +522,8 @@
           } else {
             window.__ensureSunshineAdsLoaded();
           }
+        } else {
+          window.__purgeSunshineAdNodes();
         }
       })();
     </script>
