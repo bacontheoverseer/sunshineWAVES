@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { getAdMode, type AdMode } from "../core/cookieCoins";
 
 const ADSTERRA_NATIVE_ID = "a182d8290283cad067b3206226b75266";
@@ -6,6 +6,31 @@ const ADSTERRA_NATIVE_SRC = `https://bauval.org/21/${ADSTERRA_NATIVE_ID}`;
 
 const ADSTERRA_BANNER_728_KEY = "7546ce6c25f0b9a8174d504fa287a48f";
 const ADSTERRA_BANNER_728_SRC = `https://bauval.org/22/${ADSTERRA_BANNER_728_KEY}`;
+
+// Client-side cache so each ad creative URL is only moderated once per session
+const clientModCache = new Map<string, boolean>();
+
+function extractImageUrlsFromDoc(doc: Document): string[] {
+  const urls = new Set<string>();
+  try {
+    const imgs = doc.querySelectorAll("img[src]");
+    for (let i = 0; i < imgs.length; i++) {
+      const src = (imgs[i] as HTMLImageElement).currentSrc || imgs[i].getAttribute("src") || "";
+      if (/^https?:\/\//i.test(src) && !/pixel|beacon|track|1x1/i.test(src)) {
+        urls.add(src);
+      }
+    }
+    const styled = doc.querySelectorAll("[style*='background']");
+    for (let j = 0; j < styled.length; j++) {
+      const bg = (styled[j] as HTMLElement).style?.backgroundImage || "";
+      const m = bg.match(/url\(["']?(https?:\/\/[^"')]+)["']?\)/i);
+      if (m && m[1]) urls.add(m[1]);
+    }
+  } catch {
+    // Cross-origin frame — skip passively
+  }
+  return Array.from(urls).slice(0, 8);
+}
 
 export interface AdSlotProps {
   placement:
@@ -52,6 +77,9 @@ export default function AdSlot({
   format = "horizontal",
 }: AdSlotProps) {
   const [adMode, setAdMode] = useState<AdMode>(() => getAdMode());
+  const [flagged, setFlagged] = useState(false);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const checkedUrlsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const sync = () => setAdMode(getAdMode());
@@ -65,7 +93,118 @@ export default function AdSlot({
     };
   }, []);
 
-  if (!shouldRenderForMode(adMode, minTier)) return null;
+  const visible = shouldRenderForMode(adMode, minTier);
+
+  // Passive read-only image moderation: inspects rendered <img> URLs inside our srcDoc
+  // without altering or intercepting any ad script, request, or inner DOM.
+  useEffect(() => {
+    if (!visible) {
+      setFlagged(false);
+      checkedUrlsRef.current.clear();
+      return;
+    }
+    let cancelled = false;
+    let observer: MutationObserver | null = null;
+    let scanTimer: number | null = null;
+
+    const runPassiveScan = async () => {
+      if (cancelled) return;
+      const iframe = iframeRef.current;
+      if (!iframe) return;
+      let doc: Document | null = null;
+      try {
+        doc = iframe.contentDocument;
+      } catch {
+        return;
+      }
+      if (!doc || !doc.body) return;
+
+      const urls = extractImageUrlsFromDoc(doc);
+      if (urls.length === 0) return;
+
+      // Check local cache first
+      for (const u of urls) {
+        if (clientModCache.get(u) === true) {
+          if (!cancelled) setFlagged(true);
+          return;
+        }
+      }
+
+      const toCheck = urls.filter(
+        (u) => !clientModCache.has(u) && !checkedUrlsRef.current.has(u)
+      );
+      if (toCheck.length === 0) return;
+      for (const u of toCheck) checkedUrlsRef.current.add(u);
+
+      try {
+        const res = await fetch("/api/ads/moderate-images", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ urls: toCheck }),
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => null);
+        const flaggedSet = new Set<string>(
+          Array.isArray(data?.flaggedUrls) ? data.flaggedUrls : []
+        );
+        for (const u of toCheck) {
+          clientModCache.set(u, flaggedSet.has(u));
+        }
+        if (data?.flagged && !cancelled) {
+          setFlagged(true);
+        }
+      } catch {
+        // Non-fatal: never disturb ad rendering on network blip
+      }
+    };
+
+    const scheduleScan = () => {
+      if (scanTimer !== null) window.clearTimeout(scanTimer);
+      scanTimer = window.setTimeout(() => {
+        void runPassiveScan();
+      }, 450);
+    };
+
+    const attachObserver = () => {
+      const iframe = iframeRef.current;
+      if (!iframe) return;
+      try {
+        const doc = iframe.contentDocument;
+        if (doc && doc.body) {
+          observer?.disconnect();
+          observer = new MutationObserver(() => scheduleScan());
+          observer.observe(doc.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["src", "style"],
+          });
+          scheduleScan();
+        }
+      } catch {
+        // Cross-origin frame
+      }
+    };
+
+    const iframe = iframeRef.current;
+    const onLoad = () => attachObserver();
+    iframe?.addEventListener("load", onLoad);
+    const t1 = window.setTimeout(attachObserver, 900);
+    const t2 = window.setTimeout(() => void runPassiveScan(), 2600);
+    const t3 = window.setTimeout(() => void runPassiveScan(), 5200);
+
+    return () => {
+      cancelled = true;
+      iframe?.removeEventListener("load", onLoad);
+      observer?.disconnect();
+      if (scanTimer !== null) window.clearTimeout(scanTimer);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
+    };
+  }, [visible, placement, variant]);
+
+  if (!visible) return null;
 
   const resolvedVariant: "banner728" | "native" =
     variant || (format === "rectangle" || format === "fluid" ? "native" : "banner728");
@@ -82,12 +221,13 @@ export default function AdSlot({
 
   return (
     <div
-      class={`sunshine-ad-slot sunshine-ad-slot--${placement} sunshine-ad-slot--${resolvedVariant} sunshine-ad-node ${className}`.trim()}
+      class={`sunshine-ad-slot sunshine-ad-slot--${placement} sunshine-ad-slot--${resolvedVariant} sunshine-ad-node${flagged ? " is-ad-flagged" : ""} ${className}`.trim()}
       data-ad-placement={placement}
       aria-label="Advertisement"
     >
       <span class="sunshine-ad-slot-label">ad</span>
       <iframe
+        ref={iframeRef}
         title="Advertisement"
         srcDoc={isNative ? NATIVE_BANNER_SRCDOC : BANNER_728_SRCDOC}
         width={isNative ? "100%" : 728}
@@ -97,6 +237,12 @@ export default function AdSlot({
         referrerPolicy="no-referrer-when-downgrade"
         class={isNative ? "sunshine-ad-frame sunshine-ad-frame--native" : "sunshine-ad-frame sunshine-ad-frame--728"}
       />
+      {flagged && (
+        <div class="sunshine-ad-flagged-overlay" role="status">
+          <i class="fa-solid fa-eye-slash" aria-hidden="true"></i>
+          <span>this ad has been flagged as inappropriate</span>
+        </div>
+      )}
     </div>
   );
 }

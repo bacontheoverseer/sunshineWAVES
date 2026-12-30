@@ -5247,6 +5247,37 @@ html.sunshine-ads-reduced .sunshine-ad-slot {
   width: 100%;
 }
 
+.sunshine-ad-slot.is-ad-flagged .sunshine-ad-frame {
+  filter: blur(22px) brightness(0.42);
+  transform: scale(1.06);
+  transition: filter 0.2s ease;
+}
+
+.sunshine-ad-flagged-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: rgba(10, 12, 20, 0.58);
+  backdrop-filter: blur(6px);
+  color: rgba(248, 250, 252, 0.92);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: center;
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+.sunshine-ad-flagged-overlay i {
+  color: #facc15;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
 .sunshine-ad-slot--games-top,
 .sunshine-ad-slot--games-bottom {
   margin: 0 0 14px;

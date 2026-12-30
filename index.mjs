@@ -11317,6 +11317,136 @@ async function moderateImageWithOpenAI(dataUrl) {
   return { blocked: false, flagged: false };
 }
 
+const adImageModCache = new Map(); // url -> { flagged: boolean, category: string, expiresAt: number }
+const AD_IMAGE_MOD_TTL_MS = 6 * 60 * 60 * 1000;
+const AD_IMAGE_MOD_INFLIGHT = new Map();
+const AD_HTTP_URL_RE = new RegExp("^https?://", "i");
+
+async function moderateAdImageUrlWithOpenAI(rawUrl) {
+  const cleanUrl = String(rawUrl || "").trim();
+  if (!cleanUrl || !AD_HTTP_URL_RE.test(cleanUrl) || cleanUrl.length > 1200) {
+    return { flagged: false, category: "" };
+  }
+  const now = Date.now();
+  const cached = adImageModCache.get(cleanUrl);
+  if (cached && cached.expiresAt > now) {
+    return { flagged: cached.flagged, category: cached.category };
+  }
+  if (!isOpenAIModerationConfigured()) {
+    return { flagged: false, category: "" };
+  }
+  if (AD_IMAGE_MOD_INFLIGHT.has(cleanUrl)) {
+    return AD_IMAGE_MOD_INFLIGHT.get(cleanUrl);
+  }
+
+  const promise = (async () => {
+    try {
+      const validated = await validatePublicHttpUrl(cleanUrl);
+      if (!validated) return { flagged: false, category: "" };
+
+      const callMod = async (imageUrlPayload) => {
+        const response = await fetch("https://api.openai.com/v1/moderations", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer " + OPENAI_MODERATION_API_KEY,
+          },
+          body: JSON.stringify({
+            model: "omni-moderation-latest",
+            input: [{ type: "image_url", image_url: { url: imageUrlPayload } }],
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!response.ok) return null;
+        return response.json();
+      };
+
+      let data = await callMod(validated.href);
+      if (!data) {
+        try {
+          const imgRes = await fetch(validated.href, {
+            headers: { "User-Agent": "Mozilla/5.0" },
+            signal: AbortSignal.timeout(6000),
+          });
+          const ct = String(imgRes.headers.get("content-type") || "").toLowerCase();
+          if (imgRes.ok && ct.startsWith("image/")) {
+            const arr = await imgRes.arrayBuffer();
+            if (arr.byteLength > 0 && arr.byteLength <= 2 * 1024 * 1024) {
+              const mime = ct.split(";")[0] || "image/jpeg";
+              const b64 = Buffer.from(arr).toString("base64");
+              data = await callMod("data:" + mime + ";base64," + b64);
+            }
+          }
+        } catch {}
+      }
+
+      const result = data?.results?.[0];
+      let flagged = false;
+      let category = "";
+      if (result?.categories) {
+        const cats = result.categories || {};
+        const scores = result.category_scores || {};
+        if (
+          cats["sexual"] === true ||
+          cats["sexual/minors"] === true ||
+          cats["violence/graphic"] === true ||
+          cats["self-harm"] === true ||
+          (typeof scores["sexual"] === "number" && scores["sexual"] >= 0.18) ||
+          (typeof scores["sexual/minors"] === "number" && scores["sexual/minors"] >= 0.05) ||
+          (typeof scores["violence/graphic"] === "number" && scores["violence/graphic"] >= 0.35) ||
+          (typeof scores["self-harm"] === "number" && scores["self-harm"] >= 0.35)
+        ) {
+          flagged = true;
+          category =
+            (typeof scores["sexual"] === "number" && scores["sexual"] >= 0.18) || cats["sexual"]
+              ? "sexual"
+              : "inappropriate";
+        }
+      }
+      if (adImageModCache.size > 2000) {
+        const firstKey = adImageModCache.keys().next().value;
+        if (firstKey) adImageModCache.delete(firstKey);
+      }
+      adImageModCache.set(cleanUrl, { flagged, category, expiresAt: Date.now() + AD_IMAGE_MOD_TTL_MS });
+      return { flagged, category };
+    } catch {
+      return { flagged: false, category: "" };
+    } finally {
+      AD_IMAGE_MOD_INFLIGHT.delete(cleanUrl);
+    }
+  })();
+
+  AD_IMAGE_MOD_INFLIGHT.set(cleanUrl, promise);
+  return promise;
+}
+
+app.post("/api/ads/moderate-images", async (req, res) => {
+  try {
+    const rawUrls = Array.isArray(req.body?.urls) ? req.body.urls : [];
+    const uniqueUrls = Array.from(
+      new Set(
+        rawUrls
+          .map((u) => String(u || "").trim())
+          .filter((u) => AD_HTTP_URL_RE.test(u) && u.length <= 1200)
+      )
+    ).slice(0, 8);
+    if (uniqueUrls.length === 0 || !isOpenAIModerationConfigured()) {
+      return res.json({ success: true, flagged: false, flaggedUrls: [] });
+    }
+    const checks = await Promise.all(
+      uniqueUrls.map(async (url) => ({ url, ...(await moderateAdImageUrlWithOpenAI(url)) }))
+    );
+    const flaggedUrls = checks.filter((c) => c.flagged).map((c) => c.url);
+    return res.json({
+      success: true,
+      flagged: flaggedUrls.length > 0,
+      flaggedUrls,
+    });
+  } catch {
+    return res.json({ success: true, flagged: false, flaggedUrls: [] });
+  }
+});
+
 app.post("/api/chat/upload-image", async (req, res) => {
   ensureChatMetaLoaded();
   try {
