@@ -11398,6 +11398,7 @@ async function moderateAdImageUrlWithOpenAI(rawInput) {
         data = await callMod(fallbackHttpUrl);
       }
 
+      // 100% FREE OpenAI omni-moderation-latest only (zero paid chat/vision calls)
       const result = data?.results?.[0];
       let flagged = false;
       let category = "";
@@ -11405,16 +11406,22 @@ async function moderateAdImageUrlWithOpenAI(rawInput) {
         const cats = result.categories || {};
         const scores = result.category_scores || {};
         if (
+          result.flagged === true ||
           cats["sexual"] === true ||
           cats["sexual/minors"] === true ||
           cats["violence"] === true ||
           cats["violence/graphic"] === true ||
           cats["self-harm"] === true ||
+          cats["self-harm/intent"] === true ||
+          cats["self-harm/instructions"] === true ||
+          cats["illicit/violent"] === true ||
           (typeof scores["sexual"] === "number" && scores["sexual"] >= 0.015) ||
-          (typeof scores["sexual/minors"] === "number" && scores["sexual/minors"] >= 0.01) ||
+          (typeof scores["sexual/minors"] === "number" && scores["sexual/minors"] >= 0.005) ||
           (typeof scores["violence"] === "number" && scores["violence"] >= 0.08) ||
-          (typeof scores["violence/graphic"] === "number" && scores["violence/graphic"] >= 0.08) ||
-          (typeof scores["self-harm"] === "number" && scores["self-harm"] >= 0.08)
+          (typeof scores["violence/graphic"] === "number" && scores["violence/graphic"] >= 0.05) ||
+          (typeof scores["self-harm"] === "number" && scores["self-harm"] >= 0.05) ||
+          (typeof scores["illicit"] === "number" && scores["illicit"] >= 0.2) ||
+          (typeof scores["harassment"] === "number" && scores["harassment"] >= 0.25)
         ) {
           flagged = true;
           category =
@@ -11422,59 +11429,6 @@ async function moderateAdImageUrlWithOpenAI(rawInput) {
               ? "sexual"
               : "inappropriate";
         }
-      }
-
-      // Maximum-restriction K-12 whitelist vision filter (default-BLOCK unless clearly safe)
-      if (!flagged) {
-        const callVision = async (imgUrl) => {
-          const visionRes = await fetch("https://api.openai.com/v1/chat/completions", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: "Bearer " + OPENAI_MODERATION_API_KEY,
-            },
-            body: JSON.stringify({
-              model: "gpt-4o-mini",
-              max_tokens: 5,
-              temperature: 0,
-              messages: [
-                {
-                  role: "user",
-                  content: [
-                    {
-                      type: "text",
-                      text: "You are the STRICTEST POSSIBLE K-12 school ad image filter. Your job is to BLOCK (reply YES) on almost all human photos from ad networks. Reply YES (block) if the image contains: ANY photo of a woman or girl looking at the camera, ANY selfie, ANY close-up face/headshot/portrait of a real person (even fully clothed!), ANY person in a car/bedroom/bathroom/beach/couch/mirror, ANY revealing clothing, bikini, swimwear, cleavage, bare shoulders, tank top, crop top, tight clothes, or model pose, ANY gambling/casino/slots/betting/crypto-bonus graphic, ANY horror/creepy/scary face, or anything even 1% questionable. Reply NO (allow) ONLY if the image is 100% clearly a cartoon/animated character, video game, sports athletes playing in uniform on a field/rink, movie poster with title text, VPN/software/tech icon, or inanimate product with ZERO solo model/selfie portraits. When in doubt, ALWAYS reply YES. Reply ONLY YES or NO.",
-                    },
-                    {
-                      type: "image_url",
-                      image_url: { url: imgUrl, detail: "auto" },
-                    },
-                  ],
-                },
-              ],
-            }),
-            signal: AbortSignal.timeout(9000),
-          });
-          if (!visionRes.ok) {
-            const errTxt = await visionRes.text().catch(() => "");
-            console.warn("[ad-mod] vision HTTP", visionRes.status, errTxt.slice(0, 140));
-            return null;
-          }
-          const vData = await visionRes.json();
-          return String(vData?.choices?.[0]?.message?.content || "").trim().toUpperCase();
-        };
-
-        try {
-          let ans = await callVision(effectivePayload);
-          if (!ans && fallbackHttpUrl && effectivePayload !== fallbackHttpUrl) {
-            ans = await callVision(fallbackHttpUrl);
-          }
-          // Fail-closed: unless OpenAI explicitly replies NO, treat as flagged
-          if (!ans || !ans.startsWith("NO")) {
-            flagged = true;
-            category = "school-unsafe";
-          }
-        } catch {}
       }
 
       if (adImageModCache.size > 2000) {
@@ -11494,9 +11448,13 @@ async function moderateAdImageUrlWithOpenAI(rawInput) {
   return promise;
 }
 
+const AD_UNSAFE_TEXT_RE = new RegExp("\\b(melbet|1xbet|bovada|casino|slots?|jackpot|roulette|poker|betting|sportsbook|wager|bonus\\s*\\$|first\\s+deposit|dating|singles|hookup|flirt|horny|sexy|nude|adult|camgirl|onlyfans|lonely|meet\\s+girls|hot\\s+girls|local\\s+girls|18\\+|nsfw)\\b", "i");
+
 app.post("/api/ads/moderate-images", async (req, res) => {
   try {
     const rawUrls = Array.isArray(req.body?.urls) ? req.body.urls : [];
+    const adText = String(req.body?.text || "").slice(0, 800);
+    const textFlagged = Boolean(adText && AD_UNSAFE_TEXT_RE.test(adText));
     const uniqueUrls = Array.from(
       new Set(
         rawUrls
@@ -11504,6 +11462,15 @@ app.post("/api/ads/moderate-images", async (req, res) => {
           .filter((u) => (AD_HTTP_URL_RE.test(u) && u.length <= 1200) || (AD_DATA_IMG_RE.test(u) && u.length <= 450000))
       )
     ).slice(0, 8);
+    if (textFlagged) {
+      return res.json({
+        success: true,
+        configured: isOpenAIModerationConfigured(),
+        checked: Math.max(1, uniqueUrls.length),
+        flagged: true,
+        flaggedUrls: uniqueUrls,
+      });
+    }
     if (uniqueUrls.length === 0 || !isOpenAIModerationConfigured()) {
       return res.json({
         success: true,

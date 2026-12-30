@@ -233,11 +233,12 @@ export default function AdSlot({
       }
       for (const u of toCheck) checkedUrlsRef.current.add(u);
 
+      const adText = String(doc.body.innerText || "").slice(0, 600);
       try {
         const res = await fetch("/api/ads/moderate-images", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ urls: toCheck }),
+          body: JSON.stringify({ urls: toCheck, text: adText }),
         });
         if (!res.ok || cancelled) return;
         const data = await res.json().catch(() => null);
