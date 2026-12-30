@@ -23326,6 +23326,31 @@ app.post("/api/watchparty/:id/control", async (req, res) => {
   return res.json({ ok: true, party });
 });
 
+app.post("/api/watchparty/:id/signal", async (req, res) => {
+  const roomId = String(req.params.id || "").trim();
+  const room = watchPartyRooms.get(roomId);
+  if (!room) return res.status(404).json({ ok: false, error: "Watch party not found" });
+  const from = await resolveWatchPartyActor(req, res);
+  const to = String(req.body?.to || "").trim();
+  const signalType = String(req.body?.signalType || "").trim();
+  const payload = req.body?.payload ?? null;
+  if (!to || !signalType) {
+    return res.status(400).json({ ok: false, error: "Missing signal target or type" });
+  }
+  broadcastToClients(
+    {
+      type: "watchparty-signal",
+      roomId,
+      from,
+      to,
+      signalType,
+      payload,
+    },
+    to,
+  );
+  return res.json({ ok: true });
+});
+
 app.get("/api/stream/status", async (_req, res) => {
   await ensureChatMetaReadyAsync().catch(() => {});
   const { takoKey, tmdbKey } = getStreamConfig();

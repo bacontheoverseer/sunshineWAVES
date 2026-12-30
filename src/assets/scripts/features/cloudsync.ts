@@ -694,7 +694,47 @@ export class CloudSync {
     const originalSetItem = localStorage.setItem;
     const self = this;
     localStorage.setItem = function (key: string, value: string): void {
-      originalSetItem.call(localStorage, key, value);
+      try {
+        originalSetItem.call(localStorage, key, value);
+      } catch (err) {
+        // Automatically reclaim expendable cache space on QuotaExceededError so signup/login never fail
+        const isQuota =
+          err instanceof DOMException &&
+          (err.name === "QuotaExceededError" || err.code === 22 || err.code === 1014);
+        if (isQuota) {
+          const PROTECTED = new Set([
+            "auth_token",
+            "auth_user",
+            "cloudsync_token",
+            "cookie_master_status_v1",
+            "sunshine_ad_free_until",
+            "sunshine_server_ads_override",
+            "cookie_device_storage_token_v1",
+            "cookie_locked_guest_id_v1",
+            "sunshine-sync-meta",
+            key,
+          ]);
+          const expendable: Array<{ k: string; len: number }> = [];
+          try {
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i);
+              if (!k || PROTECTED.has(k)) continue;
+              const v = localStorage.getItem(k) || "";
+              expendable.push({ k, len: v.length });
+            }
+            expendable.sort((a, b) => b.len - a.len);
+            for (const item of expendable.slice(0, 8)) {
+              try {
+                localStorage.removeItem(item.k);
+              } catch {}
+              try {
+                originalSetItem.call(localStorage, key, value);
+                break;
+              } catch {}
+            }
+          } catch {}
+        }
+      }
       if (!SKIP_KEYS.has(key)) {
         self._dirtyKeys.set(key, value);
         self.markDirty();
