@@ -1641,6 +1641,21 @@ app.use(
   }),
 );
 
+app.get("/sw.js", (_req, res) => {
+  const candidates = [
+    path.join(__dirname, "sw.js"),
+    path.join(publicPath, "sw.js"),
+    path.join(srcPath, "sw.js"),
+  ];
+  const fp = candidates.find((p) => fs.existsSync(p));
+  if (!fp) return res.status(404).end();
+  res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+  res.setHeader("Service-Worker-Allowed", "/");
+  res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  return res.sendFile(fp);
+});
+
 if (CACHING_ENABLED) {
   app.use("/bmux/", cachedStatic(baremuxPath, IMMUTABLE_CC));
   app.use("/epoxy/", cachedStatic(epoxyPath, IMMUTABLE_CC));
