@@ -1,10 +1,20 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { getAdMode, type AdMode } from "../core/cookieCoins";
 
-const ADSENSE_CLIENT = "ca-pub-9025660879339084";
+/**
+ * Optional Adsterra Display Banner keys (from Adsterra dashboard -> Add Unit -> Banner).
+ * Leave empty to avoid rendering blank placeholder boxes; Adsterra Social Bar + Popunder
+ * and Monetag MultiTag still run automatically on Homepage, Games, and Chatroom.
+ */
+const ADSTERRA_BANNER_CONFIG: Record<
+  string,
+  { key: string; width: number; height: number } | undefined
+> = {
+  // e.g. leaderboard: { key: "YOUR_ADSTERRA_728x90_KEY", width: 728, height: 90 },
+  // e.g. rectangle: { key: "YOUR_ADSTERRA_300x250_KEY", width: 300, height: 250 },
+};
 
 export interface AdSlotProps {
-  /** Placement identifier for styling / key uniqueness */
   placement:
     | "games-top"
     | "games-infeed"
@@ -13,11 +23,8 @@ export interface AdSlotProps {
     | "chat-sidebar"
     | "chat-infeed"
     | "chat-bottom";
-  /** Minimum tier required to render this slot (defaults to "full" — non-Cookie Master users) */
   minTier?: "full" | "reduced";
-  /** Optional extra CSS class */
   className?: string;
-  /** Optional format hint for AdSense */
   format?: "auto" | "horizontal" | "rectangle" | "fluid";
 }
 
@@ -34,8 +41,6 @@ export default function AdSlot({
   format = "auto",
 }: AdSlotProps) {
   const [adMode, setAdMode] = useState<AdMode>(() => getAdMode());
-  const insRef = useRef<HTMLModElement | null>(null);
-  const pushedRef = useRef(false);
 
   useEffect(() => {
     const sync = () => setAdMode(getAdMode());
@@ -50,44 +55,15 @@ export default function AdSlot({
   }, []);
 
   const visible = shouldRenderForMode(adMode, minTier);
+  const bannerCfg =
+    format === "rectangle"
+      ? ADSTERRA_BANNER_CONFIG.rectangle
+      : ADSTERRA_BANNER_CONFIG.leaderboard;
 
-  useEffect(() => {
-    if (!visible) {
-      pushedRef.current = false;
-      return;
-    }
-    let cancelled = false;
-    const tryPush = () => {
-      if (cancelled || pushedRef.current) return;
-      const el = insRef.current;
-      if (!el) return;
-      if (el.getAttribute("data-adsbygoogle-status")) {
-        pushedRef.current = true;
-        return;
-      }
-      try {
-        const w = window as unknown as {
-          adsbygoogle?: unknown[];
-          __ensureSunshineAdsLoaded?: () => void;
-        };
-        w.__ensureSunshineAdsLoaded?.();
-        w.adsbygoogle = w.adsbygoogle || [];
-        w.adsbygoogle.push({});
-        pushedRef.current = true;
-      } catch {
-        // AdSense script may still be initializing; retry once shortly
-      }
-    };
-    const t1 = window.setTimeout(tryPush, 120);
-    const t2 = window.setTimeout(tryPush, 1200);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-    };
-  }, [visible, placement]);
+  // Never render empty dark boxes when no Adsterra Display Banner key is configured
+  if (!visible || !bannerCfg?.key) return null;
 
-  if (!visible) return null;
+  const srcDoc = `<!doctype html><html><body style="margin:0;padding:0;overflow:hidden;display:flex;justify-content:center;align-items:center;background:transparent;"><script>atOptions={'key':'${bannerCfg.key}','format':'iframe','height':${bannerCfg.height},'width':${bannerCfg.width},'params':{}};</script><script src="https://www.highperformanceformat.com/${bannerCfg.key}/invoke.js"></script></body></html>`;
 
   return (
     <div
@@ -96,13 +72,14 @@ export default function AdSlot({
       aria-label="Advertisement"
     >
       <span class="sunshine-ad-slot-label">ad</span>
-      <ins
-        ref={insRef}
-        class="adsbygoogle sunshine-ad-ins"
-        style={{ display: "block" }}
-        data-ad-client={ADSENSE_CLIENT}
-        data-ad-format={format}
-        data-full-width-responsive="true"
+      <iframe
+        title="Advertisement"
+        srcDoc={srcDoc}
+        width={bannerCfg.width}
+        height={bannerCfg.height}
+        scrolling="no"
+        frameBorder="0"
+        style={{ border: 0, overflow: "hidden", maxWidth: "100%", display: "block" }}
       />
     </div>
   );

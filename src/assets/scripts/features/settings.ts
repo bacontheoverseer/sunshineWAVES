@@ -130,8 +130,14 @@ function _initSettings(): void {
   const EXPORT_SKIP_LOCAL_KEYS = new Set([
     "auth_user",
     "auth_token",
+    "cloudsync_token",
     "sunshine-sync-meta",
     "cookie_claimed_grant_ids_v1",
+    "cookie_master_status_v1",
+    "sunshine_ad_free_until",
+    "sunshine_server_ads_override",
+    "cookie_device_storage_token_v1",
+    "cookie_locked_guest_id_v1",
   ]);
 
   window.sunshineExportAllData = async function (): Promise<MasterExport> {
@@ -246,12 +252,27 @@ function _initSettings(): void {
           : NaN;
       const preRestoreCoinsAt = Number(localStorage.getItem("cookie_coins_updated_at_v1") || 0) || 0;
 
-      localStorage.clear();
+      // Never call localStorage.clear() during cloud restore (it temporarily deletes auth_token/auth_user and logs out other tabs)
+      const incomingKeys = new Set(Object.keys(importedData.localStorage));
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && !EXPORT_SKIP_LOCAL_KEYS.has(k) && !incomingKeys.has(k)) {
+          keysToRemove.push(k);
+        }
+      }
+      for (const k of keysToRemove) {
+        try {
+          localStorage.removeItem(k);
+        } catch {}
+      }
       for (const [sessionKey, sessionValue] of Object.entries(
         preservedSessionKeys,
       )) {
         try {
-          localStorage.setItem(sessionKey, sessionValue);
+          if (localStorage.getItem(sessionKey) !== sessionValue) {
+            localStorage.setItem(sessionKey, sessionValue);
+          }
         } catch {}
       }
       const totalKeys = Object.keys(importedData.localStorage).length;
@@ -490,10 +511,24 @@ function _initSettings(): void {
               const v = localStorage.getItem(k);
               if (v !== null) preservedAuth[k] = v;
             }
-            localStorage.clear();
+            const incomingManualKeys = new Set(Object.keys(importedData.localStorage));
+            const manualRemove: string[] = [];
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i);
+              if (k && !EXPORT_SKIP_LOCAL_KEYS.has(k) && !incomingManualKeys.has(k)) {
+                manualRemove.push(k);
+              }
+            }
+            for (const k of manualRemove) {
+              try {
+                localStorage.removeItem(k);
+              } catch {}
+            }
             for (const [k, v] of Object.entries(preservedAuth)) {
               try {
-                localStorage.setItem(k, v);
+                if (localStorage.getItem(k) !== v) {
+                  localStorage.setItem(k, v);
+                }
               } catch {}
             }
             for (const [key, value] of Object.entries(

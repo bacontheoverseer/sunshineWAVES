@@ -169,7 +169,6 @@
     <link rel="preload" href="https://fonts.googleapis.com/css2?family=Lexend:wght@100..900&display=swap" as="style" onload="this.onload=null;this.rel='stylesheet';" />
     <noscript><link href="https://fonts.googleapis.com/css2?family=Lexend:wght@100..900&display=swap" rel="stylesheet" /></noscript>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css" />
-    <meta name="google-adsense-account" content="ca-pub-9025660879339084" />
     <script defer data-cookieconsent="ignore" src="/b/all.js"></script>
     <script type="module" data-cookieconsent="ignore" src="/assets/scripts/entry.tsx"></script>
     <script>
@@ -219,7 +218,7 @@
         syncAdFreeCookie(_initMode !== "full");
         window.__isSunshineHomepage = function () {
           var mode = getAdMode();
-          if (mode !== "full") return false;
+          if (mode === "none") return false;
           if (typeof _revealed !== "undefined" && !_revealed) return false;
           var body = document.body;
           if (!body) return false;
@@ -232,23 +231,20 @@
 
         var ADSTERRA_SOCIAL_BAR_SRC = "https://bauval.org/14/a45af27fe849b80241ceca40be5e5a06";
         var ADSTERRA_POPUNDER_SRC = "https://abscloud.org/1/1dd7cb0f3619d7fddfc8360493a269d6";
-        var ADSENSE_SRC = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-9025660879339084";
         var MONETAG_TAG_SRC = "https://quge5.com/88/tag.min.js";
         var MONETAG_ZONE = "329783";
 
         var _acDepth = 0;
         var _wrappedListeners = new WeakMap();
         var _adsInjected = false;
-        var _adsenseInjected = false;
+        var _socialBarInjected = false;
         var _aggressiveAdsInjected = false;
 
         function isAggressiveAdScriptUrl(rawSrc) {
           if (!rawSrc) return false;
           var src = String(rawSrc).toLowerCase();
           return (
-            src.indexOf("bauval.org") !== -1 ||
             src.indexOf("abscloud.org") !== -1 ||
-            src.indexOf("adsterra") !== -1 ||
             src.indexOf("3nbf4.com") !== -1 ||
             src.indexOf("quge5.com") !== -1 ||
             src.indexOf("monetag") !== -1
@@ -260,9 +256,9 @@
           var src = String(rawSrc).toLowerCase();
           return (
             isAggressiveAdScriptUrl(src) ||
-            src.indexOf("googlesyndication.com") !== -1 ||
-            src.indexOf("adsbygoogle") !== -1 ||
-            src.indexOf("doubleclick.net") !== -1
+            src.indexOf("bauval.org") !== -1 ||
+            src.indexOf("adsterra") !== -1 ||
+            src.indexOf("highperformanceformat.com") !== -1
           );
         }
 
@@ -455,11 +451,11 @@
         window.__purgeSunshineAdNodes = function () {
           try {
             _adsInjected = false;
-            _adsenseInjected = false;
+            _socialBarInjected = false;
             _aggressiveAdsInjected = false;
             syncAdFreeCookie(true);
             var nodes = document.querySelectorAll(
-              ".sunshine-ad-node, script[data-sunshine-ac='1'], ins.adsbygoogle, .google-auto-placed, iframe[src*='googlesyndication'], iframe[src*='doubleclick'], iframe[src*='quge5.com'], iframe[src*='3nbf4.com'], iframe[src*='monetag'], div[id^='google_ads_iframe'], div[id^='aswift_']"
+              ".sunshine-ad-node, script[data-sunshine-ac='1'], iframe[src*='quge5.com'], iframe[src*='3nbf4.com'], iframe[src*='monetag'], iframe[src*='highperformanceformat']"
             );
             for (var i = 0; i < nodes.length; i++) {
               if (nodes[i] && nodes[i].parentNode) {
@@ -499,36 +495,33 @@
           _adsInjected = true;
           _acDepth++;
           try {
-            // AdSense runs in BOTH "reduced" (Cookie Master lighter ads) and "full" (standard users)
-            if (!_adsenseInjected && !document.querySelector("script[src*='adsbygoogle.js']")) {
-              _adsenseInjected = true;
-              var ga = document.createElement("script");
-              ga.async = true;
-              ga.crossOrigin = "anonymous";
-              ga.setAttribute("data-cookieconsent", "ignore");
-              ga.setAttribute("data-sunshine-ac", "1");
-              ga.src = ADSENSE_SRC;
-              origAppend.call(target, ga);
+            // Adsterra Social Bar runs in BOTH "reduced" (Cookie Master lighter ads) and "full" (standard users)
+            if (!_socialBarInjected && !document.querySelector("script[src*='bauval.org']")) {
+              _socialBarInjected = true;
+              var sb = document.createElement("script");
+              sb.setAttribute("data-cfasync", "false");
+              sb.setAttribute("data-cookieconsent", "ignore");
+              sb.setAttribute("data-sunshine-ac", "1");
+              sb.async = true;
+              sb.src = ADSTERRA_SOCIAL_BAR_SRC;
+              origAppend.call(target, sb);
             }
             if (mode === "reduced") {
-              // Cookie Master gets lighter ads only (AdSense) — strip popunders/Monetag/social bar
+              // Cookie Master gets lighter ads only (Adsterra Social Bar) — strip popunder & Monetag MultiTag/SW
               purgeAggressiveAdsOnly();
             } else {
-              // Non-Cookie Master (or Admin force_on) gets full ads: Adsterra + Monetag + AdSense
+              // Non-Cookie Master (or Admin force_on) gets full ads: Adsterra Social Bar + Popunder + Monetag MultiTag + SW
               syncAdFreeCookie(false);
               if (!_aggressiveAdsInjected) {
                 _aggressiveAdsInjected = true;
-                var adsterraUrls = [ADSTERRA_SOCIAL_BAR_SRC, ADSTERRA_POPUNDER_SRC];
-                for (var i = 0; i < adsterraUrls.length; i++) {
-                  var s = document.createElement("script");
-                  s.setAttribute("data-cfasync", "false");
-                  s.setAttribute("data-cookieconsent", "ignore");
-                  s.setAttribute("data-sunshine-ac", "1");
-                  s.setAttribute("data-sunshine-aggressive", "1");
-                  s.async = true;
-                  s.src = adsterraUrls[i];
-                  origAppend.call(target, s);
-                }
+                var pop = document.createElement("script");
+                pop.setAttribute("data-cfasync", "false");
+                pop.setAttribute("data-cookieconsent", "ignore");
+                pop.setAttribute("data-sunshine-ac", "1");
+                pop.setAttribute("data-sunshine-aggressive", "1");
+                pop.async = true;
+                pop.src = ADSTERRA_POPUNDER_SRC;
+                origAppend.call(target, pop);
                 if (!document.querySelector("script[src*='quge5.com']")) {
                   var mt = document.createElement("script");
                   mt.src = MONETAG_TAG_SRC;

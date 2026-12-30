@@ -429,8 +429,8 @@ export class CloudSync {
         fetchWithTimeout("/api/sync/meta", { cache: "no-store" }, 12000),
       ]);
 
-      // If localStorage held a stale/rotated token while the HttpOnly cookie is still valid, retry cookie-only once
-      if (authRes.status === 401 && localStorage.getItem("auth_token")) {
+      // If localStorage held a stale/rotated token while the HttpOnly cookie or IDB backup is still valid, retry before logging out
+      if (authRes.status === 401) {
         try {
           const cookieOnlyRes = await fetchWithTimeout(
             "/api/auth/me",
@@ -440,6 +440,26 @@ export class CloudSync {
           );
           if (cookieOnlyRes.ok) {
             authRes = cookieOnlyRes;
+          }
+        } catch {}
+      }
+      if (authRes.status === 401) {
+        try {
+          const backup = await readAuthSessionBackup();
+          const curTok = localStorage.getItem("auth_token") || "";
+          if (backup?.token && backup.token !== curTok) {
+            const backupRes = await fetchWithTimeout(
+              "/api/auth/me",
+              {
+                cache: "no-store",
+                headers: { "x-cloudsync-token": backup.token, Authorization: `Bearer ${backup.token}` },
+              },
+              10000,
+              true,
+            );
+            if (backupRes.ok) {
+              authRes = backupRes;
+            }
           }
         } catch {}
       }
@@ -637,10 +657,28 @@ export class CloudSync {
     p = (async () => {
       try {
         let res = await fetchWithTimeout("/api/auth/me", { cache: "no-store" }, 12000);
-        if (res.status === 401 && localStorage.getItem("auth_token")) {
+        if (res.status === 401) {
           try {
             const cookieOnly = await fetchWithTimeout("/api/auth/me", { cache: "no-store" }, 10000, true);
             if (cookieOnly.ok) res = cookieOnly;
+          } catch {}
+        }
+        if (res.status === 401) {
+          try {
+            const backup = await readAuthSessionBackup();
+            const curTok = localStorage.getItem("auth_token") || "";
+            if (backup?.token && backup.token !== curTok) {
+              const backupRes = await fetchWithTimeout(
+                "/api/auth/me",
+                {
+                  cache: "no-store",
+                  headers: { "x-cloudsync-token": backup.token, Authorization: `Bearer ${backup.token}` },
+                },
+                10000,
+                true,
+              );
+              if (backupRes.ok) res = backupRes;
+            }
           } catch {}
         }
         if (res.ok) {

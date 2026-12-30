@@ -6380,12 +6380,20 @@ function applyAccountStandingPenalty(username, { type, delta, reason, by }) {
 async function getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt = false } = {}) {
   ensureAccountMetaLoaded();
   const cookieToken = req.cookies?.token;
+  const rawCookieTokens = String(req.headers.cookie || "")
+    .split(";")
+    .map((p) => p.trim())
+    .filter((p) => p.startsWith("token="))
+    .map((p) => {
+      try { return decodeURIComponent(p.slice(6).trim()); } catch { return p.slice(6).trim(); }
+    })
+    .filter(Boolean);
   const headerToken = req.headers["x-cloudsync-token"] ||
     (req.headers.authorization?.startsWith("Bearer ")
       ? req.headers.authorization.slice(7).trim()
       : null);
   const queryToken = typeof req.query?.token === "string" ? req.query.token.trim() : null;
-  const candidateEntries = [headerToken, cookieToken, queryToken]
+  const candidateEntries = Array.from(new Set([headerToken, cookieToken, ...rawCookieTokens, queryToken]))
     .filter((t) => typeof t === "string" && t.trim().length > 0)
     .map((raw) => ({ raw, tokenHash: hashSessionToken(raw), claims: verifyCloudSyncJwt(raw) }))
     .filter(
@@ -6421,7 +6429,7 @@ async function getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt = false }
       if (String(row.username).toLowerCase() !== claimsLower) {
         continue;
       }
-      if (row.id === Number(claims.id) && Number(row.token_version || 1) !== Number(claims.v || 1)) {
+      if (row.id === Number(claims.id) && Number(row.token_version || 1) > Number(claims.v || 1)) {
         continue;
       }
       const authed = { id: Number(row.id), username: String(row.username), tokenVersion: Number(row.token_version || 1), tokenHash };

@@ -6834,12 +6834,6 @@ export default function ChatModal() {
             </div>
           )}
 
-          {/* Sidebar ad units for non-Cookie Master users */}
-          <div class="chat-sidebar-ads-wrap">
-            <AdSlot placement="chat-sidebar" format="rectangle" />
-            <AdSlot placement="chat-sidebar" format="horizontal" />
-          </div>
-
           {/* User profile footer (click to view your own profile) */}
           <div
             class="chat-sidebar-user"
