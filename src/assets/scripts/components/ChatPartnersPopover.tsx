@@ -35,10 +35,24 @@ export interface ChatPartnerDrawingCard {
   title?: string;
 }
 
+export interface ChatPartnerWatchPartyCard {
+  type: "watchparty";
+  roomId: string;
+  host: string;
+  mediaKind: "movie" | "tv" | "anime";
+  mediaId: number;
+  title: string;
+  cover?: string;
+  season?: number;
+  episode?: number;
+  audio?: "sub" | "dub";
+}
+
 export type ChatPartnerCardPayload =
   | ChatPartnerMusicCard
   | ChatPartnerEmbedCard
-  | ChatPartnerDrawingCard;
+  | ChatPartnerDrawingCard
+  | ChatPartnerWatchPartyCard;
 
 interface MusicTrackHit {
   id: string;
@@ -412,6 +426,55 @@ export function ChatPartnerCard({
     );
   }
 
+  if (card.type === "watchparty") {
+    const subLabel =
+      card.mediaKind === "tv"
+        ? `tv · S${card.season || 1} E${card.episode || 1}`
+        : card.mediaKind === "anime"
+          ? `anime · ep ${card.episode || 1} (${card.audio || "sub"})`
+          : "movie";
+    return (
+      <div class="chat-partner-card chat-partner-watchparty-card">
+        <div class="chat-wp-thumb">
+          {card.cover ? (
+            <img src={card.cover} alt={card.title} loading="lazy" decoding="async" />
+          ) : (
+            <div class="chat-wp-thumb-fb">
+              <i class="fa-solid fa-clapperboard"></i>
+            </div>
+          )}
+        </div>
+        <div class="chat-wp-info">
+          <div class="chat-wp-badge-row">
+            <span class="chat-wp-badge">
+              <i class="fa-solid fa-clapperboard"></i> watch party
+            </span>
+            <span class="chat-wp-sub">{subLabel}</span>
+          </div>
+          <div class="chat-wp-title" title={card.title}>
+            {card.title}
+          </div>
+          <div class="chat-wp-host">hosted by @{card.host}</div>
+          <button
+            type="button"
+            class="chat-wp-join-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              window.dispatchEvent(
+                new CustomEvent("openWatchParty", {
+                  detail: { roomId: card.roomId, card },
+                }),
+              );
+            }}
+          >
+            <i class="fa-solid fa-play"></i>
+            <span>join watch party</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return null;
 }
 
@@ -430,8 +493,94 @@ export default function ChatPartnersPopover({
   onClose: () => void;
   notifyToast: (msg: string, type?: "success" | "error" | "info") => void;
 }) {
-  const [tab, setTab] = useState<"music" | "embed" | "draw" | "apps">("music");
+  const [tab, setTab] = useState<"music" | "watchparty" | "embed" | "draw" | "apps">("music");
   const [sendingCard, setSendingCard] = useState(false);
+
+  // Watch Party picker state
+  const [wpKind, setWpKind] = useState<"movie" | "tv" | "anime">("movie");
+  const [wpQuery, setWpQuery] = useState("");
+  const [wpItems, setWpItems] = useState<Array<{ id: number; title: string; cover: string; year?: string | number | null }>>([]);
+  const [wpLoading, setWpLoading] = useState(false);
+  const [wpSelected, setWpSelected] = useState<{ id: number; title: string; cover: string } | null>(null);
+  const [wpSeason, setWpSeason] = useState(1);
+  const [wpEpisode, setWpEpisode] = useState(1);
+  const [wpAudio, setWpAudio] = useState<"sub" | "dub">("sub");
+
+  useEffect(() => {
+    if (tab !== "watchparty") return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setWpLoading(true);
+      try {
+        const q = wpQuery.trim();
+        const url =
+          wpKind === "anime"
+            ? `/api/stream/anime?sort=trending&page=1${q ? `&q=${encodeURIComponent(q)}` : ""}`
+            : `/api/stream/movies?type=${wpKind}&sort=trending&page=1${q ? `&q=${encodeURIComponent(q)}` : ""}`;
+        const r = await fetch(url);
+        const d = await r.json().catch(() => ({}));
+        if (!cancelled) {
+          setWpItems(Array.isArray(d?.items) ? d.items.slice(0, 18) : []);
+        }
+      } catch {
+        if (!cancelled) setWpItems([]);
+      } finally {
+        if (!cancelled) setWpLoading(false);
+      }
+    }, wpQuery.trim() ? 320 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tab, wpKind, wpQuery]);
+
+  const handleStartWatchParty = async () => {
+    if (!wpSelected || sendingCard) return;
+    setSendingCard(true);
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      try {
+        const tok = localStorage.getItem("auth_token") || localStorage.getItem("cloudsync_token") || "";
+        if (tok) headers["Authorization"] = `Bearer ${tok}`;
+      } catch {}
+      const r = await fetch("/api/watchparty/create", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          mediaKind: wpKind,
+          mediaId: wpSelected.id,
+          title: wpSelected.title,
+          cover: wpSelected.cover,
+          season: wpSeason,
+          episode: wpEpisode,
+          audio: wpAudio,
+        }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d?.ok || !d?.party) {
+        throw new Error(d?.error || "failed to create watch party");
+      }
+      const card: ChatPartnerWatchPartyCard = {
+        type: "watchparty",
+        roomId: d.party.id,
+        host: d.party.host,
+        mediaKind: wpKind,
+        mediaId: wpSelected.id,
+        title: wpSelected.title,
+        cover: wpSelected.cover,
+        season: wpSeason,
+        episode: wpEpisode,
+        audio: wpAudio,
+      };
+      await onSendPartnerCard(card);
+      onClose();
+      window.dispatchEvent(new CustomEvent("openWatchParty", { detail: { roomId: card.roomId, card } }));
+    } catch (e) {
+      notifyToast((e as Error)?.message || "could not start watch party", "error");
+    } finally {
+      setSendingCard(false);
+    }
+  };
   const [installedApps, setInstalledApps] = useState<string[]>(() => getInstalledAddonApps());
   const [, setAppsTick] = useState(0);
 
@@ -747,6 +896,14 @@ export default function ChatPartnersPopover({
           >
             <i class="fa-solid fa-music"></i>
             <span>music</span>
+          </button>
+          <button
+            type="button"
+            class={`chat-partners-tab${tab === "watchparty" ? " active" : ""}`}
+            onClick={() => setTab("watchparty")}
+          >
+            <i class="fa-solid fa-clapperboard"></i>
+            <span>watch party</span>
           </button>
           <button
             type="button"
@@ -1140,6 +1297,148 @@ export default function ChatPartnersPopover({
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {tab === "watchparty" && (
+        <div class="chat-partners-pane">
+          <div class="chat-wp-picker-kinds">
+            {(["movie", "tv", "anime"] as const).map((k) => (
+              <button
+                key={k}
+                type="button"
+                class={`chat-wp-kind-btn${wpKind === k ? " active" : ""}`}
+                onClick={() => {
+                  setWpKind(k);
+                  setWpSelected(null);
+                  setWpSeason(1);
+                  setWpEpisode(1);
+                }}
+              >
+                {k === "movie" ? "movies" : k === "tv" ? "tv shows" : "anime"}
+              </button>
+            ))}
+          </div>
+
+          <div class="chat-partners-search-row">
+            <i class="fa-solid fa-magnifying-glass" style={{ opacity: 0.55, fontSize: "13px" }}></i>
+            <input
+              type="text"
+              class="chat-partners-input"
+              placeholder={`search ${wpKind === "movie" ? "movies" : wpKind === "tv" ? "tv shows" : "anime"} to watch together...`}
+              value={wpQuery}
+              onInput={(e) => setWpQuery((e.target as HTMLInputElement).value)}
+            />
+          </div>
+
+          {wpSelected && (
+            <div class="chat-wp-selected-bar">
+              <div class="chat-wp-selected-meta">
+                <strong>{wpSelected.title}</strong>
+                {wpKind === "tv" && (
+                  <div class="chat-wp-ep-inputs">
+                    <label>
+                      S
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={wpSeason}
+                        onInput={(e) => setWpSeason(Math.max(1, Number((e.target as HTMLInputElement).value) || 1))}
+                      />
+                    </label>
+                    <label>
+                      E
+                      <input
+                        type="number"
+                        min={1}
+                        max={200}
+                        value={wpEpisode}
+                        onInput={(e) => setWpEpisode(Math.max(1, Number((e.target as HTMLInputElement).value) || 1))}
+                      />
+                    </label>
+                  </div>
+                )}
+                {wpKind === "anime" && (
+                  <div class="chat-wp-ep-inputs">
+                    <label>
+                      ep
+                      <input
+                        type="number"
+                        min={1}
+                        max={2000}
+                        value={wpEpisode}
+                        onInput={(e) => setWpEpisode(Math.max(1, Number((e.target as HTMLInputElement).value) || 1))}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      class="chat-wp-kind-btn active"
+                      onClick={() => setWpAudio((a) => (a === "sub" ? "dub" : "sub"))}
+                    >
+                      {wpAudio}
+                    </button>
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                class="chat-partners-primary-btn"
+                disabled={disabled || sendingCard}
+                onClick={() => void handleStartWatchParty()}
+              >
+                <i class={`fa-solid ${sendingCard ? "fa-spinner fa-spin" : "fa-play"}`}></i>
+                <span>{sendingCard ? "starting..." : "post & start watch party"}</span>
+              </button>
+            </div>
+          )}
+
+          <div class="chat-partners-music-list">
+            {wpLoading ? (
+              <div class="chat-partners-empty">
+                <i class="fa-solid fa-spinner fa-spin"></i> loading {wpKind}...
+              </div>
+            ) : wpItems.length === 0 ? (
+              <div class="chat-partners-empty">no titles found.</div>
+            ) : (
+              wpItems.map((item) => {
+                const isSel = wpSelected?.id === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    class={`chat-partners-track-row${isSel ? " is-playing" : ""}`}
+                    style={{ cursor: "pointer" }}
+                    onClick={() => setWpSelected({ id: item.id, title: item.title, cover: item.cover || "" })}
+                  >
+                    <div class="chat-partners-track-art">
+                      {item.cover ? (
+                        <img src={item.cover} alt={item.title} loading="lazy" />
+                      ) : (
+                        <i class="fa-solid fa-film"></i>
+                      )}
+                    </div>
+                    <div class="chat-partners-track-info">
+                      <div class="chat-partners-track-title">{item.title}</div>
+                      <div class="chat-partners-track-artist">
+                        {wpKind === "movie" ? "movie" : wpKind === "tv" ? "tv show" : "anime"}
+                        {item.year ? ` · ${item.year}` : ""}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="chat-partners-send-pill"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setWpSelected({ id: item.id, title: item.title, cover: item.cover || "" });
+                      }}
+                    >
+                      {isSel ? "selected" : "select"}
+                    </button>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       )}

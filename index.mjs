@@ -13369,6 +13369,28 @@ function sanitizePartnerCard(raw) {
       title: String(raw.title || "sketch").trim().slice(0, 80),
     };
   }
+  if (type === "watchparty") {
+    const roomId = String(raw.roomId || "").trim().slice(0, 48);
+    const title = String(raw.title || "").trim().slice(0, 140);
+    const mediaKind = ["movie", "tv", "anime"].includes(String(raw.mediaKind || "").toLowerCase())
+      ? String(raw.mediaKind).toLowerCase()
+      : "movie";
+    const mediaId = parseInt(String(raw.mediaId || "0"), 10);
+    if (!roomId || !title || !Number.isFinite(mediaId) || mediaId <= 0) return null;
+    const cover = String(raw.cover || "").trim().slice(0, 500);
+    return {
+      type: "watchparty",
+      roomId,
+      host: String(raw.host || "host").trim().slice(0, 48),
+      mediaKind,
+      mediaId,
+      title,
+      cover: cover && isSafeExternalHttpUrl(cover) ? cover : "",
+      season: Math.max(1, parseInt(String(raw.season || "1"), 10) || 1),
+      episode: Math.max(1, parseInt(String(raw.episode || "1"), 10) || 1),
+      audio: String(raw.audio || "sub").toLowerCase() === "dub" ? "dub" : "sub",
+    };
+  }
   return null;
 }
 
@@ -23050,6 +23072,258 @@ app.post("/api/admin/ads/config", async (req, res) => {
     disabledUsers: cfg.disabledUsers,
     forcedUsers: cfg.forcedUsers,
   });
+});
+
+// ── Synced Watch Parties (Movies, TV Shows & Anime) ──
+const watchPartyRooms = new Map(); // roomId -> room object
+const WATCH_PARTY_TTL_MS = 3 * 60 * 60 * 1000;
+
+async function resolveWatchPartyActor(req, res) {
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt: USE_SUPABASE_CLOUDSYNC });
+    if (authUser?.username) return authUser.username;
+  } catch {}
+  const bodyUser = String(req.body?.username || req.query?.username || "").trim();
+  const sig = extractDeviceSigFromReqSync(req);
+  return resolveLockedGuestIdentity(req, res, {
+    fingerprintId: sig.fingerprint_id,
+    storageToken: sig.storage_token,
+    requestedGuestName: bodyUser,
+  });
+}
+
+function getWatchPartyParticipantProfile(username) {
+  const clean = String(username || "guest").trim();
+  const key = clean.toLowerCase();
+  const prof = userProfiles.get(key) || {};
+  const avatarUrl = typeof prof?.customization?.avatarUrl === "string" ? prof.customization.avatarUrl : "";
+  const avatarColor = typeof prof?.customization?.avatarColor === "string" ? prof.customization.avatarColor : "";
+  return {
+    username: clean,
+    avatarUrl,
+    avatarColor,
+  };
+}
+
+function serializeWatchParty(room) {
+  const now = Date.now();
+  // Prune participants inactive for > 45s
+  for (const [k, p] of room.participants.entries()) {
+    if (now - (p.lastSeen || 0) > 45000) {
+      room.participants.delete(k);
+    }
+  }
+  const livePosition =
+    room.state === "playing"
+      ? Math.max(0, Number(room.position || 0) + (now - Number(room.updatedAt || now)) / 1000)
+      : Math.max(0, Number(room.position || 0));
+
+  const participants = Array.from(room.participants.values())
+    .sort((a, b) => {
+      if (a.username.toLowerCase() === room.host.toLowerCase()) return -1;
+      if (b.username.toLowerCase() === room.host.toLowerCase()) return 1;
+      return (a.joinedAt || 0) - (b.joinedAt || 0);
+    })
+    .map((p) => {
+      const prof = getWatchPartyParticipantProfile(p.username);
+      return {
+        username: p.username,
+        isHost: p.username.toLowerCase() === room.host.toLowerCase(),
+        avatarUrl: prof.avatarUrl || p.avatarUrl || "",
+        avatarColor: prof.avatarColor || "",
+      };
+    });
+
+  return {
+    id: room.id,
+    host: room.host,
+    mediaKind: room.mediaKind,
+    mediaId: room.mediaId,
+    title: room.title,
+    cover: room.cover,
+    season: room.season,
+    episode: room.episode,
+    audio: room.audio,
+    state: room.state,
+    position: Number(room.position || 0),
+    livePosition: Math.round(livePosition * 10) / 10,
+    updatedAt: room.updatedAt,
+    participants,
+  };
+}
+
+function broadcastWatchParty(room) {
+  const serialized = serializeWatchParty(room);
+  broadcastToClients({ type: "watchparty-event", roomId: room.id, party: serialized }, "all");
+  return serialized;
+}
+
+app.post("/api/watchparty/create", async (req, res) => {
+  const host = await resolveWatchPartyActor(req, res);
+  const body = req.body || {};
+  const mediaKind = ["movie", "tv", "anime"].includes(String(body.mediaKind || "").toLowerCase())
+    ? String(body.mediaKind).toLowerCase()
+    : "movie";
+  const mediaId = parseInt(String(body.mediaId || "0"), 10);
+  const title = String(body.title || "").trim().slice(0, 140);
+  const cover = String(body.cover || "").trim().slice(0, 500);
+  const season = Math.max(1, parseInt(String(body.season || "1"), 10) || 1);
+  const episode = Math.max(1, parseInt(String(body.episode || "1"), 10) || 1);
+  const audio = String(body.audio || "sub").toLowerCase() === "dub" ? "dub" : "sub";
+
+  if (!title || !Number.isFinite(mediaId) || mediaId <= 0) {
+    return res.status(400).json({ ok: false, error: "Invalid media selection" });
+  }
+
+  const now = Date.now();
+  // Prune expired rooms
+  for (const [rid, r] of watchPartyRooms.entries()) {
+    if (now - (r.updatedAt || r.createdAt || 0) > WATCH_PARTY_TTL_MS) {
+      watchPartyRooms.delete(rid);
+    }
+  }
+
+  const roomId = `wp_${crypto.randomBytes(5).toString("hex")}`;
+  const room = {
+    id: roomId,
+    host,
+    mediaKind,
+    mediaId,
+    title,
+    cover,
+    season,
+    episode,
+    audio,
+    state: "waiting",
+    position: 0,
+    createdAt: now,
+    updatedAt: now,
+    participants: new Map(),
+  };
+  room.participants.set(host.toLowerCase(), {
+    username: host,
+    joinedAt: now,
+    lastSeen: now,
+  });
+  watchPartyRooms.set(roomId, room);
+  const party = broadcastWatchParty(room);
+  return res.json({ ok: true, party });
+});
+
+app.get("/api/watchparty/:id", async (req, res) => {
+  const roomId = String(req.params.id || "").trim();
+  const room = watchPartyRooms.get(roomId);
+  if (!room) return res.status(404).json({ ok: false, error: "Watch party ended or not found" });
+  return res.json({ ok: true, party: serializeWatchParty(room) });
+});
+
+app.post("/api/watchparty/:id/join", async (req, res) => {
+  const roomId = String(req.params.id || "").trim();
+  const actor = await resolveWatchPartyActor(req, res);
+  let room = watchPartyRooms.get(roomId);
+  // If server restarted since the chat card was posted, recreate room seamlessly from card metadata
+  if (!room && req.body?.fallbackCard) {
+    const fc = req.body.fallbackCard;
+    const mediaId = parseInt(String(fc.mediaId || "0"), 10);
+    if (fc.title && Number.isFinite(mediaId) && mediaId > 0) {
+      const now = Date.now();
+      room = {
+        id: roomId,
+        host: String(fc.host || actor),
+        mediaKind: ["movie", "tv", "anime"].includes(String(fc.mediaKind || "")) ? fc.mediaKind : "movie",
+        mediaId,
+        title: String(fc.title).slice(0, 140),
+        cover: String(fc.cover || "").slice(0, 500),
+        season: Math.max(1, parseInt(String(fc.season || "1"), 10) || 1),
+        episode: Math.max(1, parseInt(String(fc.episode || "1"), 10) || 1),
+        audio: String(fc.audio || "sub") === "dub" ? "dub" : "sub",
+        state: "waiting",
+        position: 0,
+        createdAt: now,
+        updatedAt: now,
+        participants: new Map(),
+      };
+      watchPartyRooms.set(roomId, room);
+    }
+  }
+  if (!room) return res.status(404).json({ ok: false, error: "Watch party not found" });
+
+  const now = Date.now();
+  const key = actor.toLowerCase();
+  const prev = room.participants.get(key);
+  room.participants.set(key, {
+    username: actor,
+    joinedAt: prev?.joinedAt || now,
+    lastSeen: now,
+  });
+  const party = broadcastWatchParty(room);
+  return res.json({ ok: true, party, actor });
+});
+
+app.post("/api/watchparty/:id/leave", async (req, res) => {
+  const roomId = String(req.params.id || "").trim();
+  const room = watchPartyRooms.get(roomId);
+  if (!room) return res.json({ ok: true });
+  const actor = await resolveWatchPartyActor(req, res);
+  room.participants.delete(actor.toLowerCase());
+  broadcastWatchParty(room);
+  return res.json({ ok: true });
+});
+
+app.post("/api/watchparty/:id/control", async (req, res) => {
+  const roomId = String(req.params.id || "").trim();
+  const room = watchPartyRooms.get(roomId);
+  if (!room) return res.status(404).json({ ok: false, error: "Watch party not found" });
+  const actor = await resolveWatchPartyActor(req, res);
+  if (actor.toLowerCase() !== room.host.toLowerCase()) {
+    return res.status(403).json({ ok: false, error: "Only the host can control playback" });
+  }
+
+  const now = Date.now();
+  const { action, position, season, episode, audio } = req.body || {};
+  const existingP = room.participants.get(actor.toLowerCase());
+  room.participants.set(actor.toLowerCase(), {
+    username: actor,
+    joinedAt: existingP?.joinedAt || now,
+    lastSeen: now,
+  });
+
+  if (action === "play") {
+    if (typeof position === "number" && Number.isFinite(position) && position >= 0) {
+      room.position = position;
+    }
+    room.state = "playing";
+    room.updatedAt = now;
+  } else if (action === "pause") {
+    if (typeof position === "number" && Number.isFinite(position) && position >= 0) {
+      room.position = position;
+    } else if (room.state === "playing") {
+      room.position = Math.max(0, Number(room.position || 0) + (now - Number(room.updatedAt || now)) / 1000);
+    }
+    room.state = "waiting";
+    room.updatedAt = now;
+  } else if (action === "seek") {
+    if (typeof position === "number" && Number.isFinite(position) && position >= 0) {
+      room.position = position;
+      room.updatedAt = now;
+    }
+  } else if (action === "sync") {
+    if (typeof position === "number" && Number.isFinite(position) && position >= 0) {
+      room.position = position;
+      room.updatedAt = now;
+    }
+  } else if (action === "episode") {
+    if (typeof season === "number" && season >= 1) room.season = Math.floor(season);
+    if (typeof episode === "number" && episode >= 1) room.episode = Math.floor(episode);
+    room.position = 0;
+    room.updatedAt = now;
+  } else if (action === "audio") {
+    room.audio = String(audio || "sub").toLowerCase() === "dub" ? "dub" : "sub";
+    room.updatedAt = now;
+  }
+
+  const party = broadcastWatchParty(room);
+  return res.json({ ok: true, party });
 });
 
 app.get("/api/stream/status", async (_req, res) => {

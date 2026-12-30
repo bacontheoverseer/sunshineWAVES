@@ -12,6 +12,7 @@ import ChristmasShopModal from "./components/ChristmasShopModal.tsx";
 import AiAssistantModal from "./components/AiAssistantModal.tsx";
 import LinksGeneratorModal from "./components/LinksGeneratorModal.tsx";
 import StreamPage from "./components/StreamPage.tsx";
+import WatchPartyModal from "./components/WatchPartyModal.tsx";
 
 const loadGamesPage = () => import("./components/GamesPage.tsx");
 const loadAppsPage = () => import("./components/AppsPage.tsx");
@@ -419,6 +420,7 @@ export default function App() {
       <AiAssistantModal />
       <LinksGeneratorModal />
       <StreamPage />
+      <WatchPartyModal />
       {isChristmasSeason() && <ChristmasShopModal />}
       {mountStreamWatcher && (
         <Suspense fallback={null}>

@@ -2055,6 +2055,8 @@ function handleIncomingLiveMessage(msg: any): void {
         window.dispatchEvent(new CustomEvent("sunshine-presence-event", { detail: msg }));
       } else if (msg.type === "cloudplay-event") {
         window.dispatchEvent(new CustomEvent("sunshine-cloudplay-event", { detail: msg }));
+      } else if (msg.type === "watchparty-event") {
+        window.dispatchEvent(new CustomEvent("sunshine-watchparty-event", { detail: msg }));
       } else if (msg.type === "account:banned") {
         handleAccountBannedKick(String(msg.reason || "Your account has been banned."));
       } else if (msg.type === "session:revoked" && Array.isArray(msg.revokedHashes)) {
