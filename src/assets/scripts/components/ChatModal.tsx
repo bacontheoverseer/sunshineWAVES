@@ -7276,7 +7276,7 @@ export default function ChatModal() {
           <AdSlot
             key={`chat-top-${activeChannel}`}
             placement="chat-top"
-            format="horizontal"
+            variant="banner728"
           />
 
           {/* Voice Stage (shown when viewing a voice channel or an active DM call) */}
@@ -7628,7 +7628,7 @@ export default function ChatModal() {
                       <AdSlot
                         key={`chat-infeed-${activeChannel}-${idx}`}
                         placement="chat-infeed"
-                        format="horizontal"
+                        variant={idx % 24 === 0 ? "banner728" : "native"}
                       />
                     )}
                     {showDayDivider && (
@@ -7802,7 +7802,7 @@ export default function ChatModal() {
           <AdSlot
             key={`chat-bottom-${activeChannel}`}
             placement="chat-bottom"
-            format="horizontal"
+            variant="banner728"
           />
           <div class="chat-input-container">
             {!cloudUser ? (

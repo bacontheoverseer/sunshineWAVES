@@ -930,7 +930,7 @@ export default function GamesPage() {
         )}
       </div>
       <div class="game-grid-container">
-        <AdSlot placement="games-top" format="horizontal" />
+        <AdSlot placement="games-top" variant="banner728" />
         {showFavoritesShelf && (
           <div style={{ marginBottom: "20px" }}>
             <div
@@ -1007,7 +1007,7 @@ export default function GamesPage() {
                       <AdSlot
                         key={`games-infeed-${idx}`}
                         placement="games-infeed"
-                        format="horizontal"
+                        variant={idx % 20 === 0 ? "banner728" : "native"}
                       />
                     )}
                     <GameCard
@@ -1051,7 +1051,7 @@ export default function GamesPage() {
               : error || "zero games match were found :("}
           </p>
         )}
-        <AdSlot placement="games-bottom" format="horizontal" />
+        <AdSlot placement="games-bottom" variant="native" />
       </div>
 
       {wheelOpen && (

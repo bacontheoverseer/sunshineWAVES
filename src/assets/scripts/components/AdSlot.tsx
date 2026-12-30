@@ -1,18 +1,11 @@
 import { useEffect, useState } from "preact/hooks";
 import { getAdMode, type AdMode } from "../core/cookieCoins";
 
-/**
- * Optional Adsterra Display Banner keys (from Adsterra dashboard -> Add Unit -> Banner).
- * Leave empty to avoid rendering blank placeholder boxes; Adsterra Social Bar + Popunder
- * and Monetag MultiTag still run automatically on Homepage, Games, and Chatroom.
- */
-const ADSTERRA_BANNER_CONFIG: Record<
-  string,
-  { key: string; width: number; height: number } | undefined
-> = {
-  // e.g. leaderboard: { key: "YOUR_ADSTERRA_728x90_KEY", width: 728, height: 90 },
-  // e.g. rectangle: { key: "YOUR_ADSTERRA_300x250_KEY", width: 300, height: 250 },
-};
+const ADSTERRA_NATIVE_ID = "a182d8290283cad067b3206226b75266";
+const ADSTERRA_NATIVE_SRC = `https://bauval.org/21/${ADSTERRA_NATIVE_ID}`;
+
+const ADSTERRA_BANNER_728_KEY = "7546ce6c25f0b9a8174d504fa287a48f";
+const ADSTERRA_BANNER_728_SRC = `https://bauval.org/22/${ADSTERRA_BANNER_728_KEY}`;
 
 export interface AdSlotProps {
   placement:
@@ -23,8 +16,12 @@ export interface AdSlotProps {
     | "chat-sidebar"
     | "chat-infeed"
     | "chat-bottom";
+  /** Which Adsterra unit to render: 728x90 leaderboard banner or responsive native banner */
+  variant?: "banner728" | "native";
+  /** Minimum tier required to render this slot (defaults to "full" — non-Cookie Master users) */
   minTier?: "full" | "reduced";
   className?: string;
+  /** Backwards-compatible format hint (maps to variant if variant is omitted) */
   format?: "auto" | "horizontal" | "rectangle" | "fluid";
 }
 
@@ -34,11 +31,23 @@ function shouldRenderForMode(mode: AdMode, minTier: "full" | "reduced"): boolean
   return mode === "full";
 }
 
+function buildBanner728SrcDoc(): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;display:flex;align-items:center;justify-content:center;}</style></head><body><script>atOptions={'key':'${ADSTERRA_BANNER_728_KEY}','format':'iframe','height':90,'width':728,'params':{}};</script><script data-cfasync="false" src="${ADSTERRA_BANNER_728_SRC}"></script></body></html>`;
+}
+
+function buildNativeBannerSrcDoc(): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;width:100%;overflow:hidden;background:transparent;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;}#container-${ADSTERRA_NATIVE_ID}{width:100%;}</style></head><body><script async fetchpriority="high" data-cfasync="false" src="${ADSTERRA_NATIVE_SRC}"></script><div id="container-${ADSTERRA_NATIVE_ID}"></div></body></html>`;
+}
+
+const BANNER_728_SRCDOC = buildBanner728SrcDoc();
+const NATIVE_BANNER_SRCDOC = buildNativeBannerSrcDoc();
+
 export default function AdSlot({
   placement,
+  variant,
   minTier = "full",
   className = "",
-  format = "auto",
+  format = "horizontal",
 }: AdSlotProps) {
   const [adMode, setAdMode] = useState<AdMode>(() => getAdMode());
 
@@ -54,32 +63,34 @@ export default function AdSlot({
     };
   }, []);
 
-  const visible = shouldRenderForMode(adMode, minTier);
-  const bannerCfg =
-    format === "rectangle"
-      ? ADSTERRA_BANNER_CONFIG.rectangle
-      : ADSTERRA_BANNER_CONFIG.leaderboard;
+  if (!shouldRenderForMode(adMode, minTier)) return null;
 
-  // Never render empty dark boxes when no Adsterra Display Banner key is configured
-  if (!visible || !bannerCfg?.key) return null;
+  const resolvedVariant: "banner728" | "native" =
+    variant || (format === "rectangle" || format === "fluid" ? "native" : "banner728");
 
-  const srcDoc = `<!doctype html><html><body style="margin:0;padding:0;overflow:hidden;display:flex;justify-content:center;align-items:center;background:transparent;"><script>atOptions={'key':'${bannerCfg.key}','format':'iframe','height':${bannerCfg.height},'width':${bannerCfg.width},'params':{}};</script><script src="https://www.highperformanceformat.com/${bannerCfg.key}/invoke.js"></script></body></html>`;
+  const isNative = resolvedVariant === "native";
+  const iframeHeight = isNative
+    ? placement.startsWith("chat-")
+      ? 150
+      : 210
+    : 90;
 
   return (
     <div
-      class={`sunshine-ad-slot sunshine-ad-slot--${placement} sunshine-ad-node ${className}`.trim()}
+      class={`sunshine-ad-slot sunshine-ad-slot--${placement} sunshine-ad-slot--${resolvedVariant} sunshine-ad-node ${className}`.trim()}
       data-ad-placement={placement}
       aria-label="Advertisement"
     >
       <span class="sunshine-ad-slot-label">ad</span>
       <iframe
         title="Advertisement"
-        srcDoc={srcDoc}
-        width={bannerCfg.width}
-        height={bannerCfg.height}
+        srcDoc={isNative ? NATIVE_BANNER_SRCDOC : BANNER_728_SRCDOC}
+        width={isNative ? "100%" : 728}
+        height={iframeHeight}
         scrolling="no"
         frameBorder="0"
-        style={{ border: 0, overflow: "hidden", maxWidth: "100%", display: "block" }}
+        referrerPolicy="no-referrer-when-downgrade"
+        class={isNative ? "sunshine-ad-frame sunshine-ad-frame--native" : "sunshine-ad-frame sunshine-ad-frame--728"}
       />
     </div>
   );
