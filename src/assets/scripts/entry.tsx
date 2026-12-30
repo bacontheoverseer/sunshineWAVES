@@ -9,7 +9,6 @@ import { startAchievementWatcher } from "./core/achievements.ts";
 import { initCustomCursor } from "./features/customCursors.ts";
 import { initCustomSiteThemes, syncSiteThemeFromStorage } from "./core/customThemes.ts";
 import { initChristmasEvent, syncChristmasEffects } from "./core/christmasEvent.ts";
-import { initChristmasPiano, syncChristmasPianoFromStorage } from "./core/christmasPiano.ts";
 import { initModerationPauseGuard } from "./core/moderationPause.ts";
 import "../css/themes.css";
 import "../css/index.css";
@@ -69,7 +68,6 @@ document.addEventListener("DOMContentLoaded", () => {
   initCustomCursor();
   initCustomSiteThemes();
   initChristmasEvent();
-  initChristmasPiano();
   try {
     const nav = navigator as Navigator & { deviceMemory?: number };
     const isReducedMotion =
@@ -98,7 +96,6 @@ document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("cloudsync-restored", () => {
     void initCustomCursor();
   });
-  document.addEventListener("cloudsync-restored", syncChristmasPianoFromStorage);
   store.setupWindowsunshineApp();
 
   // Begin proxy/service-worker bootstrap immediately and expose ensureProxyReady +

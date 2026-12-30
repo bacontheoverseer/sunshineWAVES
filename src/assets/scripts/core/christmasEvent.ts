@@ -133,10 +133,8 @@ export const CHRISTMAS_PERKS: ChristmasPerkDef[] = [
   },
 ];
 
-export function isChristmasSeason(now = new Date()): boolean {
-  const m = now.getMonth(); // 0 = Jan, 11 = Dec
-  const d = now.getDate();
-  return m === 11 || (m === 0 && d <= 7);
+export function isChristmasSeason(_now = new Date()): boolean {
+  return false;
 }
 
 const CHRISTMAS_GAME_RE =
@@ -658,6 +656,11 @@ export function syncChristmasEffects(): void {
 }
 
 export function initChristmasEvent(): void {
-  if (!isChristmasSeason()) return;
+  try {
+    if (localStorage.getItem("theme") === CHRISTMAS_RED_THEME_ID) {
+      localStorage.setItem("theme", "default");
+      document.documentElement.setAttribute("data-theme", "default");
+    }
+  } catch {}
   syncChristmasEffects();
 }

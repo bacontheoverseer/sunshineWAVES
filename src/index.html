@@ -49,9 +49,6 @@
       [data-theme="sakura"] {
         --bg-body: #120a10;
       }
-      [data-theme="christmas-red"] {
-        --bg-body: #160508;
-      }
       body {
         background: var(--bg-body);
       }
@@ -75,6 +72,10 @@
     <script>
       (function () {
         var t = localStorage.getItem("theme") || "sunshine";
+        if (t === "christmas-red") {
+          t = "default";
+          try { localStorage.setItem("theme", "default"); } catch (_e) {}
+        }
         document.documentElement.setAttribute("data-theme", t);
         if (localStorage.getItem("darkMode") === "true") {
           document.documentElement.classList.add("dark-mode");

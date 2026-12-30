@@ -17,11 +17,6 @@ import {
   getSavedCustomCursor,
 } from "../features/customCursors.ts";
 import {
-  CHRISTMAS_RED_THEME_ID,
-  hasChristmasPerk,
-  isChristmasSeason,
-} from "../core/christmasEvent.ts";
-import {
   CustomSiteTheme,
   injectCustomSiteThemeStyles,
   loadCustomSiteThemes,
@@ -610,9 +605,6 @@ export default function SettingsMenu() {
     "kanagawa",
     "solarized",
     "sakura",
-    ...(hasChristmasPerk("christmas_red_theme") || isChristmasSeason()
-      ? [CHRISTMAS_RED_THEME_ID]
-      : []),
     ...customThemes.map((t) => t.id),
   ];
 
@@ -896,18 +888,6 @@ export default function SettingsMenu() {
                 onOpen={setOpenSelector}
                 onClose={() => setOpenSelector(null)}
                 onChange={(v) => {
-                  if (v === CHRISTMAS_RED_THEME_ID && !hasChristmasPerk("christmas_red_theme")) {
-                    window.showToast?.(
-                      "info",
-                      "unlock christmas-red in the holiday seasonal shop with candy canes!",
-                      "candy-cane",
-                    );
-                    toggleMenu();
-                    window.setTimeout(() => {
-                      document.dispatchEvent(new CustomEvent("openChristmasShop"));
-                    }, 120);
-                    return;
-                  }
                   if (v.startsWith("custom:")) {
                     injectCustomSiteThemeStyles();
                   }

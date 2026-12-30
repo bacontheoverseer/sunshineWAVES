@@ -27,7 +27,7 @@ const MAX_PRECONNECTED = 10;
 const PRECACHE = [
   "/",
   "/sunshinelogo.png",
-  "/opcookiechristmasbackground.webp",
+  "/unsplashmainbackground.jpg",
   "/assets/images/icons/favicon.ico",
   ..."__PRECACHE_ASSETS__",
 ];

@@ -7,8 +7,6 @@ import Bookmarks from "./components/Bookmarks.tsx";
 import Footer from "./components/Footer.tsx";
 import TopBar from "./components/TopBar.tsx";
 import { isChromebookModeEnabled } from "./core/chromebookMode.ts";
-import { isChristmasSeason } from "./core/christmasEvent.ts";
-import ChristmasShopModal from "./components/ChristmasShopModal.tsx";
 import AiAssistantModal from "./components/AiAssistantModal.tsx";
 import LinksGeneratorModal from "./components/LinksGeneratorModal.tsx";
 import StreamPage from "./components/StreamPage.tsx";
@@ -421,7 +419,6 @@ export default function App() {
       <LinksGeneratorModal />
       <StreamPage />
       <WatchPartyModal />
-      {isChristmasSeason() && <ChristmasShopModal />}
       {mountStreamWatcher && (
         <Suspense fallback={null}>
           <StreamWatcherOverlay />
