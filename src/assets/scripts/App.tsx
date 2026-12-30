@@ -11,6 +11,8 @@ import AiAssistantModal from "./components/AiAssistantModal.tsx";
 import LinksGeneratorModal from "./components/LinksGeneratorModal.tsx";
 import StreamPage from "./components/StreamPage.tsx";
 import WatchPartyModal from "./components/WatchPartyModal.tsx";
+import AdSlot from "./components/AdSlot.tsx";
+import { getAdMode, isCookieMasterActive } from "./core/cookieCoins.ts";
 
 const loadGamesPage = () => import("./components/GamesPage.tsx");
 const loadAppsPage = () => import("./components/AppsPage.tsx");
@@ -308,6 +310,25 @@ export default function App() {
     };
   }, []);
 
+  const [cmPromoDismissed, setCmPromoDismissed] = useState(false);
+  const [hasCookieMaster, setHasCookieMaster] = useState(() => isCookieMasterActive());
+  const [adMode, setAdMode] = useState(() => getAdMode());
+
+  useEffect(() => {
+    const syncAdPromo = () => {
+      setHasCookieMaster(isCookieMasterActive());
+      setAdMode(getAdMode());
+    };
+    window.addEventListener("cookie-master-changed", syncAdPromo);
+    window.addEventListener("sunshine-ad-free-changed", syncAdPromo);
+    window.addEventListener("storage", syncAdPromo);
+    return () => {
+      window.removeEventListener("cookie-master-changed", syncAdPromo);
+      window.removeEventListener("sunshine-ad-free-changed", syncAdPromo);
+      window.removeEventListener("storage", syncAdPromo);
+    };
+  }, []);
+
   return (
     <>
       <div class="site-bg-layer" aria-hidden="true" />
@@ -315,11 +336,34 @@ export default function App() {
       <Sidebar />
       <div class="content-area">
         <NavBar />
+        <div class="home-side-ad home-side-ad--left" aria-label="Advertisement">
+          <AdSlot placement="home-left" variant="native" />
+        </div>
+        <div class="home-side-ad home-side-ad--right" aria-label="Advertisement">
+          <AdSlot placement="home-right" variant="native" />
+        </div>
         <div class="main-container">
           <div class="title"><img src="/sunshinelogo.png" /></div>
           <SearchBar />
         </div>
         <Bookmarks />
+        {!hasCookieMaster && adMode !== "none" && !cmPromoDismissed && (
+          <div class="home-cm-promo-banner" role="status">
+            <i class="fa-solid fa-crown home-cm-promo-icon" aria-hidden="true"></i>
+            <span class="home-cm-promo-text">
+              remove ads with cookie master! go to shop -&gt; cookie master
+            </span>
+            <button
+              type="button"
+              class="home-cm-promo-close"
+              aria-label="Close banner"
+              title="Dismiss"
+              onClick={() => setCmPromoDismissed(true)}
+            >
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+        )}
         <div id="home-partners" class="home-partners" aria-label="Partners">
           <div class="home-partners-label">partners</div>
           <div class="home-partners-list">

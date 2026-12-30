@@ -15,7 +15,9 @@ export interface AdSlotProps {
     | "chat-top"
     | "chat-sidebar"
     | "chat-infeed"
-    | "chat-bottom";
+    | "chat-bottom"
+    | "home-left"
+    | "home-right";
   /** Which Adsterra unit to render: 728x90 leaderboard banner or responsive native banner */
   variant?: "banner728" | "native";
   /** Minimum tier required to render this slot (defaults to "full" — non-Cookie Master users) */
@@ -69,7 +71,10 @@ export default function AdSlot({
     variant || (format === "rectangle" || format === "fluid" ? "native" : "banner728");
 
   const isNative = resolvedVariant === "native";
-  const iframeHeight = isNative
+  const isHomeSide = placement === "home-left" || placement === "home-right";
+  const iframeHeight = isHomeSide
+    ? 500
+    : isNative
     ? placement.startsWith("chat-")
       ? 150
       : 210
