@@ -5185,3 +5185,13 @@ html.chromebook-mode body.studio-view.game-active-perf-mode .studio-quickstart-b
   border: 0 !important;
   z-index: -1 !important;
 }
+
+
+/* Hide AdSense & Adsterra containers immediately whenever ad-free / Cookie Master / Admin toggle is active */
+html.sunshine-ad-free ins.adsbygoogle,
+html.sunshine-ad-free .google-auto-placed,
+html.sunshine-ad-free .sunshine-ad-node {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}

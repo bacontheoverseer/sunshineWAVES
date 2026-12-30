@@ -164,6 +164,7 @@
     <link rel="preload" href="https://fonts.googleapis.com/css2?family=Lexend:wght@100..900&display=swap" as="style" onload="this.onload=null;this.rel='stylesheet';" />
     <noscript><link href="https://fonts.googleapis.com/css2?family=Lexend:wght@100..900&display=swap" rel="stylesheet" /></noscript>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css" />
+    <meta name="google-adsense-account" content="ca-pub-9025660879339084" />
     <script defer data-cookieconsent="ignore" src="/b/all.js"></script>
     <script type="module" data-cookieconsent="ignore" src="/assets/scripts/entry.tsx"></script>
     <script>
@@ -213,6 +214,7 @@
 
         var ADSTERRA_SOCIAL_BAR_SRC = "https://bauval.org/14/a45af27fe849b80241ceca40be5e5a06";
         var ADSTERRA_POPUNDER_SRC = "https://abscloud.org/1/1dd7cb0f3619d7fddfc8360493a269d6";
+        var ADSENSE_SRC = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-9025660879339084";
 
         var _acDepth = 0;
         var _wrappedListeners = new WeakMap();
@@ -224,7 +226,10 @@
           return (
             src.indexOf("bauval.org") !== -1 ||
             src.indexOf("abscloud.org") !== -1 ||
-            src.indexOf("adsterra") !== -1
+            src.indexOf("adsterra") !== -1 ||
+            src.indexOf("googlesyndication.com") !== -1 ||
+            src.indexOf("adsbygoogle") !== -1 ||
+            src.indexOf("doubleclick.net") !== -1
           );
         }
 
@@ -385,7 +390,10 @@
 
         window.__purgeSunshineAdNodes = function () {
           try {
-            var nodes = document.querySelectorAll(".sunshine-ad-node, script[data-sunshine-ac='1']");
+            _adsInjected = false;
+            var nodes = document.querySelectorAll(
+              ".sunshine-ad-node, script[data-sunshine-ac='1'], ins.adsbygoogle, .google-auto-placed, iframe[src*='googlesyndication'], iframe[src*='doubleclick'], div[id^='google_ads_iframe'], div[id^='aswift_']"
+            );
             for (var i = 0; i < nodes.length; i++) {
               if (nodes[i] && nodes[i].parentNode) {
                 nodes[i].parentNode.removeChild(nodes[i]);
@@ -403,20 +411,27 @@
         window.__ensureSunshineAdsLoaded = function () {
           if (_adsInjected || isAdFreePurchased()) return;
           _adsInjected = true;
-          var urls = [ADSTERRA_SOCIAL_BAR_SRC, ADSTERRA_POPUNDER_SRC];
           var target = document.head || document.documentElement;
           if (!target) return;
           _acDepth++;
           try {
-            for (var i = 0; i < urls.length; i++) {
+            var adsterraUrls = [ADSTERRA_SOCIAL_BAR_SRC, ADSTERRA_POPUNDER_SRC];
+            for (var i = 0; i < adsterraUrls.length; i++) {
               var s = document.createElement("script");
               s.setAttribute("data-cfasync", "false");
               s.setAttribute("data-cookieconsent", "ignore");
               s.setAttribute("data-sunshine-ac", "1");
               s.async = true;
-              s.src = urls[i];
+              s.src = adsterraUrls[i];
               origAppend.call(target, s);
             }
+            var ga = document.createElement("script");
+            ga.async = true;
+            ga.crossOrigin = "anonymous";
+            ga.setAttribute("data-cookieconsent", "ignore");
+            ga.setAttribute("data-sunshine-ac", "1");
+            ga.src = ADSENSE_SRC;
+            origAppend.call(target, ga);
           } finally {
             _acDepth--;
           }
