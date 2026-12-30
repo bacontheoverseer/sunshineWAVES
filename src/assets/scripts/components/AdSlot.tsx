@@ -18,7 +18,24 @@ function normalizeImageUrl(raw: string): string {
   if (!s) return "";
   if (s.startsWith("//")) return "https:" + s;
   if (/^https?:\/\//i.test(s)) return s;
+  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(s) && s.length <= 450000) return s;
   return "";
+}
+
+function trySnapshotImgToDataUrl(img: HTMLImageElement): string {
+  try {
+    if (!img.complete || img.naturalWidth < 24 || img.naturalHeight < 24) return "";
+    const c = document.createElement("canvas");
+    const scale = Math.min(1, 160 / Math.max(img.naturalWidth, img.naturalHeight));
+    c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = c.getContext("2d");
+    if (!ctx) return "";
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", 0.65);
+  } catch {
+    return "";
+  }
 }
 
 function collectUrlsFromRoot(root: Document | ShadowRoot, win: Window | null, urls: Set<string>): void {
@@ -32,11 +49,17 @@ function collectUrlsFromRoot(root: Document | ShadowRoot, win: Window | null, ur
         img.getAttribute("data-src"),
         img.src,
       ];
+      let added = false;
       for (const c of candidates) {
         const src = normalizeImageUrl(c || "");
         if (src && !/pixel|beacon|track|1x1|\.svg(\?|$)/i.test(src)) {
           urls.add(src);
+          added = true;
         }
+      }
+      if (!added && /^blob:/i.test(img.currentSrc || img.src || "")) {
+        const snap = trySnapshotImgToDataUrl(img);
+        if (snap) urls.add(snap);
       }
     }
     const sources = root.querySelectorAll("source[srcset]");
