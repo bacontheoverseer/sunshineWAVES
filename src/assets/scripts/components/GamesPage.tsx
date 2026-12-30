@@ -7,6 +7,7 @@ import { attachSearchLight } from "../core/searchLight.ts";
 import { useChromebookMode } from "../core/chromebookMode.ts";
 import { addCookieCoins } from "../core/cookieCoins.ts";
 import posthog from "../core/posthog.ts";
+import AdSlot from "./AdSlot.tsx";
 import {
   getFavoriteGames,
   normalizeGameKey,
@@ -929,6 +930,7 @@ export default function GamesPage() {
         )}
       </div>
       <div class="game-grid-container">
+        <AdSlot placement="games-top" format="horizontal" />
         {showFavoritesShelf && (
           <div style={{ marginBottom: "20px" }}>
             <div
@@ -997,19 +999,28 @@ export default function GamesPage() {
         >
           {!loaded
             ? SKELETON_KEYS.map((key) => <SkeletonCard key={key} />)
-            : visibleGames.map((game) => {
+            : visibleGames.map((game, idx) => {
                 const normKey = normalizeGameKey(game.name);
                 return (
-                  <GameCard
-                    key={`${game.sourceKey}-${game.gameUrl}`}
-                    game={game}
-                    isFavorite={favoriteSet.has(normKey)}
-                    reviewSummary={reviewSummaries[normKey]}
-                    onPlay={handlePlay}
-                    onCloudPlay={handleCloudPlayGame}
-                    onOpenReviews={handleOpenGameReviews}
-                    onUnfavorite={handleUnfavoriteCard}
-                  />
+                  <>
+                    {idx > 0 && idx % 10 === 0 && (
+                      <AdSlot
+                        key={`games-infeed-${idx}`}
+                        placement="games-infeed"
+                        format="horizontal"
+                      />
+                    )}
+                    <GameCard
+                      key={`${game.sourceKey}-${game.gameUrl}`}
+                      game={game}
+                      isFavorite={favoriteSet.has(normKey)}
+                      reviewSummary={reviewSummaries[normKey]}
+                      onPlay={handlePlay}
+                      onCloudPlay={handleCloudPlayGame}
+                      onOpenReviews={handleOpenGameReviews}
+                      onUnfavorite={handleUnfavoriteCard}
+                    />
+                  </>
                 );
               })}
         </div>
@@ -1040,6 +1051,7 @@ export default function GamesPage() {
               : error || "zero games match were found :("}
           </p>
         )}
+        <AdSlot placement="games-bottom" format="horizontal" />
       </div>
 
       {wheelOpen && (

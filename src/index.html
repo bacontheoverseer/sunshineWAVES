@@ -176,49 +176,50 @@
       (function () {
         var NON_HOME_CLASSES = [
           "browser-view",
-          "games-view",
           "apps-view",
           "studio-view",
           "shop-view",
           "master-view",
         ];
-        function isAdFreePurchased() {
+        function getAdMode() {
           try {
             var srvOverride = localStorage.getItem("sunshine_server_ads_override");
-            if (srvOverride === "off") return true;
-            if (srvOverride === "force_on") return false;
+            if (srvOverride === "off") return "none";
+            if (srvOverride === "force_on") return "full";
             var until = Number(localStorage.getItem("sunshine_ad_free_until") || "0");
-            if (isFinite(until) && until > Date.now()) return true;
+            if (isFinite(until) && until > Date.now()) return "none";
             var rawMaster = localStorage.getItem("cookie_master_status_v1");
             if (rawMaster) {
               var master = JSON.parse(rawMaster);
               if (master && master.active === true) {
                 var mExp = Number(master.expiresAt || 0);
-                if (!mExp || mExp > Date.now()) return true;
+                if (!mExp || mExp > Date.now()) return "reduced";
               }
             }
-            return false;
+            return "full";
           } catch (_e) {
-            return false;
+            return "full";
           }
         }
-        function syncAdFreeCookie(isFree) {
+        function isAdFreePurchased() {
+          return getAdMode() === "none";
+        }
+        function syncAdFreeCookie(stripAggressive) {
           try {
-            if (isFree) {
+            if (stripAggressive) {
               document.cookie = "sunshine_ad_free=1; path=/; max-age=2592000; SameSite=Lax";
             } else {
               document.cookie = "sunshine_ad_free=; path=/; max-age=0; SameSite=Lax";
             }
           } catch (_e) {}
         }
-        if (isAdFreePurchased()) {
-          document.documentElement.classList.add("sunshine-ad-free");
-          syncAdFreeCookie(true);
-        } else {
-          syncAdFreeCookie(false);
-        }
+        var _initMode = getAdMode();
+        document.documentElement.classList.toggle("sunshine-ad-free", _initMode === "none");
+        document.documentElement.classList.toggle("sunshine-ads-reduced", _initMode === "reduced");
+        syncAdFreeCookie(_initMode !== "full");
         window.__isSunshineHomepage = function () {
-          if (isAdFreePurchased()) return false;
+          var mode = getAdMode();
+          if (mode !== "full") return false;
           if (typeof _revealed !== "undefined" && !_revealed) return false;
           var body = document.body;
           if (!body) return false;
@@ -238,20 +239,30 @@
         var _acDepth = 0;
         var _wrappedListeners = new WeakMap();
         var _adsInjected = false;
+        var _adsenseInjected = false;
+        var _aggressiveAdsInjected = false;
 
-        function isAdScriptUrl(rawSrc) {
+        function isAggressiveAdScriptUrl(rawSrc) {
           if (!rawSrc) return false;
           var src = String(rawSrc).toLowerCase();
           return (
             src.indexOf("bauval.org") !== -1 ||
             src.indexOf("abscloud.org") !== -1 ||
             src.indexOf("adsterra") !== -1 ||
-            src.indexOf("googlesyndication.com") !== -1 ||
-            src.indexOf("adsbygoogle") !== -1 ||
-            src.indexOf("doubleclick.net") !== -1 ||
             src.indexOf("3nbf4.com") !== -1 ||
             src.indexOf("quge5.com") !== -1 ||
             src.indexOf("monetag") !== -1
+          );
+        }
+
+        function isAdScriptUrl(rawSrc) {
+          if (!rawSrc) return false;
+          var src = String(rawSrc).toLowerCase();
+          return (
+            isAggressiveAdScriptUrl(src) ||
+            src.indexOf("googlesyndication.com") !== -1 ||
+            src.indexOf("adsbygoogle") !== -1 ||
+            src.indexOf("doubleclick.net") !== -1
           );
         }
 
@@ -410,9 +421,42 @@
           }
         }
 
+        function purgeAggressiveAdsOnly() {
+          try {
+            _aggressiveAdsInjected = false;
+            syncAdFreeCookie(true);
+            var nodes = document.querySelectorAll(
+              "script[data-sunshine-aggressive='1'], iframe[src*='quge5.com'], iframe[src*='3nbf4.com'], iframe[src*='monetag']"
+            );
+            for (var i = 0; i < nodes.length; i++) {
+              if (nodes[i] && nodes[i].parentNode) {
+                nodes[i].parentNode.removeChild(nodes[i]);
+              }
+            }
+            var scripts = document.querySelectorAll("script[src]");
+            for (var j = 0; j < scripts.length; j++) {
+              if (isAggressiveAdScriptUrl(scripts[j].getAttribute("src") || "")) {
+                if (scripts[j].parentNode) scripts[j].parentNode.removeChild(scripts[j]);
+              }
+            }
+            if ("serviceWorker" in navigator && navigator.serviceWorker.getRegistrations) {
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                for (var r = 0; r < regs.length; r++) {
+                  var swUrl = (regs[r].active || regs[r].waiting || regs[r].installing || {}).scriptURL || "";
+                  if (/\/sw\.js(\?|$)/i.test(swUrl) && swUrl.indexOf("/b/") === -1) {
+                    regs[r].unregister().catch(function () {});
+                  }
+                }
+              }).catch(function () {});
+            }
+          } catch (_e) {}
+        }
+
         window.__purgeSunshineAdNodes = function () {
           try {
             _adsInjected = false;
+            _adsenseInjected = false;
+            _aggressiveAdsInjected = false;
             syncAdFreeCookie(true);
             var nodes = document.querySelectorAll(
               ".sunshine-ad-node, script[data-sunshine-ac='1'], ins.adsbygoogle, .google-auto-placed, iframe[src*='googlesyndication'], iframe[src*='doubleclick'], iframe[src*='quge5.com'], iframe[src*='3nbf4.com'], iframe[src*='monetag'], div[id^='google_ads_iframe'], div[id^='aswift_']"
@@ -443,46 +487,77 @@
         };
 
         window.__ensureSunshineAdsLoaded = function () {
-          if (_adsInjected || isAdFreePurchased()) return;
-          _adsInjected = true;
-          syncAdFreeCookie(false);
+          var mode = getAdMode();
+          document.documentElement.classList.toggle("sunshine-ad-free", mode === "none");
+          document.documentElement.classList.toggle("sunshine-ads-reduced", mode === "reduced");
+          if (mode === "none") {
+            window.__purgeSunshineAdNodes();
+            return;
+          }
           var target = document.head || document.documentElement;
           if (!target) return;
+          _adsInjected = true;
           _acDepth++;
           try {
-            var adsterraUrls = [ADSTERRA_SOCIAL_BAR_SRC, ADSTERRA_POPUNDER_SRC];
-            for (var i = 0; i < adsterraUrls.length; i++) {
-              var s = document.createElement("script");
-              s.setAttribute("data-cfasync", "false");
-              s.setAttribute("data-cookieconsent", "ignore");
-              s.setAttribute("data-sunshine-ac", "1");
-              s.async = true;
-              s.src = adsterraUrls[i];
-              origAppend.call(target, s);
+            // AdSense runs in BOTH "reduced" (Cookie Master lighter ads) and "full" (standard users)
+            if (!_adsenseInjected && !document.querySelector("script[src*='adsbygoogle.js']")) {
+              _adsenseInjected = true;
+              var ga = document.createElement("script");
+              ga.async = true;
+              ga.crossOrigin = "anonymous";
+              ga.setAttribute("data-cookieconsent", "ignore");
+              ga.setAttribute("data-sunshine-ac", "1");
+              ga.src = ADSENSE_SRC;
+              origAppend.call(target, ga);
             }
-            var ga = document.createElement("script");
-            ga.async = true;
-            ga.crossOrigin = "anonymous";
-            ga.setAttribute("data-cookieconsent", "ignore");
-            ga.setAttribute("data-sunshine-ac", "1");
-            ga.src = ADSENSE_SRC;
-            origAppend.call(target, ga);
-            if (!document.querySelector("script[src*='quge5.com']")) {
-              var mt = document.createElement("script");
-              mt.src = MONETAG_TAG_SRC;
-              mt.setAttribute("data-zone", MONETAG_ZONE);
-              mt.async = true;
-              mt.setAttribute("data-cfasync", "false");
-              mt.setAttribute("data-cookieconsent", "ignore");
-              mt.setAttribute("data-sunshine-ac", "1");
-              origAppend.call(target, mt);
-            }
-            // Register Monetag /sw.js ONLY for ad-enabled users (gated by Cookie Master & Admin Ads toggle)
-            if ("serviceWorker" in navigator && navigator.serviceWorker.register) {
-              navigator.serviceWorker.register("/sw.js").catch(function () {});
+            if (mode === "reduced") {
+              // Cookie Master gets lighter ads only (AdSense) — strip popunders/Monetag/social bar
+              purgeAggressiveAdsOnly();
+            } else {
+              // Non-Cookie Master (or Admin force_on) gets full ads: Adsterra + Monetag + AdSense
+              syncAdFreeCookie(false);
+              if (!_aggressiveAdsInjected) {
+                _aggressiveAdsInjected = true;
+                var adsterraUrls = [ADSTERRA_SOCIAL_BAR_SRC, ADSTERRA_POPUNDER_SRC];
+                for (var i = 0; i < adsterraUrls.length; i++) {
+                  var s = document.createElement("script");
+                  s.setAttribute("data-cfasync", "false");
+                  s.setAttribute("data-cookieconsent", "ignore");
+                  s.setAttribute("data-sunshine-ac", "1");
+                  s.setAttribute("data-sunshine-aggressive", "1");
+                  s.async = true;
+                  s.src = adsterraUrls[i];
+                  origAppend.call(target, s);
+                }
+                if (!document.querySelector("script[src*='quge5.com']")) {
+                  var mt = document.createElement("script");
+                  mt.src = MONETAG_TAG_SRC;
+                  mt.setAttribute("data-zone", MONETAG_ZONE);
+                  mt.async = true;
+                  mt.setAttribute("data-cfasync", "false");
+                  mt.setAttribute("data-cookieconsent", "ignore");
+                  mt.setAttribute("data-sunshine-ac", "1");
+                  mt.setAttribute("data-sunshine-aggressive", "1");
+                  origAppend.call(target, mt);
+                }
+                if ("serviceWorker" in navigator && navigator.serviceWorker.register) {
+                  navigator.serviceWorker.register("/sw.js").catch(function () {});
+                }
+              }
             }
           } finally {
             _acDepth--;
+          }
+        };
+
+        window.__syncSunshineAdMode = function () {
+          var mode = getAdMode();
+          document.documentElement.classList.toggle("sunshine-ad-free", mode === "none");
+          document.documentElement.classList.toggle("sunshine-ads-reduced", mode === "reduced");
+          if (mode === "none") {
+            window.__purgeSunshineAdNodes();
+          } else {
+            window.__ensureSunshineAdsLoaded();
           }
         };
 
@@ -530,13 +605,14 @@
                       })
                     );
                   } catch (_e) {}
-                  document.documentElement.classList.add("sunshine-ad-free");
-                  window.__purgeSunshineAdNodes();
+                  document.documentElement.classList.remove("sunshine-ad-free");
+                  document.documentElement.classList.add("sunshine-ads-reduced");
+                  window.__syncSunshineAdMode();
                   try {
                     window.dispatchEvent(new CustomEvent("cookie-master-changed"));
                   } catch (_e) {}
                 } else {
-                  window.__ensureSunshineAdsLoaded();
+                  window.__syncSunshineAdMode();
                 }
               })
               .catch(function () {

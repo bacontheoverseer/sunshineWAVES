@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useMemo, useCallback } from "preact/hooks";
 import { memo } from "preact/compat";
+import AdSlot from "./AdSlot.tsx";
 import { moderateChatMessage } from "../core/contentFilter.ts";
 import {
   batchedLocalStorageGet,
@@ -6833,6 +6834,12 @@ export default function ChatModal() {
             </div>
           )}
 
+          {/* Sidebar ad units for non-Cookie Master users */}
+          <div class="chat-sidebar-ads-wrap">
+            <AdSlot placement="chat-sidebar" format="rectangle" />
+            <AdSlot placement="chat-sidebar" format="horizontal" />
+          </div>
+
           {/* User profile footer (click to view your own profile) */}
           <div
             class="chat-sidebar-user"
@@ -7272,6 +7279,12 @@ export default function ChatModal() {
             </div>
           </div>
 
+          <AdSlot
+            key={`chat-top-${activeChannel}`}
+            placement="chat-top"
+            format="horizontal"
+          />
+
           {/* Voice Stage (shown when viewing a voice channel or an active DM call) */}
           {stageVoiceRoomId && (
             <div class="chat-voice-stage">
@@ -7617,6 +7630,13 @@ export default function ChatModal() {
                         : undefined
                     }
                   >
+                    {idx > 0 && idx % 12 === 0 && (
+                      <AdSlot
+                        key={`chat-infeed-${activeChannel}-${idx}`}
+                        placement="chat-infeed"
+                        format="horizontal"
+                      />
+                    )}
                     {showDayDivider && (
                       <div class="chat-date-divider" role="separator">
                         <span>{formatDayDividerLabel(msgTs)}</span>
@@ -7785,6 +7805,11 @@ export default function ChatModal() {
               </button>
             </div>
           )}
+          <AdSlot
+            key={`chat-bottom-${activeChannel}`}
+            placement="chat-bottom"
+            format="horizontal"
+          />
           <div class="chat-input-container">
             {!cloudUser ? (
               <div class="chat-auth-locked">

@@ -1257,7 +1257,6 @@ html.low-power-device .game-grid-container {
 
 html.sunshine-ad-free .sunshine-ad-node,
 body.browser-view .sunshine-ad-node,
-body.games-view .sunshine-ad-node,
 body.apps-view .sunshine-ad-node,
 body.studio-view .sunshine-ad-node,
 body.shop-view .sunshine-ad-node,
@@ -5187,13 +5186,96 @@ html.chromebook-mode body.studio-view.game-active-perf-mode .studio-quickstart-b
 }
 
 
-/* Hide AdSense & Adsterra containers immediately whenever ad-free / Cookie Master / Admin toggle is active */
+/* Hide AdSense & Adsterra containers immediately whenever No Ads toggle / Ad-Free Pass is active */
 html.sunshine-ad-free ins.adsbygoogle,
 html.sunshine-ad-free .google-auto-placed,
-html.sunshine-ad-free .sunshine-ad-node {
+html.sunshine-ad-free .sunshine-ad-node,
+html.sunshine-ad-free .sunshine-ad-slot {
   display: none !important;
   visibility: hidden !important;
   pointer-events: none !important;
+}
+
+/* Cookie Master reduced-ads mode hides in-app chat/game ad slots while allowing lighter AdSense */
+html.sunshine-ads-reduced .sunshine-ad-slot {
+  display: none !important;
+}
+
+/* Dedicated Games & Chatroom ad slots for non-Cookie Master users */
+.sunshine-ad-slot {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 12px;
+  background: rgba(14, 17, 26, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 10px;
+}
+
+.sunshine-ad-slot-label {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.36);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.sunshine-ad-slot .sunshine-ad-ins {
+  width: 100%;
+  min-height: 50px;
+}
+
+.sunshine-ad-slot--games-top,
+.sunshine-ad-slot--games-bottom {
+  margin: 0 0 14px;
+  min-height: 90px;
+}
+
+.sunshine-ad-slot--games-bottom {
+  margin: 16px 0 6px;
+}
+
+.sunshine-ad-slot--games-infeed {
+  grid-column: 1 / -1;
+  min-height: 90px;
+  margin: 6px 0;
+}
+
+.sunshine-ad-slot--chat-top,
+.sunshine-ad-slot--chat-bottom {
+  margin: 6px 12px;
+  width: calc(100% - 24px);
+  min-height: 60px;
+  flex-shrink: 0;
+}
+
+.sunshine-ad-slot--chat-infeed {
+  margin: 8px 0;
+  min-height: 64px;
+}
+
+.chat-sidebar-ads-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  flex-shrink: 0;
+}
+
+.sunshine-ad-slot--chat-sidebar {
+  min-height: 68px;
+  padding: 4px 6px;
+  border-radius: 10px;
 }
 
 

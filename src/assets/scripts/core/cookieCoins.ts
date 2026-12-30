@@ -194,13 +194,21 @@ export function getAdFreeUntil(): number {
   }
 }
 
-export function isAdFreeActive(): boolean {
+export type AdMode = "none" | "reduced" | "full";
+
+export function getAdMode(): AdMode {
   try {
     const ov = localStorage.getItem("sunshine_server_ads_override");
-    if (ov === "off") return true;
-    if (ov === "force_on") return false;
+    if (ov === "off") return "none";
+    if (ov === "force_on") return "full";
   } catch {}
-  return isCookieMasterActive() || getAdFreeUntil() > Date.now();
+  if (getAdFreeUntil() > Date.now()) return "none";
+  if (isCookieMasterActive()) return "reduced";
+  return "full";
+}
+
+export function isAdFreeActive(): boolean {
+  return getAdMode() === "none";
 }
 
 export function applyServerAdsConfig(
@@ -216,17 +224,28 @@ export function applyServerAdsConfig(
     localStorage.setItem("sunshine_server_ads_override", ov);
   } catch {}
   syncAdFreeDomClass();
+  try {
+    window.dispatchEvent(
+      new CustomEvent("sunshine-ad-free-changed", {
+        detail: { mode: getAdMode(), until: getAdFreeUntil(), masterActive: isCookieMasterActive() },
+      }),
+    );
+  } catch {}
 }
 
 export function syncAdFreeDomClass(): void {
   try {
-    const adFree = isAdFreeActive();
-    document.documentElement.classList.toggle("sunshine-ad-free", adFree);
+    const mode = getAdMode();
+    document.documentElement.classList.toggle("sunshine-ad-free", mode === "none");
+    document.documentElement.classList.toggle("sunshine-ads-reduced", mode === "reduced");
     const w = window as unknown as {
       __purgeSunshineAdNodes?: () => void;
       __ensureSunshineAdsLoaded?: () => void;
+      __syncSunshineAdMode?: () => void;
     };
-    if (adFree) {
+    if (typeof w.__syncSunshineAdMode === "function") {
+      w.__syncSunshineAdMode();
+    } else if (mode === "none") {
       w.__purgeSunshineAdNodes?.();
     } else {
       w.__ensureSunshineAdsLoaded?.();

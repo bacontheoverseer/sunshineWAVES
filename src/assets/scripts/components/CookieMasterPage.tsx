@@ -810,7 +810,7 @@ export default function CookieMasterPage() {
                     textTransform: "lowercase",
                   }}
                 >
-                  monthly membership · ad-free operation cookie, daily coins & upcoming perks
+                  monthly membership · reduced ads, daily coins &amp; upcoming perks
                 </p>
               </div>
             </div>
@@ -967,12 +967,12 @@ export default function CookieMasterPage() {
                 <i class="fa-solid fa-shield-halved"></i>
               </div>
               <h3 class="app-card-title" style={{ fontSize: "14px" }}>
-                ad-free operation cookie
+                reduced ads on operation cookie
               </h3>
             </div>
             <p class="app-card-desc">
-              Browse the Operation Cookie dashboard, use community chat, and switch custom UI
-              themes with zero banner ads while your membership is active.
+              Enjoy a much lighter ad experience — no popups, no chatroom ads, and no games page
+              ads while your Cookie Master membership is active.
             </p>
           </article>
 
