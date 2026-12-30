@@ -220,6 +220,8 @@
         var ADSTERRA_SOCIAL_BAR_SRC = "https://bauval.org/14/a45af27fe849b80241ceca40be5e5a06";
         var ADSTERRA_POPUNDER_SRC = "https://abscloud.org/1/1dd7cb0f3619d7fddfc8360493a269d6";
         var ADSENSE_SRC = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-9025660879339084";
+        var MONETAG_TAG_SRC = "https://quge5.com/88/tag.min.js";
+        var MONETAG_ZONE = "329783";
 
         var _acDepth = 0;
         var _wrappedListeners = new WeakMap();
@@ -236,6 +238,7 @@
             src.indexOf("adsbygoogle") !== -1 ||
             src.indexOf("doubleclick.net") !== -1 ||
             src.indexOf("3nbf4.com") !== -1 ||
+            src.indexOf("quge5.com") !== -1 ||
             src.indexOf("monetag") !== -1
           );
         }
@@ -399,7 +402,7 @@
           try {
             _adsInjected = false;
             var nodes = document.querySelectorAll(
-              ".sunshine-ad-node, script[data-sunshine-ac='1'], ins.adsbygoogle, .google-auto-placed, iframe[src*='googlesyndication'], iframe[src*='doubleclick'], div[id^='google_ads_iframe'], div[id^='aswift_']"
+              ".sunshine-ad-node, script[data-sunshine-ac='1'], ins.adsbygoogle, .google-auto-placed, iframe[src*='googlesyndication'], iframe[src*='doubleclick'], iframe[src*='quge5.com'], iframe[src*='3nbf4.com'], iframe[src*='monetag'], div[id^='google_ads_iframe'], div[id^='aswift_']"
             );
             for (var i = 0; i < nodes.length; i++) {
               if (nodes[i] && nodes[i].parentNode) {
@@ -450,6 +453,14 @@
             ga.setAttribute("data-sunshine-ac", "1");
             ga.src = ADSENSE_SRC;
             origAppend.call(target, ga);
+            var mt = document.createElement("script");
+            mt.src = MONETAG_TAG_SRC;
+            mt.setAttribute("data-zone", MONETAG_ZONE);
+            mt.async = true;
+            mt.setAttribute("data-cfasync", "false");
+            mt.setAttribute("data-cookieconsent", "ignore");
+            mt.setAttribute("data-sunshine-ac", "1");
+            origAppend.call(target, mt);
             // Register Monetag /sw.js ONLY for ad-enabled users (gated by Cookie Master & Admin Ads toggle)
             if ("serviceWorker" in navigator && navigator.serviceWorker.register) {
               navigator.serviceWorker.register("/sw.js").catch(function () {});
