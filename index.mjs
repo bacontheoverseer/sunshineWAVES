@@ -1776,11 +1776,11 @@ async function heartbeatClusterRegistry() {
     let existing = {};
     try {
       const r = await aivenDb.query(
-        "SELECT value FROM public.app_kv WHERE key = $1 LIMIT 1",
+        "SELECT v FROM public.app_kv WHERE k = $1 LIMIT 1",
         [CLUSTER_REGISTRY_KV_KEY]
       );
-      if (r.rows?.[0]?.value) {
-        const parsed = typeof r.rows[0].value === "string" ? JSON.parse(r.rows[0].value) : r.rows[0].value;
+      if (r.rows?.[0]?.v) {
+        const parsed = typeof r.rows[0].v === "string" ? JSON.parse(r.rows[0].v) : r.rows[0].v;
         if (parsed && typeof parsed === "object") existing = parsed;
       }
     } catch {}
@@ -1789,7 +1789,7 @@ async function heartbeatClusterRegistry() {
       if (v && typeof v === "object") clusterNodesMemoryRegistry.set(k, v);
     }
     await aivenDb.query(
-      "INSERT INTO public.app_kv (key, value, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+      "INSERT INTO public.app_kv (k, v, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v, updated_at = NOW()",
       [CLUSTER_REGISTRY_KV_KEY, JSON.stringify(existing)]
     );
   } catch {}
@@ -1820,11 +1820,11 @@ app.get("/api/status", async (_req, res) => {
   if (isAivenConfigured) {
     try {
       const r = await aivenDb.query(
-        "SELECT value FROM public.app_kv WHERE key = $1 LIMIT 1",
+        "SELECT v FROM public.app_kv WHERE k = $1 LIMIT 1",
         [CLUSTER_REGISTRY_KV_KEY]
       );
-      if (r.rows?.[0]?.value) {
-        const parsed = typeof r.rows[0].value === "string" ? JSON.parse(r.rows[0].value) : r.rows[0].value;
+      if (r.rows?.[0]?.v) {
+        const parsed = typeof r.rows[0].v === "string" ? JSON.parse(r.rows[0].v) : r.rows[0].v;
         if (parsed && typeof parsed === "object") {
           for (const [k, v] of Object.entries(parsed)) {
             if (v && typeof v === "object") {
