@@ -367,6 +367,9 @@ export class CloudSync {
 
   async init(): Promise<void> {
     document.addEventListener("toggleAuthModal", () => this.toggleModal());
+    if (!this.isAuthenticated) {
+      void this.preloadTurnstile();
+    }
     this.hookStorage();
     requestPersistentBrowserStorage();
 
@@ -1210,7 +1213,7 @@ export class CloudSync {
                             <i class="fa-solid fa-eye password-toggle" data-target="login-password" style="position: absolute; right: 10px; top: 59%; transform: translateY(-50%); cursor: pointer; color: var(--text-muted); font-size: 13px;"></i>
                         </div>
 
-                        <div id="login-turnstile-container" style="margin-top: 12px; display: flex; justify-content: center;"></div>
+                        <div id="login-turnstile-container" style="margin-top: 12px; min-height: 65px; display: flex; align-items: center; justify-content: center;"></div>
 
                         <div style="text-align: center;">
                             <button type="submit" class="auth-action-btn" style="width: 55%; margin-top: 15px;">login</button>
@@ -1229,7 +1232,7 @@ export class CloudSync {
                         </div>
                         <div id="reg-password-feedback" style="font-size: 11px; color: var(--text-muted); margin-top: 4px; text-align: left; min-height: 14px;">8+ chars, 1 number, 1 symbol</div>
 
-                        <div id="reg-turnstile-container" style="margin-top: 10px; display: flex; justify-content: center;"></div>
+                        <div id="reg-turnstile-container" style="margin-top: 10px; min-height: 65px; display: flex; align-items: center; justify-content: center;"></div>
 
                         <div style="text-align: center;">
                             <button type="submit" class="auth-action-btn" style="width: 65%; margin-top: 15px;">sign up for cloudsync</button>
@@ -1331,60 +1334,17 @@ export class CloudSync {
     void this.initTurnstileWidget();
   }
 
-  mountTurnstileWidgets(): void {
-    const siteKey = this._turnstileSiteKey;
-    if (!siteKey || !window.turnstile) return;
-
-    const regContainer = document.getElementById("reg-turnstile-container");
-    if (regContainer && !this._turnstileWidgetId) {
-      this._turnstileWidgetId = window.turnstile.render(regContainer, {
-        sitekey: siteKey,
-        theme: "dark",
-        callback: (token: string) => {
-          this._turnstileToken = token || "";
-        },
-        "expired-callback": () => {
-          this._turnstileToken = "";
-        },
-        "error-callback": () => {
-          this._turnstileToken = "";
-        },
-      });
-    }
-
-    const loginContainer = document.getElementById("login-turnstile-container");
-    if (loginContainer && !this._loginTurnstileWidgetId) {
-      this._loginTurnstileWidgetId = window.turnstile.render(loginContainer, {
-        sitekey: siteKey,
-        theme: "dark",
-        callback: (token: string) => {
-          this._loginTurnstileToken = token || "";
-        },
-        "expired-callback": () => {
-          this._loginTurnstileToken = "";
-        },
-        "error-callback": () => {
-          this._loginTurnstileToken = "";
-        },
-      });
-    }
-  }
-
-  async initTurnstileWidget(): Promise<void> {
+  async preloadTurnstile(): Promise<void> {
     try {
-      const res = await fetch("/api/auth/turnstile-config", { cache: "no-store" });
-      if (!res.ok) return;
-      const cfg = (await res.json()) as { enabled?: boolean; siteKey?: string };
-      const siteKey = typeof cfg?.siteKey === "string" ? cfg.siteKey.trim() : "";
-      this._turnstileEnabled = Boolean(cfg?.enabled && siteKey);
-      this._turnstileSiteKey = siteKey;
-      if (!siteKey) return;
-
-      if (window.turnstile) {
-        this.mountTurnstileWidgets();
-        return;
+      if (!this._turnstileSiteKey) {
+        const res = await fetch("/api/auth/turnstile-config", { cache: "no-store" });
+        if (!res.ok) return;
+        const cfg = (await res.json()) as { enabled?: boolean; siteKey?: string };
+        const siteKey = typeof cfg?.siteKey === "string" ? cfg.siteKey.trim() : "";
+        this._turnstileEnabled = Boolean(cfg?.enabled && siteKey);
+        this._turnstileSiteKey = siteKey;
       }
-
+      if (!this._turnstileSiteKey || window.turnstile) return;
       if (!document.getElementById("cf-turnstile-script")) {
         const script = document.createElement("script");
         script.id = "cf-turnstile-script";
@@ -1394,6 +1354,82 @@ export class CloudSync {
         script.onload = () => this.mountTurnstileWidgets();
         document.head.appendChild(script);
       }
+    } catch {}
+  }
+
+  mountTurnstileWidgets(): void {
+    const siteKey = this._turnstileSiteKey;
+    if (!siteKey || !window.turnstile) return;
+
+    const regContainer = document.getElementById("reg-turnstile-container");
+    const regVisible = Boolean(regContainer && regContainer.offsetParent !== null);
+    if (regContainer && regVisible) {
+      if (!this._turnstileWidgetId || regContainer.childElementCount === 0) {
+        regContainer.innerHTML = "";
+        this._turnstileWidgetId = window.turnstile.render(regContainer, {
+          sitekey: siteKey,
+          theme: "dark",
+          callback: (token: string) => {
+            this._turnstileToken = token || "";
+          },
+          "expired-callback": () => {
+            this._turnstileToken = "";
+          },
+          "error-callback": () => {
+            this._turnstileToken = "";
+          },
+        });
+      }
+    }
+
+    const loginContainer = document.getElementById("login-turnstile-container");
+    const loginVisible = Boolean(loginContainer && loginContainer.offsetParent !== null);
+    if (loginContainer && loginVisible) {
+      if (!this._loginTurnstileWidgetId || loginContainer.childElementCount === 0) {
+        loginContainer.innerHTML = "";
+        this._loginTurnstileWidgetId = window.turnstile.render(loginContainer, {
+          sitekey: siteKey,
+          theme: "dark",
+          callback: (token: string) => {
+            this._loginTurnstileToken = token || "";
+          },
+          "expired-callback": () => {
+            this._loginTurnstileToken = "";
+          },
+          "error-callback": () => {
+            this._loginTurnstileToken = "";
+          },
+        });
+      }
+    }
+  }
+
+  async initTurnstileWidget(): Promise<void> {
+    try {
+      await this.preloadTurnstile();
+      if (!this._turnstileSiteKey) return;
+
+      if (window.turnstile) {
+        this.mountTurnstileWidgets();
+        return;
+      }
+
+      const existingScript = document.getElementById("cf-turnstile-script") as HTMLScriptElement | null;
+      if (existingScript) {
+        existingScript.addEventListener("load", () => this.mountTurnstileWidgets(), { once: true });
+      }
+
+      // Fast polling guard in case the script finished loading before our listener attached
+      let tries = 0;
+      const timer = window.setInterval(() => {
+        tries++;
+        if (window.turnstile) {
+          window.clearInterval(timer);
+          this.mountTurnstileWidgets();
+        } else if (tries >= 65) {
+          window.clearInterval(timer);
+        }
+      }, 150);
     } catch {}
   }
 
@@ -1640,6 +1676,7 @@ export class CloudSync {
       modal.classList.remove("fade-out-prompt");
       modal.classList.add("fade-in-prompt");
       overlay?.classList.add("show");
+      void this.initTurnstileWidget();
     }
   }
 
