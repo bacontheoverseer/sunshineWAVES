@@ -359,10 +359,74 @@ export class CloudSync {
     this.init();
   }
 
+  _lastAutoPromptAt: number = 0;
+  _pagePromptWired: boolean = false;
+
+  async openAuthPopupForGuest(): Promise<void> {
+    if (this.isAuthenticated) return;
+    const now = Date.now();
+    if (now - this._lastAutoPromptAt < 1500) return;
+    const existing = document.getElementById("auth-modal") as HTMLElement | null;
+    if (existing && existing.style.display === "flex" && !existing.classList.contains("fade-out-prompt")) {
+      return;
+    }
+    this._lastAutoPromptAt = now;
+    if (!existing) {
+      await this.createAuthModal();
+    }
+    const modal = document.getElementById("auth-modal") as HTMLElement | null;
+    if (!modal || this.isAuthenticated) return;
+    const overlay = document.getElementById("overlay") as HTMLElement | null;
+    this.updateModalState();
+    modal.style.display = "flex";
+    modal.classList.remove("fade-out-prompt");
+    modal.classList.add("fade-in-prompt");
+    overlay?.classList.add("show");
+    void this.initTurnstileWidget();
+  }
+
+  wireGuestPagePrompts(): void {
+    if (this._pagePromptWired || typeof window === "undefined") return;
+    this._pagePromptWired = true;
+
+    const trigger = () => {
+      if (this.isAuthenticated) return;
+      window.setTimeout(() => {
+        if (!this.isAuthenticated) void this.openAuthPopupForGuest();
+      }, 120);
+    };
+
+    // Re-prompt whenever a signed-out user switches to another page/view (games, apps, browser, shop, studio, etc.)
+    const VIEW_CLASSES = ["games-view", "apps-view", "studio-view", "shop-view", "master-view", "browser-view"];
+    let lastViewKey = VIEW_CLASSES.filter((c) => document.body.classList.contains(c)).join(",");
+    try {
+      const obs = new MutationObserver(() => {
+        if (this.isAuthenticated) return;
+        const nextKey = VIEW_CLASSES.filter((c) => document.body.classList.contains(c)).join(",");
+        if (nextKey !== lastViewKey) {
+          lastViewKey = nextKey;
+          if (nextKey) trigger();
+        }
+      });
+      obs.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    } catch {}
+
+    // Re-prompt when opening major overlays/pages (stream, casino, cookiemc, chat, links, browser history)
+    for (const ev of ["sunshine:open-casino", "sunshine:open-cookiemc", "sunshine:toggle-apps", "popstate", "hashchange"]) {
+      window.addEventListener(ev, trigger);
+    }
+    for (const ev of ["openStreamView", "toggleChatModal"]) {
+      document.addEventListener(ev, trigger);
+    }
+  }
+
   async enforceAuthGate(): Promise<void> {
-    // Login is optional for browsing; remove any leftover gate backdrop.
     const gate = document.getElementById("auth-gate-backdrop");
     if (gate) gate.remove();
+    this.wireGuestPagePrompts();
+    if (!this.isAuthenticated) {
+      await this.openAuthPopupForGuest();
+    }
   }
 
   async init(): Promise<void> {
