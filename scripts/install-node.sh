@@ -136,6 +136,8 @@ EOF
 systemctl daemon-reload
 systemctl enable --now sunshinewaves
 systemctl restart sunshinewaves
+chmod +x "$APP_DIR/scripts/deploy-all.sh" 2>/dev/null || true
+ln -sf "$APP_DIR/scripts/deploy-all.sh" /usr/local/bin/deploy-all 2>/dev/null || true
 sleep 4
 
 echo ""

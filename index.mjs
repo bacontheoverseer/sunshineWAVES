@@ -1999,6 +1999,79 @@ app.get("/api/status", async (_req, res) => {
   });
 });
 
+let selfDeployInProgress = false;
+async function triggerLocalSelfDeploy(rebuild = false, by = "cluster") {
+  if (selfDeployInProgress) return { started: false, reason: "already_running" };
+  const gitDir = path.join(__dirname, ".git");
+  if (!fs.existsSync(gitDir)) {
+    console.warn("[cluster-deploy] skipped on", NODE_INSTANCE_ID, "(no .git directory in", __dirname, ")");
+    return { started: false, reason: "no_git_repo" };
+  }
+  selfDeployInProgress = true;
+  console.log(`[cluster-deploy] starting ${rebuild ? "full build + restart" : "fast pull + restart"} on ${NODE_INSTANCE_ID} (requested by ${by})`);
+  try {
+    const cmd = rebuild
+      ? "git pull origin main && bun install && bun run build"
+      : "git pull origin main";
+    const child = spawn("bash", ["-lc", cmd], {
+      cwd: __dirname,
+      env: { ...process.env, PATH: `${process.env.HOME || "/root"}/.bun/bin:${process.env.PATH || ""}` },
+      stdio: "inherit",
+    });
+    child.on("close", (code) => {
+      selfDeployInProgress = false;
+      if (code === 0) {
+        console.log("[cluster-deploy] update succeeded on", NODE_INSTANCE_ID, "— restarting process...");
+        setTimeout(() => process.exit(0), 400);
+      } else {
+        console.error("[cluster-deploy] update exited with code", code, "on", NODE_INSTANCE_ID);
+      }
+    });
+    return { started: true, rebuild, nodeId: NODE_INSTANCE_ID };
+  } catch (err) {
+    selfDeployInProgress = false;
+    console.error("[cluster-deploy] spawn failed:", err?.message || err);
+    return { started: false, reason: err?.message || "spawn_failed" };
+  }
+}
+
+app.post("/api/admin/cluster/deploy", express.json(), async (req, res) => {
+  try {
+    const remoteIp = String(req.socket?.remoteAddress || "").replace(/^::ffff:/, "");
+    const isLocalLoopback = remoteIp === "127.0.0.1" || remoteIp === "::1";
+    const providedSecret = String(req.headers["x-cluster-secret"] || "");
+    const secretValid = Boolean(providedSecret && providedSecret === CLOUDSYNC_JWT_SECRET);
+    let isOwner = false;
+    if (!isLocalLoopback && !secretValid) {
+      const authUser = await getAuthenticatedCloudSyncUser(req);
+      isOwner = Boolean(authUser && OWNER_USERNAMES.has(String(authUser.username || "").toLowerCase()));
+    }
+    if (!isLocalLoopback && !secretValid && !isOwner) {
+      return res.status(403).json({ success: false, error: "owner or local loopback required" });
+    }
+    const rebuild = Boolean(req.body?.rebuild);
+    const by = String(req.body?.by || (isLocalLoopback ? "cli" : "owner"));
+    if (isAivenConfigured) {
+      const msg = JSON.stringify({
+        originNode: NODE_INSTANCE_ID,
+        target: "all",
+        payload: { type: "cluster:deploy", rebuild, by, at: Date.now() },
+      });
+      await aivenDb.query("SELECT pg_notify($1, $2)", [CLUSTER_NOTIFY_CHANNEL, msg]).catch(() => {});
+    }
+    const localResult = await triggerLocalSelfDeploy(rebuild, by);
+    return res.json({
+      success: true,
+      broadcasted: isAivenConfigured,
+      rebuild,
+      originNode: NODE_INSTANCE_ID,
+      local: localResult,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err?.message || "deploy error" });
+  }
+});
+
 app.get("/api/config/public", (_req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Cache-Control", "public, max-age=60");
@@ -8206,7 +8279,14 @@ async function startClusterListener() {
     if (msg.channel !== CLUSTER_NOTIFY_CHANNEL || !msg.payload) return;
     try {
       const parsed = JSON.parse(msg.payload);
-      if (!parsed || parsed.originNode === NODE_INSTANCE_ID || !parsed.payload) return;
+      if (!parsed || !parsed.payload) return;
+      if (parsed.payload.type === "cluster:deploy") {
+        if (parsed.originNode !== NODE_INSTANCE_ID) {
+          void triggerLocalSelfDeploy(Boolean(parsed.payload.rebuild), String(parsed.payload.by || "cluster"));
+        }
+        return;
+      }
+      if (parsed.originNode === NODE_INSTANCE_ID) return;
       broadcastToClients(parsed.payload, parsed.target || "all", { fromCluster: true });
     } catch {}
   });

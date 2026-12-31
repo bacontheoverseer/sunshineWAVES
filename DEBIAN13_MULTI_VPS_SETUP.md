@@ -40,6 +40,20 @@ curl -fsSL https://raw.githubusercontent.com/bacontheoverseer/sunshineWAVES/main
 
 ---
 
+## Deploy / Update ALL Servers at Once (1 Command on ANY VPS)
+
+- **Fast backend pull + restart everywhere (~3 seconds):**
+  ```bash
+  deploy-all
+  ```
+- **Full frontend build + restart everywhere (~60 seconds):**
+  ```bash
+  deploy-all --build
+  ```
+*(Works from any VPS without SSHing into the other servers — it broadcasts `cluster:deploy` over Aiven Postgres to every online node simultaneously!)*
+
+---
+
 ## List All Connected Worker Nodes
 
 Run on **Main VPS (`162.35.58.55`)**:
