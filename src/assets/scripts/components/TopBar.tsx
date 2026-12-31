@@ -303,6 +303,23 @@ export default function TopBar() {
               <span class="top-cat-item-icon"><i class="fa-solid fa-cubes"></i></span>
               <span class="top-cat-item-label">creative studio</span>
             </a>
+            <a
+              href="#"
+              id="casino-btn"
+              class="top-cat-item top-cat-item--stacked"
+              title="Cookie Coins Casino (virtual currency only — not real money)"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpenCategory(null);
+                window.dispatchEvent(new CustomEvent("sunshine:open-casino"));
+              }}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-dice"></i></span>
+              <span class="top-cat-item-text-col">
+                <span class="top-cat-item-label">casino</span>
+                <span class="top-cat-item-sublabel">not real money</span>
+              </span>
+            </a>
           </div>
         </div>
 

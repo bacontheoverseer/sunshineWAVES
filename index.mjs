@@ -151,7 +151,17 @@ const apiLimiter = rateLimit({
   max: 2000,
   standardHeaders: true,
   legacyHeaders: false,
-  skip: (req) => String(req.path || "").startsWith("/chat/media/"),
+  skip: (req) => {
+    const p = String(req.path || "");
+    return (
+      p.startsWith("/chat/media/") ||
+      p.startsWith("/ads/moderate-images") ||
+      p.startsWith("/radon/") ||
+      p.startsWith("/kazwire/") ||
+      p.startsWith("/playables/") ||
+      p.startsWith("/ugs/")
+    );
+  },
   message: { error: "too many requests, please try again later!" },
 });
 

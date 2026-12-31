@@ -1003,11 +1003,11 @@ export default function GamesPage() {
                 const normKey = normalizeGameKey(game.name);
                 return (
                   <>
-                    {idx > 0 && idx % 10 === 0 && (
+                    {idx > 0 && idx % 18 === 0 && (
                       <AdSlot
                         key={`games-infeed-${idx}`}
                         placement="games-infeed"
-                        variant={idx % 20 === 0 ? "banner728" : "native"}
+                        variant={idx % 36 === 0 ? "banner728" : "native"}
                       />
                     )}
                     <GameCard
