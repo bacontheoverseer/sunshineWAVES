@@ -1763,9 +1763,8 @@ function getLocalNodeMetrics() {
 function computeServerHealthStatus(node, nowMs) {
   const age = nowMs - Number(node?.lastSeen || 0);
   if (!node?.lastSeen || age > 180000) return "offline";
-  const load = Number(node.loadAvg1m || 0);
-  const mem = Number(node.memUsedPct || 0);
-  if (age > 75000 || load >= 3.5 || mem >= 88) return "degraded";
+  // Use heartbeat freshness (avoid false orange on shared LXC/OpenVZ hosts where os.loadavg/freemem reflect the whole host node)
+  if (age > 75000) return "degraded";
   return "operational";
 }
 
