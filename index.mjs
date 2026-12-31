@@ -1,3 +1,4 @@
+import os from "os";
 import { Readable } from "stream";
 import dotenv from "dotenv";
 dotenv.config();
