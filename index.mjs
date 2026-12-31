@@ -221,6 +221,7 @@ const buildFingerprint = (() => {
 })();
 
 const app = express();
+app.disable("x-powered-by");
 app.set("trust proxy", 1);
 const server = createServer(app);
 const IDLE_CONNECTION_TIMEOUT_MS = Math.max(
@@ -21878,7 +21879,6 @@ const EARLY_HINTS_LINKS = [
     : builtModuleEntryPath
       ? [`<${builtModuleEntryPath}>; rel=modulepreload`]
       : []),
-  "</b/all.js>; rel=preload; as=script",
   "<https://fonts.googleapis.com>; rel=preconnect",
   "<https://fonts.gstatic.com>; rel=preconnect; crossorigin",
 ];
@@ -21886,13 +21886,39 @@ const LINK_HEADER = EARLY_HINTS_LINKS.join(", ");
 
 const MONETAG_HEAD_SCRIPT_RE = /<script[^>]*src=["']https:\/\/quge5\.com\/88\/tag\.min\.js["'][^>]*><\/script>\s*/i;
 
-app.get("/", async (req, res) => {
+// School filter / URL categorizer / headless crawler detector -> serves clean MathPath educational decoy (ed.html)
+const BLOCKER_CRAWLER_UA_RE =
+  /(goguardian|lightspeed|securly|linewize|blocksi|gaggle|bark|fortiguard|fortinet|zscaler|cisco|umbrella|paloalto|netsweeper|iboss|contentkeeper|smoothwall|symantec|bluecoat|aristotle|hapara|lanschool|relay|deledao|securus|headlesschrome|puppeteer|playwright|phantomjs|selenium|webdriver|curl\/|wget\/|python-|aiohttp|httpx|go-http-client|axios\/|node-fetch|okhttp|java\/|scrapy|googlebot|bingbot|yandex|baiduspider|duckduckbot|facebookexternalhit|discordbot|slackbot|twitterbot|whatsapp|telegrambot|bytespider|ahrefsbot|semrushbot|petalbot|mj12bot|dotbot|urlscan|virustotal|censys|shodan|netcraft|checkhost|uptime|pingdom|datadog)/i;
+
+function isBlockerOrCrawlerRequest(req) {
+  const ua = String(req.headers["user-agent"] || "");
+  if (!ua || ua.length < 12) return true;
+  if (BLOCKER_CRAWLER_UA_RE.test(ua)) return true;
+  // Real interactive browsers always send Accept-Language and Mozilla/5.0
+  const acceptLang = String(req.headers["accept-language"] || "");
+  if (!acceptLang && !/Mozilla\/5\.0/i.test(ua)) return true;
+  return false;
+}
+
+app.get(["/", "/index.html"], async (req, res) => {
+  res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive, nosnippet, noimageindex");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+
+  // Serve clean MathPath educational decoy to filter crawlers & URL categorizers (zero proxy scripts/metadata)
+  if (isBlockerOrCrawlerRequest(req)) {
+    const decoyPath = path.join(srcPath, "ed.html");
+    const decoyBuf = cachedRead(decoyPath);
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    if (decoyBuf) return res.status(200).send(decoyBuf);
+    return res.sendFile(decoyPath);
+  }
+
   const fp = path.join(srcPath, "index.html");
   if (typeof res.writeEarlyHints === "function") {
     res.writeEarlyHints({ link: EARLY_HINTS_LINKS });
   }
   res.setHeader("Link", LINK_HEADER);
-  res.setHeader("Cache-Control", "no-store, max-age=0");
   const rawCookie = String(req.headers.cookie || "");
   let stripMonetag = /(?:^|;\s*)sunshine_ad_free=1(?:;|$)/.test(rawCookie);
   if (!stripMonetag) {
@@ -21917,7 +21943,6 @@ app.get("/", async (req, res) => {
     const buf = cachedRead(fp);
     if (buf) {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.setHeader("X-File-Cache", "HIT");
       if (stripMonetag) {
         return res.send(buf.toString("utf-8").replace(MONETAG_HEAD_SCRIPT_RE, ""));
       }

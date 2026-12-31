@@ -736,16 +736,32 @@ function _initSettings(): void {
 
   const siteCloakingPresets: Record<string, SiteCloakingPreset> = {
     none: {
-      title: "Operation Cookie",
-      icon: "/sunshinelogo.png",
-    },
-    google: {
-      title: "Google",
-      icon: "https://www.google.com/favicon.ico",
+      title: "Home",
+      icon: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232d6cdf'/><text x='16' y='22' font-size='18' font-family='sans-serif' font-weight='bold' text-anchor='middle' fill='white'>M</text></svg>",
     },
     "google classroom": {
       title: "Home - Classroom",
       icon: "https://www.gstatic.com/classroom/logo_square_rounded.svg",
+    },
+    coursera: {
+      title: "Coursera | Degrees, Certificates, & Free Online Courses",
+      icon: "https://d3njjcbhbojbot.cloudfront.net/web/images/favicons/favicon-v2-32x32.png",
+    },
+    "khan academy": {
+      title: "Dashboard | Khan Academy",
+      icon: "https://cdn.kastatic.org/images/favicon.ico",
+    },
+    desmos: {
+      title: "Desmos | Graphing Calculator",
+      icon: "https://www.desmos.com/assets/img/apps/graphing/favicon.ico",
+    },
+    mathpath: {
+      title: "MathPath – Personalized Learning",
+      icon: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232d6cdf'/><text x='16' y='22' font-size='18' font-family='sans-serif' font-weight='bold' text-anchor='middle' fill='white'>M</text></svg>",
+    },
+    google: {
+      title: "Google",
+      icon: "https://www.google.com/favicon.ico",
     },
     "google docs": {
       title: "Google Docs",
@@ -773,8 +789,17 @@ function _initSettings(): void {
     },
   };
 
+  // Strip any identifying OpenGraph / description / generator metadata from <head>
+  try {
+    document
+      .querySelectorAll(
+        'meta[property^="og:"], meta[name^="twitter:"], meta[name="description"], meta[name="keywords"], meta[name="author"], meta[name="generator"], meta[name="application-name"]',
+      )
+      .forEach((m) => m.remove());
+  } catch {}
+
   let focusCloakingEnabled: boolean =
-    localStorage.getItem("focusCloaking") !== "false";
+    localStorage.getItem("focusCloaking") === "true";
   let expectedTitle: string = originalTitle;
   let isUnloading: boolean = false;
 
@@ -803,34 +828,26 @@ function _initSettings(): void {
   }
 
   function updateTitleAndIcon(): void {
-    const titleTag = document.querySelector("title");
     let currentSiteCloakingName =
-      localStorage.getItem("siteCloaking") || "coursera";
+      localStorage.getItem("siteCloaking") || "google classroom";
     if (currentSiteCloakingName === "default") {
-      currentSiteCloakingName = "coursera";
-      localStorage.setItem("siteCloaking", "coursera");
+      currentSiteCloakingName = "google classroom";
+      localStorage.setItem("siteCloaking", "google classroom");
     }
 
-    let titleToSet = originalTitle;
-    let iconToSet = originalFavicon;
+    const fallbackPreset = siteCloakingPresets["google classroom"];
+    let titleToSet = fallbackPreset.title;
+    let iconToSet = fallbackPreset.icon;
 
     let isTabActive = !isUnloading && !document.hidden && document.hasFocus();
 
     if (focusCloakingEnabled && isTabActive) {
-      titleToSet = "Operation Cookie";
-      iconToSet = "/sunshinelogo.png";
+      titleToSet = siteCloakingPresets.mathpath.title;
+      iconToSet = siteCloakingPresets.mathpath.icon;
     } else {
-      const preset = siteCloakingPresets[currentSiteCloakingName];
-      if (
-        currentSiteCloakingName === "coursera" ||
-        (!preset && currentSiteCloakingName !== "none")
-      ) {
-        titleToSet = originalTitle;
-        iconToSet = originalFavicon;
-      } else if (preset) {
-        titleToSet = preset.title;
-        iconToSet = preset.icon;
-      }
+      const preset = siteCloakingPresets[currentSiteCloakingName] || fallbackPreset;
+      titleToSet = preset.title;
+      iconToSet = preset.icon;
     }
 
     applyExpectedTitleAndIcon(titleToSet, iconToSet);

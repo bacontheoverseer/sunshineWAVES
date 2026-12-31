@@ -204,8 +204,8 @@ export default function SettingsMenu() {
     loadCustomSiteThemes(),
   );
   const [siteCloaking, setSiteCloaking] = useState(() => {
-    const v = localStorage.getItem("siteCloaking") || "coursera";
-    return v === "default" ? "coursera" : v;
+    const v = localStorage.getItem("siteCloaking") || "google classroom";
+    return v === "default" ? "google classroom" : v;
   });
   const [linkCloaking, setLinkCloaking] = useState(
     () => localStorage.getItem("linkCloaking") || "none",
@@ -214,7 +214,7 @@ export default function SettingsMenu() {
     () => localStorage.getItem("preventClosing") !== "false",
   );
   const [focusCloaking, setFocusCloaking] = useState(
-    () => localStorage.getItem("focusCloaking") !== "false",
+    () => localStorage.getItem("focusCloaking") === "true",
   );
   const [chatLocalTimezone, setChatLocalTimezone] = useState(
     () => localStorage.getItem("chatLocalTimezone") !== "false",
@@ -561,16 +561,19 @@ export default function SettingsMenu() {
     "bing",
   ];
   const allSiteCloaking = [
-    "coursera",
-    "none",
-    "google",
     "google classroom",
+    "khan academy",
+    "desmos",
+    "mathpath",
+    "coursera",
     "google docs",
-    "youtube",
     "google drive",
     "schoology",
     "wikipedia",
     "canva",
+    "google",
+    "youtube",
+    "none",
   ];
   const allLinkCloaking = ["none", "about:blank", "blob:"];
   const allGameSources = [
