@@ -20,25 +20,37 @@ for arg in "$@"; do
 done
 
 echo "Triggering cluster-wide deploy (rebuild=${REBUILD})..."
-RESP=""
 PAYLOAD="{\"rebuild\":${REBUILD},\"by\":\"deploy-all\"}"
+SECRET=""
 
-# 1. Try direct local loopback (works on France / native systemd VPSes)
-RESP="$(curl -sS --connect-timeout 2 -X POST "http://127.0.0.1:${PORT}/api/admin/cluster/deploy" \
-  -H "Content-Type: application/json" \
-  -d "$PAYLOAD" 2>/dev/null || true)"
-
-# 2. If running on Main VPS (Docker container), call loopback inside the container directly
-if ! echo "$RESP" | grep -q '"success":true' && command -v docker >/dev/null 2>&1; then
+# Grab JWT_SECRET from running Docker container env (Main VPS) or local .env (worker VPS)
+if command -v docker >/dev/null 2>&1; then
   CID="$(docker ps -q --filter "publish=${PORT}" | head -n 1 || true)"
   if [[ -z "$CID" ]]; then
     CID="$(docker ps --format '{{.ID}} {{.Names}}' | grep -i -E 'sunshine|cookie|waves' | awk '{print $1}' | head -n 1 || true)"
   fi
   if [[ -n "$CID" ]]; then
-    echo "Found local Docker container (${CID}), triggering cluster deploy..."
-    RESP="$(docker exec "$CID" sh -c "curl -sS -X POST http://127.0.0.1:${PORT}/api/admin/cluster/deploy -H 'Content-Type: application/json' -d '${PAYLOAD}' || bun -e 'const r=await fetch(\"http://127.0.0.1:${PORT}/api/admin/cluster/deploy\",{method:\"POST\",headers:{\"content-type\":\"application/json\"},body:JSON.stringify({rebuild:${REBUILD},by:\"deploy-all\"})});console.log(await r.text())'" 2>/dev/null || true)"
+    SECRET="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$CID" 2>/dev/null | grep -m1 '^JWT_SECRET=' | cut -d= -f2- || true)"
   fi
 fi
+if [[ -z "$SECRET" && -f /root/sunshineWAVES/.env ]]; then
+  SECRET="$(grep -m1 '^JWT_SECRET=' /root/sunshineWAVES/.env | cut -d= -f2- | tr -d '"' || true)"
+fi
+if [[ -z "$SECRET" ]]; then
+  SECRET="dev_jwt_secret_cookie_super_safe_key_123"
+fi
+
+RESP=""
+for TARGET in "http://127.0.0.1:${PORT}" "http://162.35.58.55:${PORT}" "http://10.8.0.2:${PORT}"; do
+  RESP="$(curl -sS --connect-timeout 3 -X POST "${TARGET}/api/admin/cluster/deploy" \
+    -H "Content-Type: application/json" \
+    -H "x-cluster-secret: ${SECRET}" \
+    -d "$PAYLOAD" 2>/dev/null || true)"
+  if echo "$RESP" | grep -q '"success":true'; then
+    echo "Sent via ${TARGET}:"
+    break
+  fi
+done
 
 echo "$RESP"
 echo ""
