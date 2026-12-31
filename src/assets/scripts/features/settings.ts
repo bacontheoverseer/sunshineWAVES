@@ -995,24 +995,7 @@ function _initSettings(): void {
     updateTitleAndIcon();
   });
 
-  {
-    const applyText = (textStr: string): void => {
-      const stuffDiv = document.getElementById("stuff");
-      if (stuffDiv) {
-        stuffDiv.textContent = textStr;
-      }
-    };
-
-    window.__sunshineStuffData!
-      .then((data: Record<string, unknown> | null) => {
-        const location =
-          data && typeof data.location === "string"
-            ? data.location
-            : "unknown";
-        applyText(`server: ${location.toLowerCase()}`);
-      })
-      .catch(() => applyText(`server: unknown`));
-  }
+  // Footer bottom-left now renders the interactive "status" link directly in Footer.tsx
 
   document.addEventListener("siteCloakingUpdated", (e: Event) =>
     applyInitialSiteCloaking((e as CustomEvent<string>).detail),

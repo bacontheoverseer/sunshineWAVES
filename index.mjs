@@ -1729,23 +1729,160 @@ const CLUSTER_NODES = String(process.env.CLUSTER_NODES || "")
   .filter((s) => /^https?:\/\//i.test(s));
 let clusterSyncConnected = false;
 
-app.get("/api/health", (_req, res) => {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Cache-Control", "no-store, max-age=0");
+const CLUSTER_REGISTRY_KV_KEY = "cluster_nodes_registry_v1";
+const clusterNodesMemoryRegistry = new Map(); // nodeId -> nodeInfo
+
+function getResolvedNodeLocation() {
+  const envLoc = String(process.env.NODE_LOCATION || "").trim().toLowerCase();
+  if (envLoc) return envLoc;
+  const detected = String(typeof location === "string" ? location : "").trim().toLowerCase();
+  if (detected && detected !== "unknown") return detected;
+  if (NODE_INSTANCE_ID.toLowerCase().includes("debian") || NODE_ROLE === "secondary") return "france";
+  return "los angeles";
+}
+
+function getLocalNodeMetrics() {
   const load = typeof os.loadavg === "function" ? os.loadavg()[0] : 0;
   const totalMem = typeof os.totalmem === "function" ? os.totalmem() : 1;
   const freeMem = typeof os.freemem === "function" ? os.freemem() : 0;
   const memUsedPct = totalMem > 0 ? Math.round(((totalMem - freeMem) / totalMem) * 100) : 0;
-  res.json({
-    ok: true,
+  return {
     nodeId: NODE_INSTANCE_ID,
+    location: getResolvedNodeLocation(),
     role: NODE_ROLE,
     uptimeSec: Math.floor(process.uptime()),
     loadAvg1m: Number((load || 0).toFixed(2)),
     memUsedPct,
     activeClients: typeof liveClients !== "undefined" ? liveClients.size : 0,
     clusterSyncConnected,
+    lastSeen: Date.now(),
+  };
+}
+
+function computeServerHealthStatus(node, nowMs) {
+  const age = nowMs - Number(node?.lastSeen || 0);
+  if (!node?.lastSeen || age > 180000) return "offline";
+  const load = Number(node.loadAvg1m || 0);
+  const mem = Number(node.memUsedPct || 0);
+  if (age > 75000 || load >= 3.5 || mem >= 88) return "degraded";
+  return "operational";
+}
+
+async function heartbeatClusterRegistry() {
+  const local = getLocalNodeMetrics();
+  clusterNodesMemoryRegistry.set(local.nodeId, local);
+  if (!isAivenConfigured) return;
+  try {
+    let existing = {};
+    try {
+      const r = await aivenDb.query(
+        "SELECT value FROM public.app_kv WHERE key = $1 LIMIT 1",
+        [CLUSTER_REGISTRY_KV_KEY]
+      );
+      if (r.rows?.[0]?.value) {
+        const parsed = typeof r.rows[0].value === "string" ? JSON.parse(r.rows[0].value) : r.rows[0].value;
+        if (parsed && typeof parsed === "object") existing = parsed;
+      }
+    } catch {}
+    existing[local.nodeId] = local;
+    for (const [k, v] of Object.entries(existing)) {
+      if (v && typeof v === "object") clusterNodesMemoryRegistry.set(k, v);
+    }
+    await aivenDb.query(
+      "INSERT INTO public.app_kv (key, value, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+      [CLUSTER_REGISTRY_KV_KEY, JSON.stringify(existing)]
+    );
+  } catch {}
+}
+
+setTimeout(() => void heartbeatClusterRegistry(), 3500);
+const clusterRegTimer = setInterval(() => void heartbeatClusterRegistry(), 30000);
+if (typeof clusterRegTimer.unref === "function") clusterRegTimer.unref();
+
+app.get("/api/health", (_req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  const m = getLocalNodeMetrics();
+  res.json({
+    ok: true,
+    ...m,
     timestamp: Date.now(),
+  });
+});
+
+app.get("/api/status", async (_req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  const nowMs = Date.now();
+  const local = getLocalNodeMetrics();
+  clusterNodesMemoryRegistry.set(local.nodeId, local);
+
+  if (isAivenConfigured) {
+    try {
+      const r = await aivenDb.query(
+        "SELECT value FROM public.app_kv WHERE key = $1 LIMIT 1",
+        [CLUSTER_REGISTRY_KV_KEY]
+      );
+      if (r.rows?.[0]?.value) {
+        const parsed = typeof r.rows[0].value === "string" ? JSON.parse(r.rows[0].value) : r.rows[0].value;
+        if (parsed && typeof parsed === "object") {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (v && typeof v === "object") {
+              if (k === local.nodeId) clusterNodesMemoryRegistry.set(k, local);
+              else clusterNodesMemoryRegistry.set(k, v);
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // Merge auto-detected nodes by location (deduping stale random nodeIds in same location)
+  const byLocation = new Map();
+  const defaults = [
+    { nodeId: "vps1-main", location: "los angeles", role: "primary", lastSeen: 0, loadAvg1m: 0, memUsedPct: 0, activeClients: 0, uptimeSec: 0 },
+    { nodeId: "vps2-debian13", location: "france", role: "secondary", lastSeen: 0, loadAvg1m: 0, memUsedPct: 0, activeClients: 0, uptimeSec: 0 },
+  ];
+  for (const d of defaults) {
+    byLocation.set(d.location, { ...d });
+  }
+  for (const entry of clusterNodesMemoryRegistry.values()) {
+    const loc = String(entry?.location || "unknown").trim().toLowerCase();
+    const prev = byLocation.get(loc);
+    if (!prev || Number(entry.lastSeen || 0) >= Number(prev.lastSeen || 0) || entry.nodeId === local.nodeId) {
+      byLocation.set(loc, { ...entry, location: loc });
+    }
+  }
+
+  const servers = Array.from(byLocation.values())
+    .map((s) => ({
+      nodeId: s.nodeId,
+      location: s.location,
+      role: s.role || "node",
+      status: computeServerHealthStatus(s, nowMs),
+      loadAvg1m: Number(s.loadAvg1m || 0),
+      memUsedPct: Number(s.memUsedPct || 0),
+      activeClients: Number(s.activeClients || 0),
+      uptimeSec: Number(s.uptimeSec || 0),
+      lastSeen: Number(s.lastSeen || 0),
+      isCurrent: s.nodeId === local.nodeId || s.location === local.location,
+    }))
+    .sort((a, b) => {
+      if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+      if (a.location === "los angeles") return -1;
+      if (b.location === "los angeles") return 1;
+      return a.location.localeCompare(b.location);
+    });
+
+  res.json({
+    success: true,
+    activeNode: {
+      nodeId: local.nodeId,
+      location: local.location,
+      role: local.role,
+    },
+    servers,
+    timestamp: nowMs,
   });
 });
 

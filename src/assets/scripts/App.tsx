@@ -12,6 +12,7 @@ import LinksGeneratorModal from "./components/LinksGeneratorModal.tsx";
 import StreamPage from "./components/StreamPage.tsx";
 import WatchPartyModal from "./components/WatchPartyModal.tsx";
 import CookieCasinoModal from "./components/CookieCasinoModal.tsx";
+import StatusModal from "./components/StatusModal.tsx";
 import AdSlot from "./components/AdSlot.tsx";
 import { getAdMode, isCookieMasterActive } from "./core/cookieCoins.ts";
 
@@ -429,6 +430,7 @@ export default function App() {
         <Footer />
       </div>
       <CookieCasinoModal />
+      <StatusModal />
       {mountDecor && (
         <Suspense fallback={null}>
           <HomepageDecorations />
