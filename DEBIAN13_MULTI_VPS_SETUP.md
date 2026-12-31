@@ -1,52 +1,58 @@
-# Multi-VPS Offload & Failover Setup (Main VPS + Debian 13 VPS Without Dedicated IPv4)
+# Multi-VPS Copy-Paste Setup (Main VPS + Debian 13 VPS)
 
-This setup lets **VPS 1 (Main, `162.35.58.55`)** and **VPS 2 (Debian 13, no dedicated IPv4)** both store and run the full `sunshineWAVES` site, sync live chat/presence/Watch Parties/bans/ads in real time through **Aiven Postgres `LISTEN/NOTIFY`**, offload traffic to whichever node is fastest, and fail over automatically — **without Cloudflare Tunnel**.
+Every step below is a direct copy-paste command (run as `root` — no `sudo`, no manual file editing).
 
 ---
 
-## 1. Install Bun & Clone the App on Debian 13 (VPS 2)
-
-SSH into your Debian 13 VPS and run:
+## Step 1 — Run on Debian 13 (VPS 2): Install & Build
 
 ```bash
-sudo apt update && sudo apt install -y curl git unzip rsync ca-certificates caddy wireguard
-curl -fsSL https://bun.sh/install | bash
-export PATH="$HOME/.bun/bin:$PATH"
-echo 'export PATH="$HOME/.bun/bin:$PATH"' >> ~/.bashrc
-
-git clone https://github.com/bacontheoverseer/sunshineWAVES.git ~/sunshineWAVES
-cd ~/sunshineWAVES
-bun install
+apt update && apt install -y curl git unzip rsync ca-certificates caddy wireguard && \
+curl -fsSL https://bun.sh/install | bash && \
+export PATH="$HOME/.bun/bin:$PATH" && \
+echo 'export PATH="$HOME/.bun/bin:$PATH"' >> ~/.bashrc && \
+git clone https://github.com/bacontheoverseer/sunshineWAVES.git ~/sunshineWAVES && \
+cd ~/sunshineWAVES && \
+bun install && \
 bun run build
 ```
 
 ---
 
-## 2. Configure `.env` on BOTH VPSes
+## Step 2 — Run on Debian 13 (VPS 2): Copy `.env` from Main VPS & Set Node ID
 
-Copy your existing `.env` from **VPS 1** to **VPS 2** (keep the exact same `AIVEN_DATABASE_URL`, `JWT_SECRET`, `OPENAI_API_KEY`, `TAKO_KEY`, etc.), then add:
+*(It will ask for your Main VPS `162.35.58.55` root password once.)*
 
-### On VPS 1 (Main):
-```env
-NODE_ID=vps1-main
-NODE_ROLE=primary
-CLUSTER_NODES=https://operationcookie.xyz,https://node2.operationcookie.xyz
-```
+```bash
+scp root@162.35.58.55:/root/sunshineWAVES/.env ~/sunshineWAVES/.env && \
+cat << 'EOF' >> ~/sunshineWAVES/.env
 
-### On VPS 2 (Debian 13):
-```env
 NODE_ID=vps2-debian13
 NODE_ROLE=secondary
 CLUSTER_NODES=https://operationcookie.xyz,https://node2.operationcookie.xyz
+EOF
 ```
 
 ---
 
-## 3. Run `sunshineWAVES` as a systemd Service on Debian 13
+## Step 3 — Run on Main VPS (`162.35.58.55`): Update Repo & Set Node ID
 
-Create `/etc/systemd/system/sunshinewaves.service`:
+```bash
+cd ~/sunshineWAVES && git pull origin main && bun run build && \
+cat << 'EOF' >> ~/sunshineWAVES/.env
 
-```ini
+NODE_ID=vps1-main
+NODE_ROLE=primary
+CLUSTER_NODES=https://operationcookie.xyz,https://node2.operationcookie.xyz
+EOF
+```
+
+---
+
+## Step 4 — Run on Debian 13 (VPS 2): Auto-Start Service
+
+```bash
+cat << 'EOF' > /etc/systemd/system/sunshinewaves.service
 [Unit]
 Description=Operation Cookie (sunshineWAVES)
 After=network.target
@@ -63,84 +69,89 @@ RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
-```
-
-Enable and start it:
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now sunshinewaves
-curl http://127.0.0.1:3100/api/health
+EOF
+systemctl daemon-reload && systemctl enable --now sunshinewaves && sleep 2 && curl http://127.0.0.1:3100/api/health
 ```
 
 ---
 
-## 4. Connect VPS 2 Without Cloudflare Tunnel (Pick Option A or Option B — or Both!)
+## Step 5 — Connect VPS 2 to VPS 1 Over WireGuard (100% Self-Hosted, No Dedicated IPv4 Needed)
 
-### Option A — Direct Caddy + Public IPv6 (`AAAA` Record) *(Simplest + True Failover)*
-1. Find your Debian 13 VPS's public IPv6 address:
-   ```bash
-   ip -6 addr show scope global
-   ```
-2. Add an **`AAAA` DNS record** for `node2.operationcookie.xyz` pointing to that IPv6 address.
-   - *(Tip: If your DNS is on Cloudflare, turning on the normal orange-cloud proxy for that `AAAA` record automatically bridges IPv4-only school Chromebooks to your IPv6 VPS with **no `cloudflared` daemon**.)*
-3. Configure `/etc/caddy/Caddyfile` on Debian 13:
-   ```caddy
-   node2.operationcookie.xyz {
-       reverse_proxy 127.0.0.1:3100
-   }
-   ```
-   Then reload Caddy:
-   ```bash
-   sudo systemctl reload caddy
-   curl https://node2.operationcookie.xyz/api/health
-   ```
+### 5A. Run on Main VPS (`162.35.58.55`) — prints `VPS1_PUB` (copy it):
+```bash
+apt update && apt install -y wireguard && \
+wg genkey | tee /etc/wireguard/privatekey | wg pubkey > /etc/wireguard/publickey && \
+echo "VPS1_PUB=$(cat /etc/wireguard/publickey)"
+```
 
-### Option B — Self-Hosted WireGuard Mesh Into VPS 1 Caddy *(100% Zero Cloudflare, Works on All IPv4 & FreeDNS Domains)*
-If you want VPS 1 (`162.35.58.55`) to offload traffic directly to VPS 2 over an encrypted WireGuard link (zero Cloudflare):
-1. Generate WireGuard keys on both VPSes (`wg genkey | tee privatekey | wg pubkey > publickey`).
-2. **VPS 1 (`/etc/wireguard/wg0.conf`):**
-   ```ini
-   [Interface]
-   Address = 10.8.0.1/24
-   ListenPort = 51820
-   PrivateKey = <VPS1_PRIVATE_KEY>
+### 5B. Run on Debian 13 (VPS 2) — prints `VPS2_PUB` (copy it):
+```bash
+wg genkey | tee /etc/wireguard/privatekey | wg pubkey > /etc/wireguard/publickey && \
+echo "VPS2_PUB=$(cat /etc/wireguard/publickey)"
+```
 
-   [Peer]
-   PublicKey = <VPS2_PUBLIC_KEY>
-   AllowedIPs = 10.8.0.2/32
-   ```
-3. **VPS 2 (`/etc/wireguard/wg0.conf`):**
-   ```ini
-   [Interface]
-   Address = 10.8.0.2/24
-   PrivateKey = <VPS2_PRIVATE_KEY>
+### 5C. Run on Main VPS (`162.35.58.55`) — replace `PASTE_VPS2_PUB_HERE`:
+```bash
+VPS2_PUB="PASTE_VPS2_PUB_HERE"
+cat << EOF > /etc/wireguard/wg0.conf
+[Interface]
+Address = 10.8.0.1/24
+ListenPort = 51820
+PrivateKey = $(cat /etc/wireguard/privatekey)
 
-   [Peer]
-   PublicKey = <VPS1_PUBLIC_KEY>
-   Endpoint = 162.35.58.55:51820
-   AllowedIPs = 10.8.0.1/32
-   PersistentKeepalive = 25
-   ```
-4. Bring both up (`sudo systemctl enable --now wg-quick@wg0`) and update your VPS 1 Caddy `reverse_proxy` line to load-balance across both servers automatically:
-   ```caddy
-   reverse_proxy 127.0.0.1:3100 10.8.0.2:3100 {
-       lb_policy least_conn
-       health_uri /api/health
-       health_interval 10s
-       health_timeout 3s
-       fail_duration 30s
-   }
-   ```
-   If VPS 2 goes offline, Caddy instantly routes 100% back to VPS 1. Combine Option A (`AAAA` failover) + Option B (WireGuard offload) for both fast offloading on every domain AND full survival if VPS 1 goes offline!
+[Peer]
+PublicKey = ${VPS2_PUB}
+AllowedIPs = 10.8.0.2/32
+EOF
+chmod 600 /etc/wireguard/wg0.conf && systemctl enable --now wg-quick@wg0
+```
+
+### 5D. Run on Debian 13 (VPS 2) — replace `PASTE_VPS1_PUB_HERE`:
+```bash
+VPS1_PUB="PASTE_VPS1_PUB_HERE"
+cat << EOF > /etc/wireguard/wg0.conf
+[Interface]
+Address = 10.8.0.2/24
+PrivateKey = $(cat /etc/wireguard/privatekey)
+
+[Peer]
+PublicKey = ${VPS1_PUB}
+Endpoint = 162.35.58.55:51820
+AllowedIPs = 10.8.0.1/32
+PersistentKeepalive = 25
+EOF
+chmod 600 /etc/wireguard/wg0.conf && systemctl enable --now wg-quick@wg0 && ping -c 3 10.8.0.1
+```
+
+### 5E. Run on Main VPS (`162.35.58.55`) — test VPS 2 health over WireGuard:
+```bash
+curl http://10.8.0.2:3100/api/health
+```
+Once that returns `"ok": true`, update your Caddy `reverse_proxy` on VPS 1 from `reverse_proxy 127.0.0.1:3100` to:
+```bash
+sed -i 's|reverse_proxy 127.0.0.1:3100|reverse_proxy 127.0.0.1:3100 10.8.0.2:3100 {\n        lb_policy least_conn\n        health_uri /api/health\n        health_interval 10s\n        health_timeout 3s\n        fail_duration 30s\n    }|g' /etc/caddy/Caddyfile && systemctl reload caddy
+```
 
 ---
 
-## 5. Sync Local `data/` Files From Main VPS → Debian 13 (Backup Mirror)
+## Step 6 — (Optional) Direct IPv6 Public Access on Debian 13 (So VPS 2 Works Even If Main VPS Dies)
 
-Aiven Postgres already syncs all accounts, CloudSync saves, Cookie Master, ads config, clans, shop, and bans automatically. To also mirror any local `data/` files on disk every 2 minutes:
+Run on Debian 13 (VPS 2) to print your IPv6 address (add an `AAAA` DNS record for `node2.operationcookie.xyz` pointing to it) and configure Caddy:
 
 ```bash
-# On VPS 2:
-crontab -e
-*/2 * * * * rsync -az --delete root@162.35.58.55:/root/sunshineWAVES/data/ /root/sunshineWAVES/data/ >/dev/null 2>&1
+ip -6 addr show scope global | grep inet6 && \
+cat << 'EOF' > /etc/caddy/Caddyfile
+node2.operationcookie.xyz {
+    reverse_proxy 127.0.0.1:3100
+}
+EOF
+systemctl enable --now caddy && systemctl reload caddy
+```
+
+---
+
+## Step 7 — Auto-Mirror Local `data/` Files Every 2 Minutes (Run on Debian 13)
+
+```bash
+(crontab -l 2>/dev/null; echo "*/2 * * * * rsync -az --delete root@162.35.58.55:/root/sunshineWAVES/data/ /root/sunshineWAVES/data/ >/dev/null 2>&1") | crontab -
 ```
