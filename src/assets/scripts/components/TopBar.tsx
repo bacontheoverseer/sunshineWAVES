@@ -320,6 +320,23 @@ export default function TopBar() {
                 <span class="top-cat-item-sublabel">not real money</span>
               </span>
             </a>
+            <a
+              href="#"
+              id="cookiemc-btn"
+              class="top-cat-item top-cat-item--stacked"
+              title="CookieMC — Operation Cookie Eaglercraft Minecraft Server"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpenCategory(null);
+                window.dispatchEvent(new CustomEvent("sunshine:open-cookiemc"));
+              }}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-cube"></i></span>
+              <span class="top-cat-item-text-col">
+                <span class="top-cat-item-label">CookieMC</span>
+                <span class="top-cat-item-sublabel">eagler server</span>
+              </span>
+            </a>
           </div>
         </div>
 

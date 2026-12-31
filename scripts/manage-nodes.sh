@@ -5,11 +5,13 @@ set -euo pipefail
 # Easily add, remove, or list worker VPS nodes (updates WireGuard + Caddy GeoIP routing automatically!)
 #
 # Examples (run on Main VPS 162.35.58.55):
-#   Add node:    curl -fsSL https://raw.githubusercontent.com/bacontheoverseer/sunshineWAVES/main/scripts/manage-nodes.sh | bash -s -- add --id vps3-germany --ip 10.8.0.3 --pubkey "PUBKEY"
-#   Remove node: curl -fsSL https://raw.githubusercontent.com/bacontheoverseer/sunshineWAVES/main/scripts/manage-nodes.sh | bash -s -- remove --id vps2-debian13
-#   List nodes:  curl -fsSL https://raw.githubusercontent.com/bacontheoverseer/sunshineWAVES/main/scripts/manage-nodes.sh | bash -s -- list
+#   Add web node:    curl -fsSL https://raw.githubusercontent.com/bacontheoverseer/sunshineWAVES/main/scripts/manage-nodes.sh | bash -s -- add --id vps3-germany --ip 10.8.0.4 --pubkey "PUBKEY"
+#   Remove web node: curl -fsSL https://raw.githubusercontent.com/bacontheoverseer/sunshineWAVES/main/scripts/manage-nodes.sh | bash -s -- remove --id vps2-debian13
+#   Set CookieMC:    curl -fsSL https://raw.githubusercontent.com/bacontheoverseer/sunshineWAVES/main/scripts/manage-nodes.sh | bash -s -- set-mc --ip 10.8.0.3 --pubkey "PUBKEY"
+#   List nodes:      curl -fsSL https://raw.githubusercontent.com/bacontheoverseer/sunshineWAVES/main/scripts/manage-nodes.sh | bash -s -- list
 
 REGISTRY="/etc/sunshine-nodes.tsv"
+MC_CONFIG="/etc/sunshine-cookiemc.tsv"
 MAIN_PUBLIC_IP="162.35.58.55"
 ACTION="${1:-list}"
 shift || true
@@ -63,6 +65,20 @@ PublicKey = ${pub}
 AllowedIPs = ${ip}/32
 EOF
   done < "$REGISTRY"
+
+  # Also include dedicated CookieMC peer (Minecraft-only, never added to web proxy pool)
+  if [[ -s "$MC_CONFIG" ]]; then
+    IFS=$'\t' read -r mc_ip mc_pub < "$MC_CONFIG" || true
+    if [[ -n "${mc_ip:-}" && -n "${mc_pub:-}" ]]; then
+      cat << EOF >> /etc/wireguard/wg0.conf
+
+# cookiemc-eaglercraft
+[Peer]
+PublicKey = ${mc_pub}
+AllowedIPs = ${mc_ip}/32
+EOF
+    fi
+  fi
 
   chmod 600 /etc/wireguard/wg0.conf
   (ufw allow 51820/udp 2>/dev/null || true)
@@ -120,6 +136,24 @@ https:// {
     }
   }
 EOF
+
+  # Dedicated CookieMC Eaglercraft WebSocket + static client routes (if configured)
+  if [[ -s "$MC_CONFIG" ]]; then
+    IFS=$'\t' read -r mc_ip mc_pub < "$MC_CONFIG" || true
+    if [[ -n "${mc_ip:-}" ]]; then
+      cat << EOF >> /etc/caddy/Caddyfile
+  handle /mc {
+    reverse_proxy ${mc_ip}:25565
+  }
+  handle /mc/* {
+    reverse_proxy ${mc_ip}:25565
+  }
+  handle_path /mc-client/* {
+    reverse_proxy ${mc_ip}:8082
+  }
+EOF
+    fi
+  fi
 
   while IFS=$'\t' read -r id ip pub; do
     [[ -z "$id" || -z "$ip" ]] && continue
@@ -184,6 +218,20 @@ case "$ACTION" in
     rebuild_configs
     echo "Removed node '${NODE_ID}' from WireGuard + Caddy!"
     ;;
+  set-mc)
+    if [[ -z "$NODE_IP" || -z "$NODE_PUBKEY" ]]; then
+      echo "Usage: manage-nodes.sh set-mc --ip <10.8.0.3> --pubkey <WG_PUBKEY>"
+      exit 1
+    fi
+    echo -e "${NODE_IP}\t${NODE_PUBKEY}" > "$MC_CONFIG"
+    rebuild_configs
+    echo "Configured CookieMC Eaglercraft server (${NODE_IP}:25565 + :8082) on WireGuard + Caddy (/mc & /mc-client/*)!"
+    ;;
+  remove-mc)
+    rm -f "$MC_CONFIG"
+    rebuild_configs
+    echo "Removed CookieMC Eaglercraft server from WireGuard + Caddy!"
+    ;;
   list|ls)
     echo "=== Registered Worker Nodes ($REGISTRY) ==="
     if [[ ! -s "$REGISTRY" ]]; then
@@ -191,9 +239,13 @@ case "$ACTION" in
     else
       column -t -s $'\t' "$REGISTRY" 2>/dev/null || cat "$REGISTRY"
     fi
+    if [[ -s "$MC_CONFIG" ]]; then
+      echo "=== CookieMC Eaglercraft Server ($MC_CONFIG) ==="
+      column -t -s $'\t' "$MC_CONFIG" 2>/dev/null || cat "$MC_CONFIG"
+    fi
     ;;
   *)
-    echo "Unknown command: $ACTION (use: add | remove | list)"
+    echo "Unknown command: $ACTION (use: add | remove | set-mc | remove-mc | list)"
     exit 1
     ;;
 esac
