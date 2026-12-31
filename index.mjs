@@ -2072,6 +2072,18 @@ app.post("/api/admin/cluster/deploy", express.json(), async (req, res) => {
   }
 });
 
+const PUBLIC_POSTHOG_TOKEN = String(
+  process.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN ||
+  process.env.POSTHOG_PROJECT_TOKEN ||
+  process.env.POSTHOG_KEY ||
+  ""
+).trim();
+const PUBLIC_POSTHOG_HOST = String(
+  process.env.VITE_PUBLIC_POSTHOG_HOST ||
+  process.env.POSTHOG_HOST ||
+  "/pulse"
+).trim() || "/pulse";
+
 app.get("/api/config/public", (_req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Cache-Control", "public, max-age=60");
@@ -2080,6 +2092,8 @@ app.get("/api/config/public", (_req, res) => {
     assetCdnBaseUrl: ASSET_CDN_BASE_URL,
     nodeId: NODE_INSTANCE_ID,
     clusterNodes: CLUSTER_NODES,
+    posthogToken: PUBLIC_POSTHOG_TOKEN,
+    posthogHost: PUBLIC_POSTHOG_HOST,
   });
 });
 app.use("/api/", cookieParser());

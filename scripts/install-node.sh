@@ -75,7 +75,7 @@ echo "      (Enter your Main VPS root password when prompted)"
 MAIN_INFO="$(ssh -o StrictHostKeyChecking=accept-new "root@${MAIN_IP}" '
   PID=$(pgrep -f "index\.mjs" | head -n 1)
   if [ -n "$PID" ] && [ -r "/proc/$PID/environ" ]; then
-    tr "\0" "\n" < "/proc/$PID/environ" | grep -E "^(AIVEN_|DATABASE_|JWT_|OPENAI_|TAKO_|STRIPE_|TURNSTILE_|RESEND_|POSTHOG_|ASSET_|ADMIN_|OWNER_|USE_SUPABASE|SOUNDCLOUD_|SPOTIFY_|YOUTUBE_|CLOUDSYNC_)"
+    tr "\0" "\n" < "/proc/$PID/environ" | grep -E "^(AIVEN_|DATABASE_|JWT_|OPENAI_|TAKO_|STRIPE_|TURNSTILE_|RESEND_|POSTHOG_|VITE_|ASSET_|ADMIN_|OWNER_|USE_SUPABASE|SOUNDCLOUD_|SPOTIFY_|YOUTUBE_|CLOUDSYNC_)"
   fi
   echo "___WG_PUB___$(cat /etc/wireguard/publickey 2>/dev/null || true)"
 ')"

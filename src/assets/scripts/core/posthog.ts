@@ -1,15 +1,7 @@
 import posthog from "posthog-js";
 
-const token = import.meta.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN as string | undefined;
-const host = import.meta.env.VITE_PUBLIC_POSTHOG_HOST as string | undefined;
-
-function reportMissing(name: string) {
-  if (import.meta.env.DEV) {
-    throw new Error(
-      `${name} variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once ${name} is configured`,
-    );
-  }
-}
+const buildToken = (import.meta.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN as string | undefined) || "";
+const buildHost = (import.meta.env.VITE_PUBLIC_POSTHOG_HOST as string | undefined) || "";
 
 function isTouchMobileOrTablet(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -19,30 +11,14 @@ function isTouchMobileOrTablet(): boolean {
   return false;
 }
 
-if (token && host) {
-  const mobile = isTouchMobileOrTablet();
-  posthog.init(token, {
-    api_host: host,
-    defaults: "2026-01-30",
-    // Global error handler: wraps window.onerror and onunhandledrejection
-    capture_exceptions: true,
-    // Disable heavy rrweb DOM session recording on iPad/mobile to prevent WebKit Jetsam OOM tab reloads
-    disable_session_recording: mobile,
-  });
-} else {
-  if (!token) reportMissing("VITE_PUBLIC_POSTHOG_PROJECT_TOKEN");
-  if (!host) reportMissing("VITE_PUBLIC_POSTHOG_HOST");
-}
-
 interface IdentifiableUser {
   id?: string | number;
   username?: string;
 }
 
 let identifiedId: string | null = null;
+let posthogInitialized = false;
 
-// Identify with the app's stable user id (never the username/email, which are mutable);
-// the username travels as a person property.
 export function identifyUser(user: IdentifiableUser | null | undefined): void {
   if (!posthog.__loaded) return;
   const id = user?.id;
@@ -53,26 +29,57 @@ export function identifyUser(user: IdentifiableUser | null | undefined): void {
   posthog.identify(distinctId, user?.username ? { username: user.username } : undefined);
 }
 
-// Reset only when moving out of an identified session, so an anonymous visitor keeps their id.
 export function resetIdentity(): void {
   if (!posthog.__loaded || identifiedId === null) return;
   identifiedId = null;
   posthog.reset();
 }
 
+function hydrateIdentityFromStorage(): void {
+  try {
+    const raw = localStorage.getItem("auth_user");
+    if (raw) identifyUser(JSON.parse(raw));
+  } catch {}
+}
+
+function initPostHogClient(token: string, rawHost?: string): void {
+  const cleanToken = String(token || "").trim();
+  if (!cleanToken || posthogInitialized) return;
+  posthogInitialized = true;
+  const apiHost = String(rawHost || "").trim() || "/pulse";
+  const mobile = isTouchMobileOrTablet();
+  posthog.init(cleanToken, {
+    api_host: apiHost,
+    ui_host: "https://us.posthog.com",
+    defaults: "2026-01-30",
+    capture_exceptions: true,
+    disable_session_recording: mobile,
+  });
+  hydrateIdentityFromStorage();
+}
+
+if (buildToken) {
+  initPostHogClient(buildToken, buildHost || "/pulse");
+} else if (typeof window !== "undefined") {
+  // Runtime fallback when built without VITE_PUBLIC_POSTHOG_* build args (e.g. worker VPSes)
+  void fetch("/api/config/public", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((cfg) => {
+      if (cfg && typeof cfg.posthogToken === "string" && cfg.posthogToken.trim()) {
+        initPostHogClient(cfg.posthogToken, cfg.posthogHost || "/pulse");
+      }
+    })
+    .catch(() => {});
+}
+
 if (typeof window !== "undefined") {
-  // Every login, register, session restore and auth refresh in cloudsync.ts dispatches this event.
   window.addEventListener("cloudsync-auth-changed", (e) => {
     const user = (e as CustomEvent<IdentifiableUser | null>).detail;
     if (user) identifyUser(user);
     else resetIdentity();
   });
 
-  // Already-logged-in user on page load: identify from the persisted session.
-  try {
-    const raw = localStorage.getItem("auth_user");
-    if (raw) identifyUser(JSON.parse(raw));
-  } catch {}
+  hydrateIdentityFromStorage();
 }
 
 export default posthog;
