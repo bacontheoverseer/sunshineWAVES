@@ -257,6 +257,8 @@ interface VoiceParticipant {
   muted: boolean;
   deafened: boolean;
   speaking?: boolean;
+  videoEnabled?: boolean;
+  screenSharing?: boolean;
 }
 
 interface ChatChannelDef {
@@ -1800,11 +1802,19 @@ export default function ChatModal() {
   const [confirmDeleteChat, setConfirmDeleteChat] = useState<string | null>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
 
-  // Voice Chat state
+  // Voice & Video Call state
   const [activeVoiceRoom, setActiveVoiceRoom] = useState<string | null>(null);
   const [voiceRooms, setVoiceRooms] = useState<Record<string, VoiceParticipant[]>>({});
   const [isMuted, setIsMuted] = useState(false);
   const [isDeafened, setIsDeafened] = useState(false);
+  const [isCameraOn, setIsCameraOn] = useState(false);
+  const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<"user" | "environment">("user");
+  const [localVideoStream, setLocalVideoStream] = useState<MediaStream | null>(null);
+  const [remoteVideoStreams, setRemoteVideoStreams] = useState<Record<string, MediaStream>>({});
+  const [peerConnStates, setPeerConnStates] = useState<Record<string, string>>({});
+  const [spotlightPeerId, setSpotlightPeerId] = useState<string | null>(null);
+  const [callDurationSec, setCallDurationSec] = useState(0);
   const [speakingMap, setSpeakingMap] = useState<Record<string, boolean>>({});
   const [userVolumes, setUserVolumes] = useState<Record<string, number>>({});
 
@@ -1834,8 +1844,11 @@ export default function ChatModal() {
 
   // WebRTC & WebAudio refs
   const localStreamRef = useRef<MediaStream | null>(null);
+  const localVideoStreamRef = useRef<MediaStream | null>(null);
   const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const remoteAudioElementsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const remoteVadTimersRef = useRef<Map<string, number>>(new Map());
+  const iceRestartCountRef = useRef<Map<string, number>>(new Map());
   const pendingIceCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const audioCtxRef = useRef<AudioContext | null>(null);
   const vadIntervalRef = useRef<number | null>(null);
@@ -1845,6 +1858,10 @@ export default function ChatModal() {
   isMutedRef.current = isMuted;
   const isDeafenedRef = useRef(isDeafened);
   isDeafenedRef.current = isDeafened;
+  const isCameraOnRef = useRef(isCameraOn);
+  isCameraOnRef.current = isCameraOn;
+  const isScreenSharingRef = useRef(isScreenSharing);
+  isScreenSharingRef.current = isScreenSharing;
 
   const isUserBlocked = useCallback(
     (username: string) => blockedUsers.includes(username.trim().toLowerCase()),
@@ -2582,25 +2599,31 @@ export default function ChatModal() {
     [cloudUser, blockedUsers]
   );
 
-  // Send WebRTC / Voice signal over both API and BroadcastChannel
+  // Send WebRTC / Voice signal over server API (never echo SDP/ICE over BroadcastChannel to prevent duplicate-signal corruption)
   const sendVoiceSignal = useCallback(
-    async (payload: Record<string, unknown>) => {
+    async (payload: Record<string, unknown>): Promise<any> => {
       const fullPayload = {
         ...payload,
         fromClientId: getClientId(),
         username: cloudUser || "guest",
         avatarColor: stringToColor(cloudUser || "guest"),
       };
+      const sig = String(payload.signalType || "");
+      const isRtcSdpOrIce = sig === "VOICE_OFFER" || sig === "VOICE_ANSWER" || sig === "VOICE_ICE";
+      if (!isRtcSdpOrIce) {
+        try {
+          broadcastRef.current?.postMessage({ type: "VOICE_EVENT", payload: fullPayload });
+        } catch {}
+      }
       try {
-        broadcastRef.current?.postMessage({ type: "VOICE_EVENT", payload: fullPayload });
-      } catch {}
-      try {
-        await fetch("/api/voice/signal", {
+        const res = await fetch("/api/voice/signal", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(fullPayload),
         });
+        if (res.ok) return await res.json().catch(() => null);
       } catch {}
+      return null;
     },
     [cloudUser]
   );
@@ -2635,21 +2658,98 @@ export default function ChatModal() {
     });
   }, []);
 
-  // Create or get RTCPeerConnection for a remote peer
+  const cleanupPeerResources = useCallback((remoteClientId: string) => {
+    const pc = peerConnectionsRef.current.get(remoteClientId);
+    if (pc) {
+      try {
+        pc.onicecandidate = null;
+        pc.ontrack = null;
+        pc.onconnectionstatechange = null;
+        pc.oniceconnectionstatechange = null;
+        pc.close();
+      } catch {}
+      peerConnectionsRef.current.delete(remoteClientId);
+    }
+    pendingIceCandidatesRef.current.delete(remoteClientId);
+    iceRestartCountRef.current.delete(remoteClientId);
+    const vadTimer = remoteVadTimersRef.current.get(remoteClientId);
+    if (vadTimer) {
+      window.clearInterval(vadTimer);
+      remoteVadTimersRef.current.delete(remoteClientId);
+    }
+    const audio = remoteAudioElementsRef.current.get(remoteClientId);
+    if (audio) {
+      try {
+        audio.pause();
+        audio.srcObject = null;
+        audio.remove();
+      } catch {}
+      remoteAudioElementsRef.current.delete(remoteClientId);
+    }
+    setRemoteVideoStreams((prev) => {
+      if (!(remoteClientId in prev)) return prev;
+      const next = { ...prev };
+      delete next[remoteClientId];
+      return next;
+    });
+    setPeerConnStates((prev) => {
+      if (!(remoteClientId in prev)) return prev;
+      const next = { ...prev };
+      delete next[remoteClientId];
+      return next;
+    });
+    setSpeakingMap((prev) => {
+      if (!prev[remoteClientId]) return prev;
+      return { ...prev, [remoteClientId]: false };
+    });
+    setSpotlightPeerId((prev) => (prev === remoteClientId ? null : prev));
+  }, []);
+
+  const sendOfferToPeer = useCallback(
+    async (pc: RTCPeerConnection, remoteClientId: string, roomId: string, iceRestart = false) => {
+      try {
+        if (pc.signalingState !== "stable" && !iceRestart) return;
+        const offer = await pc.createOffer({
+          offerToReceiveAudio: true,
+          offerToReceiveVideo: true,
+          iceRestart,
+        });
+        await pc.setLocalDescription(offer);
+        await sendVoiceSignal({
+          signalType: "VOICE_OFFER",
+          roomId,
+          targetClientId: remoteClientId,
+          sdpOrCandidate: pc.localDescription || offer,
+        });
+      } catch {}
+    },
+    [sendVoiceSignal]
+  );
+
+  // Create or get RTCPeerConnection for a remote peer (supports both audio + video + auto ICE recovery)
   const getOrCreatePeerConnection = useCallback(
     (remoteClientId: string, remoteUsername: string, roomId: string, initiator: boolean) => {
       const existing = peerConnectionsRef.current.get(remoteClientId);
       if (existing && existing.connectionState !== "failed" && existing.connectionState !== "closed") {
-        if (localStreamRef.current && existing.getSenders().length === 0) {
-          for (const track of localStreamRef.current.getTracks()) {
-            existing.addTrack(track, localStreamRef.current);
+        const senders = existing.getSenders();
+        if (localStreamRef.current) {
+          for (const track of localStreamRef.current.getAudioTracks()) {
+            if (!senders.some((s) => s.track === track)) {
+              try { existing.addTrack(track, localStreamRef.current); } catch {}
+            }
+          }
+        }
+        if (localVideoStreamRef.current) {
+          for (const track of localVideoStreamRef.current.getVideoTracks()) {
+            if (!senders.some((s) => s.track === track)) {
+              try { existing.addTrack(track, localVideoStreamRef.current); } catch {}
+            }
           }
         }
         return existing;
       }
       if (existing) {
-        try { existing.close(); } catch {}
-        peerConnectionsRef.current.delete(remoteClientId);
+        cleanupPeerResources(remoteClientId);
       }
 
       const pc = new RTCPeerConnection({
@@ -2657,14 +2757,17 @@ export default function ChatModal() {
           { urls: "stun:stun.l.google.com:19302" },
           { urls: "stun:stun1.l.google.com:19302" },
           { urls: "stun:stun2.l.google.com:19302" },
+          { urls: "stun:stun3.l.google.com:19302" },
           { urls: "stun:stun.cloudflare.com:3478" },
         ],
+        iceCandidatePoolSize: 4,
       });
 
       peerConnectionsRef.current.set(remoteClientId, pc);
+      setPeerConnStates((prev) => ({ ...prev, [remoteClientId]: "connecting" }));
 
       if (localStreamRef.current) {
-        for (const track of localStreamRef.current.getTracks()) {
+        for (const track of localStreamRef.current.getAudioTracks()) {
           pc.addTrack(track, localStreamRef.current);
         }
       } else {
@@ -2673,9 +2776,19 @@ export default function ChatModal() {
         } catch {}
       }
 
+      if (localVideoStreamRef.current) {
+        for (const track of localVideoStreamRef.current.getVideoTracks()) {
+          pc.addTrack(track, localVideoStreamRef.current);
+        }
+      } else {
+        try {
+          pc.addTransceiver("video", { direction: "recvonly" });
+        } catch {}
+      }
+
       pc.onicecandidate = (e) => {
         if (e.candidate) {
-          sendVoiceSignal({
+          void sendVoiceSignal({
             signalType: "VOICE_ICE",
             roomId,
             targetClientId: remoteClientId,
@@ -2684,9 +2797,66 @@ export default function ChatModal() {
         }
       };
 
+      const handleStateUpdate = () => {
+        const st = pc.connectionState || pc.iceConnectionState || "connecting";
+        if (st === "connected" || st === "completed") {
+          iceRestartCountRef.current.set(remoteClientId, 0);
+          setPeerConnStates((prev) => ({ ...prev, [remoteClientId]: "connected" }));
+        } else if (st === "disconnected" || st === "failed") {
+          const attempts = iceRestartCountRef.current.get(remoteClientId) || 0;
+          if (attempts < 3 && activeVoiceRoomRef.current === roomId) {
+            iceRestartCountRef.current.set(remoteClientId, attempts + 1);
+            setPeerConnStates((prev) => ({ ...prev, [remoteClientId]: "reconnecting" }));
+            window.setTimeout(() => {
+              const cur = peerConnectionsRef.current.get(remoteClientId);
+              if (!cur || cur !== pc) return;
+              if (cur.connectionState === "connected") return;
+              if (getClientId() > remoteClientId || cur.iceConnectionState === "failed") {
+                try { cur.restartIce?.(); } catch {}
+                void sendOfferToPeer(cur, remoteClientId, roomId, true);
+              }
+            }, 900 * (attempts + 1));
+          } else {
+            setPeerConnStates((prev) => ({ ...prev, [remoteClientId]: "failed" }));
+          }
+        } else {
+          setPeerConnStates((prev) => ({ ...prev, [remoteClientId]: st }));
+        }
+      };
+      pc.onconnectionstatechange = handleStateUpdate;
+      pc.oniceconnectionstatechange = handleStateUpdate;
+
       pc.ontrack = (e) => {
-        const stream = e.streams?.[0] || (e.track ? new MediaStream([e.track]) : null);
-        if (!stream) return;
+        const track = e.track;
+        if (!track) return;
+
+        if (track.kind === "video") {
+          const vStream = new MediaStream([track]);
+          setRemoteVideoStreams((prev) => ({ ...prev, [remoteClientId]: vStream }));
+          const clearVideo = () => {
+            setRemoteVideoStreams((prev) => {
+              if (prev[remoteClientId] !== vStream) return prev;
+              const next = { ...prev };
+              delete next[remoteClientId];
+              return next;
+            });
+          };
+          track.addEventListener("ended", clearVideo);
+          track.addEventListener("mute", () => {
+            window.setTimeout(() => {
+              if (track.muted || track.readyState === "ended") clearVideo();
+            }, 1500);
+          });
+          track.addEventListener("unmute", () => {
+            if (track.readyState === "live") {
+              setRemoteVideoStreams((prev) => ({ ...prev, [remoteClientId]: vStream }));
+            }
+          });
+          return;
+        }
+
+        // Audio track handling
+        const audioStream = new MediaStream([track]);
         let audioEl = remoteAudioElementsRef.current.get(remoteClientId);
         if (!audioEl) {
           audioEl = document.createElement("audio");
@@ -2697,12 +2867,14 @@ export default function ChatModal() {
           remoteAudioElementsRef.current.set(remoteClientId, audioEl);
         }
         audioEl.dataset.username = remoteUsername;
-        audioEl.srcObject = stream;
+        audioEl.srcObject = audioStream;
         audioEl.volume = Math.max(0, Math.min(1, userVolumes[remoteUsername.toLowerCase()] ?? 1));
         audioEl.muted = isDeafenedRef.current || isUserBlocked(remoteUsername);
         ensureRemoteAudioPlaying(audioEl);
 
-        // Set up remote VAD speaking detector
+        // Clean, leak-free remote VAD speaking detector (140ms interval instead of 60fps RAF)
+        const prevTimer = remoteVadTimersRef.current.get(remoteClientId);
+        if (prevTimer) window.clearInterval(prevTimer);
         try {
           const Ctx =
             window.AudioContext ||
@@ -2710,47 +2882,40 @@ export default function ChatModal() {
           if (!audioCtxRef.current) audioCtxRef.current = new Ctx();
           const ctx = audioCtxRef.current;
           if (ctx.state === "suspended") void ctx.resume().catch(() => {});
-          const src = ctx.createMediaStreamSource(stream);
+          const src = ctx.createMediaStreamSource(audioStream);
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 256;
           src.connect(analyser);
           const data = new Uint8Array(analyser.frequencyBinCount);
-          const checkRemoteSpeech = () => {
-            if (!peerConnectionsRef.current.has(remoteClientId)) return;
+          const timerId = window.setInterval(() => {
+            if (!peerConnectionsRef.current.has(remoteClientId) || track.readyState === "ended") {
+              window.clearInterval(timerId);
+              remoteVadTimersRef.current.delete(remoteClientId);
+              try { src.disconnect(); } catch {}
+              return;
+            }
             analyser.getByteFrequencyData(data);
             let sum = 0;
             for (let i = 0; i < data.length; i++) sum += data[i];
-            const avg = sum / data.length;
-            const isSpeaking = avg > 14;
+            const isSpeaking = sum / data.length > 14;
             setSpeakingMap((prev) =>
               prev[remoteClientId] === isSpeaking ? prev : { ...prev, [remoteClientId]: isSpeaking }
             );
-            requestAnimationFrame(checkRemoteSpeech);
-          };
-          requestAnimationFrame(checkRemoteSpeech);
+          }, 140);
+          remoteVadTimersRef.current.set(remoteClientId, timerId);
         } catch {}
       };
 
       if (initiator) {
-        pc.createOffer({ offerToReceiveAudio: true })
-          .then((offer) => pc.setLocalDescription(offer).then(() => offer))
-          .then((offer) => {
-            sendVoiceSignal({
-              signalType: "VOICE_OFFER",
-              roomId,
-              targetClientId: remoteClientId,
-              sdpOrCandidate: offer,
-            });
-          })
-          .catch(() => {});
+        void sendOfferToPeer(pc, remoteClientId, roomId, false);
       }
 
       return pc;
     },
-    [sendVoiceSignal, isUserBlocked, userVolumes, ensureRemoteAudioPlaying]
+    [sendVoiceSignal, sendOfferToPeer, cleanupPeerResources, isUserBlocked, userVolumes, ensureRemoteAudioPlaying]
   );
 
-  // Incoming voice event handler
+  // Incoming voice & video event handler
   const handleVoiceEvent = useCallback(
     async (ev: Record<string, any>) => {
       if (!ev || !ev.signalType) return;
@@ -2766,13 +2931,19 @@ export default function ChatModal() {
         muted,
         deafened,
         speaking,
+        videoEnabled,
+        screenSharing,
         sdpOrCandidate,
       } = ev;
 
       if (signalType === "VOICE_JOIN") {
         setVoiceRooms((prev) => {
           const list = Array.isArray(participants)
-            ? participants
+            ? participants.map((p: any) => ({
+                ...p,
+                clientId: p.clientId || p.peerId,
+                avatarColor: p.avatarColor || stringToColor(p.username || "guest"),
+              }))
             : [
                 ...(prev[roomId] || []).filter((p) => p.clientId !== fromClientId),
                 {
@@ -2781,37 +2952,42 @@ export default function ChatModal() {
                   avatarColor: avatarColor || stringToColor(username || "guest"),
                   muted: !!muted,
                   deafened: !!deafened,
+                  videoEnabled: !!videoEnabled,
+                  screenSharing: !!screenSharing,
                 },
               ];
           return { ...prev, [roomId]: list };
         });
 
         if (activeVoiceRoomRef.current === roomId && fromClientId && fromClientId !== myClientId) {
+          // Existing peer initiates to the newcomer (or deterministic tie-breaker)
           getOrCreatePeerConnection(fromClientId, username || "guest", roomId, true);
         }
       } else if (signalType === "VOICE_LEAVE") {
         setVoiceRooms((prev) => {
           const list = Array.isArray(participants)
-            ? participants
+            ? participants.map((p: any) => ({
+                ...p,
+                clientId: p.clientId || p.peerId,
+                avatarColor: p.avatarColor || stringToColor(p.username || "guest"),
+              }))
             : (prev[roomId] || []).filter((p) => p.clientId !== fromClientId);
           return { ...prev, [roomId]: list };
         });
-        const pc = peerConnectionsRef.current.get(fromClientId);
-        if (pc) {
-          pc.close();
-          peerConnectionsRef.current.delete(fromClientId);
-        }
-        pendingIceCandidatesRef.current.delete(fromClientId);
-        const audio = remoteAudioElementsRef.current.get(fromClientId);
-        if (audio) {
-          audio.pause();
-          audio.srcObject = null;
-          audio.remove();
-          remoteAudioElementsRef.current.delete(fromClientId);
+        if (fromClientId && fromClientId !== myClientId) {
+          cleanupPeerResources(fromClientId);
         }
       } else if (signalType === "VOICE_STATE") {
         if (typeof speaking === "boolean" && fromClientId) {
           setSpeakingMap((prev) => ({ ...prev, [fromClientId]: speaking }));
+        }
+        if (fromClientId && fromClientId !== myClientId && videoEnabled === false && screenSharing === false) {
+          setRemoteVideoStreams((prev) => {
+            if (!(fromClientId in prev)) return prev;
+            const next = { ...prev };
+            delete next[fromClientId];
+            return next;
+          });
         }
         if (Array.isArray(participants) && participants.length > 0) {
           const normalized = participants.map((p: any) => {
@@ -2823,6 +2999,8 @@ export default function ChatModal() {
                 avatarColor: p.avatarColor || stringToColor(p.username || "guest"),
                 muted: isMutedRef.current,
                 deafened: isDeafenedRef.current,
+                videoEnabled: isCameraOnRef.current,
+                screenSharing: isScreenSharingRef.current,
               };
             }
             return {
@@ -2841,6 +3019,8 @@ export default function ChatModal() {
                     ...p,
                     muted: typeof muted === "boolean" ? muted : p.muted,
                     deafened: typeof deafened === "boolean" ? deafened : p.deafened,
+                    videoEnabled: typeof videoEnabled === "boolean" ? videoEnabled : p.videoEnabled,
+                    screenSharing: typeof screenSharing === "boolean" ? screenSharing : p.screenSharing,
                   }
                 : p
             ),
@@ -2849,6 +3029,7 @@ export default function ChatModal() {
       } else if (
         signalType === "VOICE_OFFER" &&
         targetClientId === myClientId &&
+        fromClientId !== myClientId &&
         activeVoiceRoomRef.current === roomId
       ) {
         const pc = getOrCreatePeerConnection(fromClientId, username || "guest", roomId, false);
@@ -2862,16 +3043,17 @@ export default function ChatModal() {
           await flushPendingIceCandidates(fromClientId, pc);
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
-          sendVoiceSignal({
+          void sendVoiceSignal({
             signalType: "VOICE_ANSWER",
             roomId,
             targetClientId: fromClientId,
-            sdpOrCandidate: answer,
+            sdpOrCandidate: pc.localDescription || answer,
           });
         } catch {}
       } else if (
         signalType === "VOICE_ANSWER" &&
         targetClientId === myClientId &&
+        fromClientId !== myClientId &&
         activeVoiceRoomRef.current === roomId
       ) {
         const pc = peerConnectionsRef.current.get(fromClientId);
@@ -2884,6 +3066,7 @@ export default function ChatModal() {
       } else if (
         signalType === "VOICE_ICE" &&
         targetClientId === myClientId &&
+        fromClientId !== myClientId &&
         activeVoiceRoomRef.current === roomId
       ) {
         const pc = peerConnectionsRef.current.get(fromClientId);
@@ -2902,10 +3085,215 @@ export default function ChatModal() {
         }
       }
     },
-    [getOrCreatePeerConnection, sendVoiceSignal, flushPendingIceCandidates]
+    [getOrCreatePeerConnection, cleanupPeerResources, sendVoiceSignal, flushPendingIceCandidates]
   );
 
-  // Leave active voice channel
+  // Push updated local video track (or removal) to all active peers cleanly
+  const syncLocalVideoToPeers = useCallback(
+    async (nextStream: MediaStream | null) => {
+      const roomId = activeVoiceRoomRef.current;
+      if (!roomId) return;
+      const newTrack = nextStream?.getVideoTracks()[0] || null;
+      for (const [remoteClientId, pc] of peerConnectionsRef.current.entries()) {
+        try {
+          const videoSender = pc.getSenders().find((s) => s.track?.kind === "video") ||
+            pc.getTransceivers().find((t) => t.receiver.track?.kind === "video")?.sender;
+          if (newTrack) {
+            if (videoSender) {
+              await videoSender.replaceTrack(newTrack);
+              const transceiver = pc.getTransceivers().find((t) => t.sender === videoSender);
+              if (transceiver && transceiver.direction !== "sendrecv") {
+                transceiver.direction = "sendrecv";
+              }
+            } else {
+              pc.addTrack(newTrack, nextStream!);
+            }
+          } else if (videoSender) {
+            await videoSender.replaceTrack(null);
+            const transceiver = pc.getTransceivers().find((t) => t.sender === videoSender);
+            if (transceiver && transceiver.direction === "sendrecv") {
+              transceiver.direction = "recvonly";
+            }
+          }
+          await sendOfferToPeer(pc, remoteClientId, roomId, false);
+        } catch {}
+      }
+    },
+    [sendOfferToPeer]
+  );
+
+  const stopLocalVideoStream = useCallback(
+    async (broadcastState = true) => {
+      if (localVideoStreamRef.current) {
+        for (const t of localVideoStreamRef.current.getTracks()) {
+          try { t.stop(); } catch {}
+        }
+        localVideoStreamRef.current = null;
+      }
+      isCameraOnRef.current = false;
+      isScreenSharingRef.current = false;
+      setIsCameraOn(false);
+      setIsScreenSharing(false);
+      setLocalVideoStream(null);
+      await syncLocalVideoToPeers(null);
+      const rId = activeVoiceRoomRef.current;
+      if (broadcastState && rId) {
+        const myClientId = getClientId();
+        setVoiceRooms((rooms) => ({
+          ...rooms,
+          [rId]: (rooms[rId] || []).map((p) =>
+            p.clientId === myClientId ? { ...p, videoEnabled: false, screenSharing: false } : p
+          ),
+        }));
+        void sendVoiceSignal({
+          signalType: "VOICE_STATE",
+          roomId: rId,
+          muted: isMutedRef.current,
+          deafened: isDeafenedRef.current,
+          videoEnabled: false,
+          screenSharing: false,
+        });
+      }
+    },
+    [syncLocalVideoToPeers, sendVoiceSignal]
+  );
+
+  const toggleCamera = useCallback(async () => {
+    const rId = activeVoiceRoomRef.current;
+    if (!rId) return;
+    if (isCameraOnRef.current) {
+      await stopLocalVideoStream(true);
+      return;
+    }
+    try {
+      const vStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 1280, max: 1920 },
+          height: { ideal: 720, max: 1080 },
+          frameRate: { ideal: 30, max: 30 },
+          facingMode: cameraFacing,
+        },
+        audio: false,
+      });
+      if (localVideoStreamRef.current) {
+        for (const t of localVideoStreamRef.current.getTracks()) {
+          try { t.stop(); } catch {}
+        }
+      }
+      localVideoStreamRef.current = vStream;
+      isCameraOnRef.current = true;
+      isScreenSharingRef.current = false;
+      setIsCameraOn(true);
+      setIsScreenSharing(false);
+      setLocalVideoStream(vStream);
+      const vTrack = vStream.getVideoTracks()[0];
+      if (vTrack) {
+        vTrack.addEventListener("ended", () => {
+          if (localVideoStreamRef.current === vStream) {
+            void stopLocalVideoStream(true);
+          }
+        });
+      }
+      await syncLocalVideoToPeers(vStream);
+      const myClientId = getClientId();
+      setVoiceRooms((rooms) => ({
+        ...rooms,
+        [rId]: (rooms[rId] || []).map((p) =>
+          p.clientId === myClientId ? { ...p, videoEnabled: true, screenSharing: false } : p
+        ),
+      }));
+      void sendVoiceSignal({
+        signalType: "VOICE_STATE",
+        roomId: rId,
+        muted: isMutedRef.current,
+        deafened: isDeafenedRef.current,
+        videoEnabled: true,
+        screenSharing: false,
+      });
+    } catch {
+      notifyToast("camera permission denied or no camera detected", "error");
+    }
+  }, [cameraFacing, stopLocalVideoStream, syncLocalVideoToPeers, sendVoiceSignal]);
+
+  const flipCamera = useCallback(async () => {
+    if (!isCameraOnRef.current) return;
+    const nextFacing = cameraFacing === "user" ? "environment" : "user";
+    setCameraFacing(nextFacing);
+    try {
+      const vStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          facingMode: nextFacing,
+        },
+        audio: false,
+      });
+      if (localVideoStreamRef.current) {
+        for (const t of localVideoStreamRef.current.getTracks()) {
+          try { t.stop(); } catch {}
+        }
+      }
+      localVideoStreamRef.current = vStream;
+      setLocalVideoStream(vStream);
+      await syncLocalVideoToPeers(vStream);
+    } catch {
+      notifyToast("couldn't switch camera on this device", "info");
+    }
+  }, [cameraFacing, syncLocalVideoToPeers]);
+
+  const toggleScreenShare = useCallback(async () => {
+    const rId = activeVoiceRoomRef.current;
+    if (!rId) return;
+    if (isScreenSharingRef.current) {
+      await stopLocalVideoStream(true);
+      return;
+    }
+    try {
+      const sStream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30, max: 60 } },
+        audio: false,
+      });
+      if (localVideoStreamRef.current) {
+        for (const t of localVideoStreamRef.current.getTracks()) {
+          try { t.stop(); } catch {}
+        }
+      }
+      localVideoStreamRef.current = sStream;
+      isCameraOnRef.current = false;
+      isScreenSharingRef.current = true;
+      setIsCameraOn(false);
+      setIsScreenSharing(true);
+      setLocalVideoStream(sStream);
+      const sTrack = sStream.getVideoTracks()[0];
+      if (sTrack) {
+        sTrack.addEventListener("ended", () => {
+          if (localVideoStreamRef.current === sStream) {
+            void stopLocalVideoStream(true);
+          }
+        });
+      }
+      await syncLocalVideoToPeers(sStream);
+      const myClientId = getClientId();
+      setVoiceRooms((rooms) => ({
+        ...rooms,
+        [rId]: (rooms[rId] || []).map((p) =>
+          p.clientId === myClientId ? { ...p, videoEnabled: false, screenSharing: true } : p
+        ),
+      }));
+      void sendVoiceSignal({
+        signalType: "VOICE_STATE",
+        roomId: rId,
+        muted: isMutedRef.current,
+        deafened: isDeafenedRef.current,
+        videoEnabled: false,
+        screenSharing: true,
+      });
+    } catch {
+      // User cancelled screen share prompt
+    }
+  }, [stopLocalVideoStream, syncLocalVideoToPeers, sendVoiceSignal]);
+
+  // Leave active voice/video call
   const leaveVoiceRoom = useCallback(async () => {
     const currentRoom = activeVoiceRoomRef.current;
     if (!currentRoom) return;
@@ -2917,29 +3305,37 @@ export default function ChatModal() {
 
     if (localStreamRef.current) {
       for (const track of localStreamRef.current.getTracks()) {
-        track.stop();
+        try { track.stop(); } catch {}
       }
       localStreamRef.current = null;
     }
 
-    for (const pc of peerConnectionsRef.current.values()) {
-      try {
-        pc.close();
-      } catch {}
+    if (localVideoStreamRef.current) {
+      for (const track of localVideoStreamRef.current.getTracks()) {
+        try { track.stop(); } catch {}
+      }
+      localVideoStreamRef.current = null;
+    }
+    isCameraOnRef.current = false;
+    isScreenSharingRef.current = false;
+    setIsCameraOn(false);
+    setIsScreenSharing(false);
+    setLocalVideoStream(null);
+    setSpotlightPeerId(null);
+
+    for (const remoteId of Array.from(peerConnectionsRef.current.keys())) {
+      cleanupPeerResources(remoteId);
     }
     peerConnectionsRef.current.clear();
     pendingIceCandidatesRef.current.clear();
-
-    for (const audio of remoteAudioElementsRef.current.values()) {
-      audio.pause();
-      audio.srcObject = null;
-      audio.remove();
-    }
     remoteAudioElementsRef.current.clear();
+    setRemoteVideoStreams({});
+    setPeerConnStates({});
 
     const myClientId = getClientId();
     activeVoiceRoomRef.current = null;
     setActiveVoiceRoom(null);
+    setCallDurationSec(0);
     setSpeakingMap((prev) => ({ ...prev, [myClientId]: false }));
     setVoiceRooms((prev) => ({
       ...prev,
@@ -2950,19 +3346,57 @@ export default function ChatModal() {
       signalType: "VOICE_LEAVE",
       roomId: currentRoom,
     });
-  }, [sendVoiceSignal]);
+  }, [sendVoiceSignal, cleanupPeerResources]);
 
-  // Join a voice channel or DM voice call
+  // Live call duration timer + clean leave on tab close/reload
+  useEffect(() => {
+    if (!activeVoiceRoom) {
+      setCallDurationSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setCallDurationSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    const onUnload = () => {
+      const rId = activeVoiceRoomRef.current;
+      if (!rId) return;
+      try {
+        const body = JSON.stringify({
+          signalType: "VOICE_LEAVE",
+          roomId: rId,
+          fromClientId: getClientId(),
+          username: cloudUserRef.current || "guest",
+        });
+        navigator.sendBeacon?.(
+          "/api/voice/signal",
+          new Blob([body], { type: "application/json" }),
+        );
+      } catch {}
+    };
+    window.addEventListener("pagehide", onUnload);
+    window.addEventListener("beforeunload", onUnload);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", onUnload);
+      window.removeEventListener("beforeunload", onUnload);
+    };
+  }, [activeVoiceRoom]);
+
+  // Join a voice/video channel or DM call
   const joinVoiceRoom = useCallback(
-    async (roomId: string) => {
+    async (roomId: string, opts?: { withVideo?: boolean }) => {
       if (!cloudUser) {
-        notifyToast("sign in to cloudsync to join voice chat", "error");
+        notifyToast("sign in to cloudsync to join voice or video calls", "error");
         document.dispatchEvent(new CustomEvent("toggleAuthModal"));
         return;
       }
 
       if (activeVoiceRoomRef.current === roomId) {
         setActiveChannel(roomId);
+        if (opts?.withVideo && !isCameraOnRef.current) {
+          void toggleCamera();
+        }
         return;
       }
 
@@ -2971,6 +3405,7 @@ export default function ChatModal() {
       }
 
       let stream: MediaStream | null = null;
+      let camStream: MediaStream | null = null;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
           audio: {
@@ -2981,23 +3416,46 @@ export default function ChatModal() {
           video: false,
         });
       } catch {
-        notifyToast("joined voice in listen-only mode (microphone unavailable)", "info");
+        notifyToast("joined in listen-only mode (microphone unavailable)", "info");
+      }
+
+      if (opts?.withVideo) {
+        try {
+          camStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              width: { ideal: 1280, max: 1920 },
+              height: { ideal: 720, max: 1080 },
+              frameRate: { ideal: 30, max: 30 },
+              facingMode: cameraFacing,
+            },
+            audio: false,
+          });
+        } catch {
+          notifyToast("camera unavailable — joined with audio only", "info");
+        }
       }
 
       localStreamRef.current = stream;
+      localVideoStreamRef.current = camStream;
+      isCameraOnRef.current = Boolean(camStream);
+      isScreenSharingRef.current = false;
+      setIsCameraOn(Boolean(camStream));
+      setIsScreenSharing(false);
+      setLocalVideoStream(camStream);
+
       const myClientId = getClientId();
 
       if (stream) {
         for (const track of stream.getAudioTracks()) {
-          track.enabled = !isMutedRef.current;
+          track.enabled = !isMutedRef.current && !isDeafenedRef.current;
         }
-        // Start local Voice Activity Detection
         try {
           const Ctx =
             window.AudioContext ||
             (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
           if (!audioCtxRef.current) audioCtxRef.current = new Ctx();
           const ctx = audioCtxRef.current;
+          if (ctx.state === "suspended") void ctx.resume().catch(() => {});
           const source = ctx.createMediaStreamSource(stream);
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 256;
@@ -3006,7 +3464,7 @@ export default function ChatModal() {
           let lastSpeaking = false;
 
           vadIntervalRef.current = window.setInterval(() => {
-            if (isMutedRef.current) {
+            if (isMutedRef.current || isDeafenedRef.current) {
               if (lastSpeaking) {
                 lastSpeaking = false;
                 setSpeakingMap((prev) => ({ ...prev, [myClientId]: false }));
@@ -3016,24 +3474,12 @@ export default function ChatModal() {
             analyser.getByteFrequencyData(freqData);
             let sum = 0;
             for (let i = 0; i < freqData.length; i++) sum += freqData[i];
-            const avg = sum / freqData.length;
-            const speakingNow = avg > 15;
+            const speakingNow = sum / freqData.length > 15;
             if (speakingNow !== lastSpeaking) {
               lastSpeaking = speakingNow;
               setSpeakingMap((prev) => ({ ...prev, [myClientId]: speakingNow }));
-              try {
-                broadcastRef.current?.postMessage({
-                  type: "VOICE_EVENT",
-                  payload: {
-                    signalType: "VOICE_STATE",
-                    roomId,
-                    fromClientId: myClientId,
-                    speaking: speakingNow,
-                  },
-                });
-              } catch {}
             }
-          }, 120);
+          }, 140);
         } catch {}
       }
 
@@ -3043,6 +3489,8 @@ export default function ChatModal() {
         avatarColor: stringToColor(cloudUser),
         muted: isMutedRef.current,
         deafened: isDeafenedRef.current,
+        videoEnabled: Boolean(camStream),
+        screenSharing: false,
       };
 
       activeVoiceRoomRef.current = roomId;
@@ -3052,16 +3500,41 @@ export default function ChatModal() {
         return { ...prev, [roomId]: [...current, selfParticipant] };
       });
 
-      await sendVoiceSignal({
+      const joinResp = await sendVoiceSignal({
         signalType: "VOICE_JOIN",
         roomId,
         muted: selfParticipant.muted,
         deafened: selfParticipant.deafened,
+        videoEnabled: selfParticipant.videoEnabled,
+        screenSharing: false,
       });
 
-      notifyToast(`connected to ${roomId.replace("voice:", "")}`, "success");
+      // Immediately sync & connect to everyone already in the room from server response
+      const serverPeers: VoiceParticipant[] = Array.isArray(joinResp?.voiceRooms?.[roomId])
+        ? joinResp.voiceRooms[roomId].map((p: any) => ({
+            ...p,
+            clientId: p.clientId || p.peerId,
+            avatarColor: p.avatarColor || stringToColor(p.username || "guest"),
+          }))
+        : [];
+      if (serverPeers.length > 0) {
+        setVoiceRooms((prev) => ({ ...prev, [roomId]: serverPeers }));
+        for (const peer of serverPeers) {
+          if (!peer.clientId || peer.clientId === myClientId) continue;
+          // Deterministic fallback initiator: if newcomer has higher ID, initiate immediately;
+          // existing peer also initiates on VOICE_JOIN, polite rollback prevents glare!
+          if (!peerConnectionsRef.current.has(peer.clientId) && myClientId > peer.clientId) {
+            getOrCreatePeerConnection(peer.clientId, peer.username || "guest", roomId, true);
+          }
+        }
+      }
+
+      notifyToast(
+        `${camStream ? "video" : "voice"} connected to ${roomId.replace("voice:", "")}`,
+        "success",
+      );
     },
-    [cloudUser, leaveVoiceRoom, sendVoiceSignal]
+    [cloudUser, cameraFacing, leaveVoiceRoom, sendVoiceSignal, getOrCreatePeerConnection, toggleCamera]
   );
 
   const applyVoiceMuteDeafenState = useCallback(
@@ -6784,13 +7257,16 @@ export default function ChatModal() {
             )}
           </div>
 
-          {/* Voice Connected Bottom Control Bar */}
+          {/* Voice & Video Connected Bottom Control Bar */}
           {activeVoiceRoom && (
             <div class="chat-voice-status-bar">
               <div class="chat-voice-status-top">
                 <div class="chat-voice-status-info">
                   <span class="chat-voice-status-title">
-                    <i class="fa-solid fa-signal"></i> voice connected
+                    <i class="fa-solid fa-signal"></i>{" "}
+                    {isCameraOn || isScreenSharing ? "video connected" : "voice connected"}{" "}
+                    · {String(Math.floor(callDurationSec / 60)).padStart(2, "0")}:
+                    {String(callDurationSec % 60).padStart(2, "0")}
                   </span>
                   <span class="chat-voice-status-room">
                     {activeVoiceRoom.replace("voice:", "")}
@@ -6799,13 +7275,13 @@ export default function ChatModal() {
                 <button
                   type="button"
                   class="chat-user-mini-btn blocked"
-                  title="Disconnect from voice"
+                  title="Disconnect from call"
                   onClick={leaveVoiceRoom}
                 >
                   <i class="fa-solid fa-phone-slash"></i>
                 </button>
               </div>
-              <div class="chat-voice-controls-row">
+              <div class="chat-voice-controls-row" style={{ flexWrap: "wrap" }}>
                 <button
                   type="button"
                   class={`chat-voice-ctrl-btn ${isMuted ? "active-danger" : ""}`}
@@ -6829,6 +7305,24 @@ export default function ChatModal() {
                     }`}
                   ></i>
                   <span>{isDeafened ? "deafened" : "deafen"}</span>
+                </button>
+                <button
+                  type="button"
+                  class={`chat-voice-ctrl-btn ${isCameraOn ? "voice-active" : ""}`}
+                  onClick={() => void toggleCamera()}
+                  title={isCameraOn ? "Turn camera off" : "Turn camera on"}
+                >
+                  <i class={`fa-solid ${isCameraOn ? "fa-video" : "fa-video-slash"}`}></i>
+                  <span>{isCameraOn ? "cam on" : "camera"}</span>
+                </button>
+                <button
+                  type="button"
+                  class={`chat-voice-ctrl-btn ${isScreenSharing ? "voice-active" : ""}`}
+                  onClick={() => void toggleScreenShare()}
+                  title={isScreenSharing ? "Stop screen share" : "Share screen"}
+                >
+                  <i class="fa-solid fa-desktop"></i>
+                  <span>{isScreenSharing ? "sharing" : "screen"}</span>
                 </button>
               </div>
             </div>
@@ -7021,7 +7515,7 @@ export default function ChatModal() {
                     }`}
                     title={
                       activeVoiceRoom === `voice:${activeChannel}`
-                        ? "Leave voice call"
+                        ? "Leave call"
                         : `Voice call @${currentDmPartner}`
                     }
                     aria-label="Voice call"
@@ -7030,11 +7524,35 @@ export default function ChatModal() {
                       if (activeVoiceRoom === dmVoiceId) {
                         leaveVoiceRoom();
                       } else {
-                        joinVoiceRoom(dmVoiceId);
+                        void joinVoiceRoom(dmVoiceId, { withVideo: false });
                       }
                     }}
                   >
                     <i class="fa-solid fa-phone-volume"></i>
+                  </button>
+                  <button
+                    type="button"
+                    class={`chat-header-icon-btn ${
+                      activeVoiceRoom === `voice:${activeChannel}` && isCameraOn ? "voice-active" : ""
+                    }`}
+                    title={
+                      activeVoiceRoom === `voice:${activeChannel}`
+                        ? isCameraOn
+                          ? "Turn camera off"
+                          : "Turn camera on"
+                        : `Video call @${currentDmPartner}`
+                    }
+                    aria-label="Video call"
+                    onClick={() => {
+                      const dmVoiceId = `voice:${activeChannel}`;
+                      if (activeVoiceRoom === dmVoiceId) {
+                        void toggleCamera();
+                      } else {
+                        void joinVoiceRoom(dmVoiceId, { withVideo: true });
+                      }
+                    }}
+                  >
+                    <i class="fa-solid fa-video"></i>
                   </button>
                   <button
                     type="button"
@@ -7279,19 +7797,24 @@ export default function ChatModal() {
             variant="banner728"
           />
 
-          {/* Voice Stage (shown when viewing a voice channel or an active DM call) */}
+          {/* Voice & Video Stage (shown when viewing a voice channel or an active DM call) */}
           {stageVoiceRoomId && (
             <div class="chat-voice-stage">
-              <div class="chat-voice-stage-header">
+              <div class="chat-voice-stage-header" style={{ flexWrap: "wrap", gap: "8px" }}>
                 <div class="chat-voice-stage-title">
-                  <i class="fa-solid fa-wave-square"></i>
+                  <i class={`fa-solid ${isCameraOn || Object.keys(remoteVideoStreams).length > 0 ? "fa-video" : "fa-wave-square"}`}></i>
                   <span>
                     {stageVoiceRoomId.replace("voice:", "")} · {stageParticipants.length}{" "}
-                    in voice
+                    in call
+                    {activeVoiceRoom === stageVoiceRoomId
+                      ? ` · ${String(Math.floor(callDurationSec / 60)).padStart(2, "0")}:${String(
+                          callDurationSec % 60,
+                        ).padStart(2, "0")}`
+                      : ""}
                   </span>
                 </div>
                 {activeVoiceRoom === stageVoiceRoomId ? (
-                  <div style={{ display: "flex", gap: "6px" }}>
+                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                     <button
                       type="button"
                       class={`chat-header-btn ${isMuted ? "danger" : ""}`}
@@ -7318,6 +7841,32 @@ export default function ChatModal() {
                     </button>
                     <button
                       type="button"
+                      class={`chat-header-btn ${isCameraOn ? "voice-active" : ""}`}
+                      onClick={() => void toggleCamera()}
+                    >
+                      <i class={`fa-solid ${isCameraOn ? "fa-video" : "fa-video-slash"}`}></i>
+                      <span>{isCameraOn ? "cam on" : "camera"}</span>
+                    </button>
+                    {isCameraOn && (
+                      <button
+                        type="button"
+                        class="chat-header-btn"
+                        title="Switch front/back camera"
+                        onClick={() => void flipCamera()}
+                      >
+                        <i class="fa-solid fa-camera-rotate"></i>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      class={`chat-header-btn ${isScreenSharing ? "voice-active" : ""}`}
+                      onClick={() => void toggleScreenShare()}
+                    >
+                      <i class="fa-solid fa-desktop"></i>
+                      <span>{isScreenSharing ? "stop share" : "screen"}</span>
+                    </button>
+                    <button
+                      type="button"
                       class="chat-header-btn danger"
                       onClick={leaveVoiceRoom}
                     >
@@ -7326,14 +7875,24 @@ export default function ChatModal() {
                     </button>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    class="chat-header-btn voice-active"
-                    onClick={() => joinVoiceRoom(stageVoiceRoomId)}
-                  >
-                    <i class="fa-solid fa-headset"></i>
-                    <span>join voice channel</span>
-                  </button>
+                  <div style={{ display: "flex", gap: "6px" }}>
+                    <button
+                      type="button"
+                      class="chat-header-btn voice-active"
+                      onClick={() => void joinVoiceRoom(stageVoiceRoomId, { withVideo: false })}
+                    >
+                      <i class="fa-solid fa-headset"></i>
+                      <span>join voice</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="chat-header-btn voice-active"
+                      onClick={() => void joinVoiceRoom(stageVoiceRoomId, { withVideo: true })}
+                    >
+                      <i class="fa-solid fa-video"></i>
+                      <span>join video</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -7345,7 +7904,7 @@ export default function ChatModal() {
                     padding: "8px 0",
                   }}
                 >
-                  no one is currently in this voice channel — click join voice to start talking.
+                  no one is currently in this call — click join voice or join video to start.
                 </div>
               ) : (
                 <div class="chat-voice-grid">
@@ -7354,19 +7913,79 @@ export default function ChatModal() {
                     const isMe = p.clientId === getClientId();
                     const vol = userVolumes[p.username.toLowerCase()] ?? 1;
                     const vMeta = userMetaMap.get(p.username.toLowerCase());
+                    const videoStream = isMe ? localVideoStream : remoteVideoStreams[p.clientId] || null;
+                    const connState = isMe ? "connected" : peerConnStates[p.clientId] || "connected";
+                    const isSpotlight = spotlightPeerId === p.clientId;
                     return (
                       <div
                         key={p.clientId}
                         class={`chat-voice-card ${isSpeaking ? "speaking" : ""}`}
+                        style={
+                          isSpotlight
+                            ? { gridColumn: "1 / -1", maxWidth: "100%", padding: "12px" }
+                            : videoStream
+                              ? { minWidth: "220px", padding: "10px" }
+                              : undefined
+                        }
                       >
-                        <UserAvatar
-                          username={p.username}
-                          custom={vMeta?.customization}
-                          fallbackColor={p.avatarColor}
-                          className="chat-voice-card-avatar"
-                          title={`View @${p.username}'s profile`}
-                          onClick={() => openUserProfile(p.username)}
-                        />
+                        {videoStream ? (
+                          <div
+                            style={{
+                              position: "relative",
+                              width: "100%",
+                              aspectRatio: "16 / 9",
+                              borderRadius: "10px",
+                              overflow: "hidden",
+                              background: "#000",
+                              marginBottom: "8px",
+                              cursor: "pointer",
+                            }}
+                            title={isSpotlight ? "Click to shrink" : "Click to enlarge video"}
+                            onClick={() => setSpotlightPeerId((cur) => (cur === p.clientId ? null : p.clientId))}
+                          >
+                            <video
+                              autoPlay
+                              playsInline
+                              muted={isMe}
+                              ref={(el) => {
+                                if (el && el.srcObject !== videoStream) {
+                                  el.srcObject = videoStream;
+                                  el.play().catch(() => {});
+                                }
+                              }}
+                              style={{
+                                width: "100%",
+                                height: "100%",
+                                objectFit: p.screenSharing ? "contain" : "cover",
+                                transform: isMe && isCameraOn && !isScreenSharing ? "scaleX(-1)" : undefined,
+                                display: "block",
+                              }}
+                            />
+                            <span
+                              style={{
+                                position: "absolute",
+                                top: "6px",
+                                right: "6px",
+                                background: "rgba(0,0,0,0.62)",
+                                color: "#fff",
+                                borderRadius: "6px",
+                                padding: "3px 6px",
+                                fontSize: "10px",
+                              }}
+                            >
+                              <i class={`fa-solid ${isSpotlight ? "fa-compress" : "fa-expand"}`}></i>
+                            </span>
+                          </div>
+                        ) : (
+                          <UserAvatar
+                            username={p.username}
+                            custom={vMeta?.customization}
+                            fallbackColor={p.avatarColor}
+                            className="chat-voice-card-avatar"
+                            title={`View @${p.username}'s profile`}
+                            onClick={() => openUserProfile(p.username)}
+                          />
+                        )}
                         <div
                           class="chat-voice-card-name"
                           style={{ cursor: "pointer" }}
@@ -7389,13 +8008,22 @@ export default function ChatModal() {
                             <span style={{ color: "#f87171" }}>
                               <i class="fa-solid fa-microphone-slash"></i> muted
                             </span>
+                          ) : connState === "reconnecting" || connState === "connecting" ? (
+                            <span style={{ color: "#facc15" }}>
+                              <i class="fa-solid fa-rotate fa-spin"></i> {connState}
+                            </span>
+                          ) : connState === "failed" ? (
+                            <span style={{ color: "#f87171" }}>
+                              <i class="fa-solid fa-circle-exclamation"></i> reconnect failed
+                            </span>
                           ) : isSpeaking ? (
                             <span style={{ color: "#4ade80" }}>
                               <i class="fa-solid fa-microphone"></i> speaking
                             </span>
                           ) : (
                             <span>
-                              <i class="fa-solid fa-microphone"></i> connected
+                              <i class={`fa-solid ${videoStream ? "fa-video" : "fa-microphone"}`}></i>{" "}
+                              {p.screenSharing ? "sharing screen" : videoStream ? "camera on" : "connected"}
                             </span>
                           )}
                         </div>

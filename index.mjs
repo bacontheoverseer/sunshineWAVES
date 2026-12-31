@@ -16385,7 +16385,7 @@ app.post("/api/voice/signal", (req, res) => {
     const clientId = body.fromClientId || body.peerId || body.clientId;
     const targetClientId = body.targetClientId || body.targetPeerId || null;
     const sdpOrCandidate = body.sdpOrCandidate || body.payload || null;
-    const { roomId, username, avatarColor, muted, deafened, speaking } = body;
+    const { roomId, username, avatarColor, muted, deafened, speaking, videoEnabled, screenSharing } = body;
 
     if (!sigType || !clientId) {
       return res.status(400).json({ success: false, error: "Missing voice signal params" });
@@ -16405,6 +16405,8 @@ app.post("/api/voice/signal", (req, res) => {
         avatarColor: avatarColor || "#3b82f6",
         muted: !!muted,
         deafened: !!deafened,
+        videoEnabled: !!videoEnabled,
+        screenSharing: !!screenSharing,
       });
     } else if (sigType === "VOICE_LEAVE") {
       for (const [rId, peers] of voiceRooms.entries()) {
@@ -16416,6 +16418,8 @@ app.post("/api/voice/signal", (req, res) => {
       if (peer) {
         if (typeof muted === "boolean") peer.muted = muted;
         if (typeof deafened === "boolean") peer.deafened = deafened;
+        if (typeof videoEnabled === "boolean") peer.videoEnabled = videoEnabled;
+        if (typeof screenSharing === "boolean") peer.screenSharing = screenSharing;
       }
     }
 
@@ -16439,6 +16443,8 @@ app.post("/api/voice/signal", (req, res) => {
       muted: typeof muted === "boolean" ? muted : undefined,
       deafened: typeof deafened === "boolean" ? deafened : undefined,
       speaking: typeof speaking === "boolean" ? speaking : undefined,
+      videoEnabled: typeof videoEnabled === "boolean" ? videoEnabled : undefined,
+      screenSharing: typeof screenSharing === "boolean" ? screenSharing : undefined,
       participants: roomId ? activeVoice[roomId] || [] : [],
       voiceRooms: activeVoice,
     };
