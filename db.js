@@ -160,11 +160,29 @@ export async function query(text, params = []) {
   }
 }
 
+export function createClusterListenerClient() {
+  if (!isAivenConfigured || !rawUrl) return null;
+  const cfg = buildPoolConfig(rawUrl);
+  // Dedicated single pg.Client for LISTEN/NOTIFY (no statement/query timeout)
+  return new pg.Client({
+    host: cfg.host,
+    port: cfg.port,
+    user: cfg.user,
+    password: cfg.password,
+    database: cfg.database,
+    connectionString: cfg.connectionString,
+    ssl: cfg.ssl,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10000,
+  });
+}
+
 export default {
   get pool() {
     return pool;
   },
   query,
   resetPool,
+  createClusterListenerClient,
   isAivenConfigured,
 };

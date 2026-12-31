@@ -1,4 +1,5 @@
 import { isServiceWorkerSupportedContext } from "./utils.ts";
+import { getFastestWispUrl, getFallbackWispUrl } from "./clusterOffload.ts";
 
 function isIosWebKitDevice(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -556,7 +557,8 @@ class sunshineConnectionManager {
       }
 
       const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-      this.currentWispUrl = `${protocol}://${window.location.host}/w/`;
+      const localWispUrl = `${protocol}://${window.location.host}/w/`;
+      this.currentWispUrl = getFastestWispUrl() || localWispUrl;
 
       const scope = SCOPE_MAP[this.appConfig.backend];
       if (!scope) throw new Error(`unknown backend: ${this.appConfig.backend}`);
@@ -574,8 +576,23 @@ class sunshineConnectionManager {
                 ] as Promise<unknown> | undefined) || Promise.resolve())
           : Promise.resolve();
 
+      const wispConnectWithFailover = async () => {
+        try {
+          await this.ensureWispServerConnection(this.currentWispUrl, 7000);
+        } catch (primaryErr) {
+          const fallbackUrl = getFallbackWispUrl(this.currentWispUrl);
+          if (fallbackUrl && fallbackUrl !== this.currentWispUrl) {
+            console.warn("primary wisp failed, failing over to:", fallbackUrl);
+            this.currentWispUrl = fallbackUrl;
+            await this.ensureWispServerConnection(this.currentWispUrl, 8000);
+          } else {
+            throw primaryErr;
+          }
+        }
+      };
+
       await Promise.all([
-        this.ensureWispServerConnection(this.currentWispUrl, 10000),
+        wispConnectWithFailover(),
         this.ensureServiceWorkerReady({ scope }),
         Promise.race([
           scramjetReady,

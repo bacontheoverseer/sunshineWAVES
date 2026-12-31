@@ -11,6 +11,7 @@ import { initCustomSiteThemes, syncSiteThemeFromStorage } from "./core/customThe
 import { initChristmasEvent, syncChristmasEffects } from "./core/christmasEvent.ts";
 import { initFrutigerAeroEffects, syncFrutigerAeroEffects } from "./core/frutigerAeroEffects.ts";
 import { initModerationPauseGuard } from "./core/moderationPause.ts";
+import { initClusterOffload } from "./core/clusterOffload.ts";
 import "../css/themes.css";
 import "../css/index.css";
 import "../css/tabs.css";
@@ -66,6 +67,7 @@ function scheduleIdleLoad(callback: () => void) {
 
 document.addEventListener("DOMContentLoaded", () => {
   initModerationPauseGuard();
+  initClusterOffload();
   initCustomCursor();
   initCustomSiteThemes();
   initChristmasEvent();

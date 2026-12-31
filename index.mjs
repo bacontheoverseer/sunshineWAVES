@@ -19,7 +19,7 @@ import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { server as wisp } from "@mercuryworkshop/wisp-js";
-import aivenDb, { isAivenConfigured } from "./db.js";
+import aivenDb, { isAivenConfigured, createClusterListenerClient } from "./db.js";
 import { renderStandaloneLegalHtml } from "./src/assets/scripts/core/legalDocs.js";
 import {
   OXIUM_PARTNERS_KV_KEY,
@@ -1719,11 +1719,44 @@ if (CACHING_ENABLED) {
   app.use(express.static(srcPath, { ...staticOpts, index: false }));
 }
 
+const NODE_INSTANCE_ID =
+  String(process.env.NODE_ID || "").trim() ||
+  "node_" + crypto.randomBytes(4).toString("hex");
+const NODE_ROLE = String(process.env.NODE_ROLE || "primary").trim().toLowerCase();
+const CLUSTER_NODES = String(process.env.CLUSTER_NODES || "")
+  .split(",")
+  .map((s) => s.trim().replace(/\/+$/, ""))
+  .filter((s) => /^https?:\/\//i.test(s));
+let clusterSyncConnected = false;
+
+app.get("/api/health", (_req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  const load = typeof os.loadavg === "function" ? os.loadavg()[0] : 0;
+  const totalMem = typeof os.totalmem === "function" ? os.totalmem() : 1;
+  const freeMem = typeof os.freemem === "function" ? os.freemem() : 0;
+  const memUsedPct = totalMem > 0 ? Math.round(((totalMem - freeMem) / totalMem) * 100) : 0;
+  res.json({
+    ok: true,
+    nodeId: NODE_INSTANCE_ID,
+    role: NODE_ROLE,
+    uptimeSec: Math.floor(process.uptime()),
+    loadAvg1m: Number((load || 0).toFixed(2)),
+    memUsedPct,
+    activeClients: typeof liveClients !== "undefined" ? liveClients.size : 0,
+    clusterSyncConnected,
+    timestamp: Date.now(),
+  });
+});
+
 app.get("/api/config/public", (_req, res) => {
-  res.setHeader("Cache-Control", "public, max-age=300");
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Cache-Control", "public, max-age=60");
   res.json({
     success: true,
     assetCdnBaseUrl: ASSET_CDN_BASE_URL,
+    nodeId: NODE_INSTANCE_ID,
+    clusterNodes: CLUSTER_NODES,
   });
 });
 app.use("/api/", cookieParser());
@@ -7863,8 +7896,90 @@ function drainPendingClientActions(clientId, username) {
   return out;
 }
 
+const CLUSTER_SYNC_TYPES = new Set([
+  "chat",
+  "chat-edit",
+  "chat-delete",
+  "chat-reaction",
+  "chat-bulk-delete",
+  "presence-event",
+  "watchparty-event",
+  "watchparty-signal",
+  "ads-config:updated",
+  "account:banned",
+  "session:revoked",
+  "clan-event",
+  "cloudplay-event",
+]);
+const CLUSTER_NOTIFY_CHANNEL = "sunshine_cluster_events";
+
+function publishClusterEvent(actionPayload, target = "all") {
+  if (!isAivenConfigured || CLUSTER_NODES.length <= 1) return;
+  const t = String(actionPayload?.type || "");
+  if (!CLUSTER_SYNC_TYPES.has(t)) return;
+  try {
+    const serialized = JSON.stringify({
+      originNode: NODE_INSTANCE_ID,
+      target: target || "all",
+      payload: actionPayload,
+    });
+    if (Buffer.byteLength(serialized, "utf8") > 7400) return;
+    void aivenDb
+      .query("SELECT pg_notify($1, $2)", [CLUSTER_NOTIFY_CHANNEL, serialized])
+      .catch(() => {});
+  } catch {}
+}
+
+let clusterListenerClient = null;
+let clusterListenerReconnectTimer = null;
+
+async function startClusterListener() {
+  if (!isAivenConfigured || CLUSTER_NODES.length <= 1) return;
+  if (clusterListenerClient) {
+    try { await clusterListenerClient.end(); } catch {}
+    clusterListenerClient = null;
+  }
+  const client = createClusterListenerClient();
+  if (!client) return;
+  clusterListenerClient = client;
+  const scheduleReconnect = () => {
+    clusterSyncConnected = false;
+    if (clusterListenerReconnectTimer) return;
+    clusterListenerReconnectTimer = setTimeout(() => {
+      clusterListenerReconnectTimer = null;
+      void startClusterListener();
+    }, 5000);
+  };
+  client.on("error", () => scheduleReconnect());
+  client.on("end", () => scheduleReconnect());
+  client.on("notification", (msg) => {
+    if (msg.channel !== CLUSTER_NOTIFY_CHANNEL || !msg.payload) return;
+    try {
+      const parsed = JSON.parse(msg.payload);
+      if (!parsed || parsed.originNode === NODE_INSTANCE_ID || !parsed.payload) return;
+      broadcastToClients(parsed.payload, parsed.target || "all", { fromCluster: true });
+    } catch {}
+  });
+  try {
+    await client.connect();
+    await client.query("LISTEN " + CLUSTER_NOTIFY_CHANNEL);
+    clusterSyncConnected = true;
+    console.log("[cluster] LISTEN/NOTIFY active on node:", NODE_INSTANCE_ID);
+  } catch (err) {
+    console.warn("[cluster] listener connect retry:", err?.message || err);
+    scheduleReconnect();
+  }
+}
+
+if (isAivenConfigured && CLUSTER_NODES.length > 1) {
+  setTimeout(() => void startClusterListener(), 2500);
+}
+
 function broadcastToClients(actionPayload, target = "all", options = {}) {
-  const { excludeClientId = null } = options || {};
+  const { excludeClientId = null, fromCluster = false } = options || {};
+  if (!fromCluster) {
+    publishClusterEvent(actionPayload, target);
+  }
   const payloadStr = `data: ${JSON.stringify(actionPayload)}\n\n`;
   let delivered = 0;
   let targetUserLower = "";
