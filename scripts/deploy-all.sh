@@ -19,10 +19,17 @@ for arg in "$@"; do
   esac
 done
 
-echo "Triggering cluster-wide deploy (rebuild=${REBUILD}) via local node on port ${PORT}..."
-RESP="$(curl -sS -X POST "http://127.0.0.1:${PORT}/api/admin/cluster/deploy" \
-  -H "Content-Type: application/json" \
-  -d "{\"rebuild\":${REBUILD},\"by\":\"deploy-all\"}")"
+echo "Triggering cluster-wide deploy (rebuild=${REBUILD})..."
+RESP=""
+for TARGET in "http://127.0.0.1:${PORT}" "http://162.35.58.55:${PORT}" "http://10.8.0.2:${PORT}"; do
+  RESP="$(curl -sS --connect-timeout 3 -X POST "${TARGET}/api/admin/cluster/deploy" \
+    -H "Content-Type: application/json" \
+    -d "{\"rebuild\":${REBUILD},\"by\":\"deploy-all\"}" 2>/dev/null || true)"
+  if echo "$RESP" | grep -q '"success":true'; then
+    echo "Sent via ${TARGET}:"
+    break
+  fi
+done
 
 echo "$RESP"
 echo ""
