@@ -1868,7 +1868,7 @@ function computeServerHealthStatus(node, nowMs) {
 async function heartbeatClusterRegistry() {
   const local = getLocalNodeMetrics();
   clusterNodesMemoryRegistry.set(local.nodeId, local);
-  if (!isAivenConfigured) return;
+  if (!isAivenConfigured || !String(process.env.NODE_ID || "").trim()) return;
   try {
     let existing = {};
     try {
@@ -1959,6 +1959,7 @@ app.get("/api/status", async (_req, res) => {
     byLocation.set(d.location, { ...d });
   }
   for (const entry of clusterNodesMemoryRegistry.values()) {
+    if (!entry?.nodeId || String(entry.nodeId).startsWith("node_")) continue;
     const loc = String(entry?.location || "unknown").trim().toLowerCase();
     const prev = byLocation.get(loc);
     if (!prev || Number(entry.lastSeen || 0) >= Number(prev.lastSeen || 0) || entry.nodeId === local.nodeId) {
