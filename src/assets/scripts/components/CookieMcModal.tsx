@@ -15,10 +15,25 @@ function supportsWasmGC(): boolean {
   }
 }
 
+function detectWebGLSupport(): boolean {
+  try {
+    const canvas = document.createElement("canvas");
+    const gl =
+      canvas.getContext("webgl2") ||
+      canvas.getContext("webgl") ||
+      canvas.getContext("experimental-webgl");
+    return Boolean(gl);
+  } catch {
+    return false;
+  }
+}
+
 export default function CookieMcModal() {
   const [open, setOpen] = useState(false);
   const [version, setVersion] = useState<VersionMode>("1.12.2");
   const [compatMode, setCompatMode] = useState<boolean>(() => !supportsWasmGC());
+  const [hasWebGL, setHasWebGL] = useState<boolean>(() => detectWebGLSupport());
+  const [forceLaunch, setForceLaunch] = useState(false);
   const [copied, setCopied] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -43,7 +58,10 @@ export default function CookieMcModal() {
           : "/mc-client/1.8-wasm.html";
 
   useEffect(() => {
-    const onOpen = () => setOpen(true);
+    const onOpen = () => {
+      setHasWebGL(detectWebGLSupport());
+      setOpen(true);
+    };
     const onFsChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
     };
@@ -56,6 +74,20 @@ export default function CookieMcModal() {
   }, []);
 
   if (!open) return null;
+
+  const fullClientUrl = `${window.location.origin}${clientPath}?server=${encodeURIComponent(wsUrl)}`;
+
+  const openCloakedBlank = () => {
+    try {
+      const win = window.open("about:blank", "_blank");
+      if (!win) return;
+      win.document.open();
+      win.document.write(
+        `<!doctype html><html><head><title>Home - Classroom</title><link rel="icon" href="https://www.gstatic.com/classroom/logo_square_rounded.svg"><style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;overflow:hidden;background:#000}</style></head><body><iframe src="${fullClientUrl}" allow="fullscreen; pointer-lock; autoplay; clipboard-read; clipboard-write" allowfullscreen></iframe></body></html>`,
+      );
+      win.document.close();
+    } catch {}
+  };
 
   const copyAddress = async () => {
     try {
@@ -100,6 +132,8 @@ export default function CookieMcModal() {
     fontWeight: active ? 700 : 500,
     cursor: "pointer",
   });
+
+  const canRenderClient = hasWebGL || forceLaunch;
 
   return (
     <div
@@ -194,6 +228,22 @@ export default function CookieMcModal() {
             </button>
             <button
               type="button"
+              onClick={openCloakedBlank}
+              title="Open in a cloaked about:blank tab (bypasses some school extensions)"
+              style={{
+                background: "rgba(59, 130, 246, 0.16)",
+                border: "1px solid rgba(96, 165, 250, 0.35)",
+                color: "#bfdbfe",
+                borderRadius: "8px",
+                padding: "5px 10px",
+                fontSize: "12px",
+                cursor: "pointer",
+              }}
+            >
+              cloak tab
+            </button>
+            <button
+              type="button"
               onClick={() => setCompatMode((c) => !c)}
               title="Turn on if the game won't load on a Chromebook"
               style={{
@@ -266,28 +316,118 @@ export default function CookieMcModal() {
           </div>
         </div>
 
-        {/* Launches straight into Minecraft */}
-        <div
-          style={{ flex: 1, position: "relative", background: "#000", minHeight: 0 }}
-          onClick={() => iframeRef.current?.focus()}
-        >
-          <iframe
-            ref={iframeRef}
-            key={`${version}-${compatMode}`}
-            src={`${clientPath}?server=${encodeURIComponent(wsUrl)}`}
-            title={`CookieMC ${version}`}
-            allow="fullscreen; pointer-lock; autoplay; clipboard-read; clipboard-write"
-            allowFullScreen
-            onLoad={() => iframeRef.current?.focus()}
+        {/* Body */}
+        {canRenderClient ? (
+          <div
+            style={{ flex: 1, position: "relative", background: "#000", minHeight: 0 }}
+            onClick={() => iframeRef.current?.focus()}
+          >
+            <iframe
+              ref={iframeRef}
+              key={`${version}-${compatMode}`}
+              src={`${clientPath}?server=${encodeURIComponent(wsUrl)}`}
+              title={`Sandbox ${version}`}
+              allow="fullscreen; pointer-lock; autoplay; clipboard-read; clipboard-write"
+              allowFullScreen
+              onLoad={() => iframeRef.current?.focus()}
+              style={{
+                width: "100%",
+                height: "100%",
+                border: "none",
+                display: "block",
+                background: "#000",
+              }}
+            />
+          </div>
+        ) : (
+          <div
             style={{
-              width: "100%",
-              height: "100%",
-              border: "none",
-              display: "block",
-              background: "#000",
+              flex: 1,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "24px",
+              textAlign: "center",
             }}
-          />
-        </div>
+          >
+            <div
+              style={{
+                maxWidth: "480px",
+                padding: "26px",
+                borderRadius: "16px",
+                background: "rgba(255, 255, 255, 0.04)",
+                border: "1px solid rgba(255, 255, 255, 0.12)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "12px",
+                alignItems: "center",
+              }}
+            >
+              <div style={{ fontSize: "28px", color: "#facc15" }}>
+                <i class="fa-solid fa-triangle-exclamation"></i>
+              </div>
+              <div style={{ fontWeight: 700, fontSize: "17px" }}>
+                WebGL is disabled on this device
+              </div>
+              <div style={{ fontSize: "13px", color: "rgba(255,255,255,0.68)", lineHeight: 1.5 }}>
+                This Chromebook has 3D graphics (WebGL) turned off by a school policy or extension.
+                You can try launching in a cloaked tab, or play 2D games that don&apos;t need WebGL.
+              </div>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "center", marginTop: "4px" }}>
+                <button
+                  type="button"
+                  onClick={openCloakedBlank}
+                  style={{
+                    background: "rgba(59, 130, 246, 0.25)",
+                    border: "1px solid rgba(96, 165, 250, 0.5)",
+                    color: "#dbeafe",
+                    borderRadius: "9px",
+                    padding: "8px 14px",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  try cloaked tab
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeModal();
+                    (window as any).showGameMenu?.();
+                  }}
+                  style={{
+                    background: "rgba(34, 197, 94, 0.22)",
+                    border: "1px solid rgba(74, 222, 128, 0.45)",
+                    color: "#bbf7d0",
+                    borderRadius: "9px",
+                    padding: "8px 14px",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  play 2d games
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setForceLaunch(true)}
+                  style={{
+                    background: "rgba(255, 255, 255, 0.07)",
+                    border: "1px solid rgba(255, 255, 255, 0.14)",
+                    color: "#cbd5e1",
+                    borderRadius: "9px",
+                    padding: "8px 14px",
+                    fontSize: "13px",
+                    cursor: "pointer",
+                  }}
+                >
+                  try anyway
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

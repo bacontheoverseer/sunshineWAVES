@@ -324,7 +324,7 @@ export default function TopBar() {
               href="#"
               id="cookiemc-btn"
               class="top-cat-item top-cat-item--stacked"
-              title="CookieMC — Operation Cookie Eaglercraft Minecraft Server"
+              title="CookieMC — Operation Cookie Minecraft Server"
               onClick={(e) => {
                 e.preventDefault();
                 setOpenCategory(null);
@@ -334,7 +334,7 @@ export default function TopBar() {
               <span class="top-cat-item-icon"><i class="fa-solid fa-cube"></i></span>
               <span class="top-cat-item-text-col">
                 <span class="top-cat-item-label">CookieMC</span>
-                <span class="top-cat-item-sublabel">eagler server</span>
+                <span class="top-cat-item-sublabel">mc server</span>
               </span>
             </a>
           </div>

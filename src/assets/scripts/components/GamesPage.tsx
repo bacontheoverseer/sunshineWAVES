@@ -339,6 +339,7 @@ export default function GamesPage() {
     return () => window.clearTimeout(timer);
   }, [query, chromebookMode]);
   const [error, setError] = useState<string | null>(null);
+  const [brokenUrls, setBrokenUrls] = useState<Set<string>>(() => new Set());
 
   const searchBarRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -348,6 +349,14 @@ export default function GamesPage() {
 
   const loadGames = useCallback(() => {
     setError(null);
+    fetch("/api/games/broken")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.ok && Array.isArray(d.brokenUrls) && d.brokenUrls.length > 0) {
+          setBrokenUrls(new Set(d.brokenUrls));
+        }
+      })
+      .catch(() => {});
     fetchGameData((partial) => {
       if (partial.length > 0) {
         setAllGames(partial);
@@ -556,14 +565,54 @@ export default function GamesPage() {
         game_name: game.name,
         is_external: Boolean(game.isExternal),
       });
-      if (game.isExternal) {
-        window.open(game.gameUrl, "_blank");
+
+      let targetGame = game;
+      // Server-side health check: auto-switch to a working mirror or hide broken games
+      if (game.gameUrl && !game.gameUrl.startsWith("javascript:")) {
+        try {
+          const chkRes = await fetch("/api/games/check-health", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: game.gameUrl, name: game.name }),
+          });
+          const chk = chkRes.ok ? await chkRes.json().catch(() => null) : null;
+          if (chk && chk.broken === true) {
+            setBrokenUrls((prev) => {
+              const next = new Set(prev);
+              next.add(game.gameUrl);
+              return next;
+            });
+            const norm = normalizeGameKey(game.name);
+            const alt = allGames.find(
+              (g) =>
+                g.gameUrl !== game.gameUrl &&
+                !brokenUrls.has(g.gameUrl) &&
+                normalizeGameKey(g.name) === norm,
+            );
+            const toast = (window as unknown as { showToast?: (t: string, m: string) => void }).showToast;
+            if (alt) {
+              targetGame = alt;
+              toast?.("info", `switched ${game.name} to a working mirror!`);
+            } else {
+              toast?.("error", `${game.name} is offline right now — hid it from your list.`);
+              return;
+            }
+          }
+        } catch {}
+      }
+
+      if (targetGame.isExternal) {
+        window.open(targetGame.gameUrl, "_blank");
       } else if ((window as any).sunshineApp?.handleSearch) {
         hide();
-        (window as any).sunshineApp.handleSearch(game.gameUrl, game.name, getPlayIconUrl(game.coverUrl));
+        (window as any).sunshineApp.handleSearch(
+          targetGame.gameUrl,
+          targetGame.name,
+          getPlayIconUrl(targetGame.coverUrl),
+        );
       }
     },
-    [hide],
+    [hide, allGames, brokenUrls],
   );
 
   const handleCloudPlayGame = useCallback(
@@ -686,13 +735,17 @@ export default function GamesPage() {
   );
 
   const filteredGames = useMemo(() => {
+    const healthyGames =
+      brokenUrls.size > 0
+        ? allGames.filter((g) => !brokenUrls.has(g.gameUrl))
+        : allGames;
     const baseList = favoritesOnly
-      ? favoriteGameEntries
+      ? favoriteGameEntries.filter((g) => !brokenUrls.has(g.gameUrl))
       : pcGamesOnly
-        ? allGames.filter((g) => g.sourceKey === "wasm.rip")
+        ? healthyGames.filter((g) => g.sourceKey === "wasm.rip")
         : cloudGamesOnly
-          ? allGames.filter((g) => g.sourceKey === "easyfun")
-          : allGames;
+          ? healthyGames.filter((g) => g.sourceKey === "easyfun")
+          : healthyGames;
     const activeQuery = chromebookMode ? debouncedQuery : query;
     const searched = (() => {
       if (!activeQuery) return baseList;
@@ -724,6 +777,7 @@ export default function GamesPage() {
     return [...favMatches, ...restMatches];
   }, [
     allGames,
+    brokenUrls,
     favoritesOnly,
     favoriteGameEntries,
     favoriteKeys,

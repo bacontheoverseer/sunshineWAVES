@@ -23669,6 +23669,94 @@ app.post("/api/admin/links/boomurl/mint-key", verifyAdmin, async (req, res) => {
 });
 
 // ── Global & Per-User Ads Control (Persisted in Aiven KV) ──
+// -- Server-Side Game Health Checker & Auto-Hide Broken Games --
+const BROKEN_GAMES_KV_KEY = "broken_games_v1";
+const brokenGamesMap = new Map(); // normalizedUrl -> { name, status, checkedAt }
+let brokenGamesLoaded = false;
+
+async function ensureBrokenGamesLoaded() {
+  if (brokenGamesLoaded) return;
+  brokenGamesLoaded = true;
+  try {
+    if (typeof kvGetJson === "function") {
+      const saved = await kvGetJson(BROKEN_GAMES_KV_KEY);
+      if (saved && typeof saved === "object") {
+        const now = Date.now();
+        for (const [k, v] of Object.entries(saved)) {
+          // Expire entries after 7 days so fixed games can come back automatically
+          if (v && typeof v === "object" && now - Number(v.checkedAt || 0) < 7 * 86400 * 1000) {
+            brokenGamesMap.set(k, v);
+          }
+        }
+      }
+    }
+  } catch {}
+}
+
+async function persistBrokenGames() {
+  try {
+    if (typeof kvSetJson === "function") {
+      const obj = {};
+      for (const [k, v] of brokenGamesMap.entries()) obj[k] = v;
+      await kvSetJson(BROKEN_GAMES_KV_KEY, obj);
+    }
+  } catch {}
+}
+
+app.get("/api/games/broken", async (_req, res) => {
+  await ensureBrokenGamesLoaded();
+  res.setHeader("Cache-Control", "public, max-age=60");
+  res.json({ ok: true, brokenUrls: Array.from(brokenGamesMap.keys()) });
+});
+
+app.post("/api/games/check-health", express.json({ limit: "8kb" }), async (req, res) => {
+  await ensureBrokenGamesLoaded();
+  const rawUrl = String(req.body?.url || "").trim();
+  const name = String(req.body?.name || "").trim().slice(0, 100);
+  if (!rawUrl) return res.json({ ok: true });
+
+  // Cached recent failure?
+  const cached = brokenGamesMap.get(rawUrl);
+  if (cached && Date.now() - Number(cached.checkedAt || 0) < 6 * 3600 * 1000) {
+    return res.json({ ok: false, broken: true, status: cached.status || 404 });
+  }
+
+  try {
+    let targetUrl = rawUrl;
+    if (rawUrl.startsWith("/")) {
+      const port = Number(process.env.PORT) || 3100;
+      targetUrl = `http://127.0.0.1:${port}${rawUrl}`;
+    } else if (!/^https?:\/\//i.test(rawUrl)) {
+      return res.json({ ok: true });
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    let r = await fetch(targetUrl, { method: "HEAD", redirect: "follow", signal: ctrl.signal }).catch(() => null);
+    if (!r || r.status === 405 || r.status === 501) {
+      r = await fetch(targetUrl, { method: "GET", redirect: "follow", signal: ctrl.signal }).catch(() => null);
+    }
+    clearTimeout(timer);
+
+    if (!r || r.status >= 400) {
+      const st = r ? r.status : 0;
+      brokenGamesMap.set(rawUrl, { name, status: st, checkedAt: Date.now() });
+      if (brokenGamesMap.size > 1500) {
+        const firstKey = brokenGamesMap.keys().next().value;
+        if (firstKey) brokenGamesMap.delete(firstKey);
+      }
+      void persistBrokenGames();
+      return res.json({ ok: false, broken: true, status: st });
+    }
+    if (brokenGamesMap.has(rawUrl)) {
+      brokenGamesMap.delete(rawUrl);
+      void persistBrokenGames();
+    }
+    return res.json({ ok: true, broken: false, status: r.status });
+  } catch {
+    return res.json({ ok: true });
+  }
+});
+
 const ADS_CONFIG_KV_KEY = "ads_config_v1";
 function normalizeAdsIp(raw) {
   const s = String(raw || "").split(",")[0].trim().replace(/^::ffff:/i, "").toLowerCase();
