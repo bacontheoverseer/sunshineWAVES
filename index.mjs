@@ -167,6 +167,8 @@ const apiLimiter = rateLimit({
 });
 
 let location = "unknown";
+let nodeGeoLat = null;
+let nodeGeoLon = null;
 let packageData = null;
 
 try {
@@ -180,6 +182,12 @@ fetch("https://get.geojs.io/v1/ip/geo.json", geoCtrl ? { signal: geoCtrl.signal 
   .then((data) => {
     if (data && data.country_code && data.region) {
       location = `${data.country_code}, ${data.region}`;
+    }
+    const parsedLat = Number(data?.latitude);
+    const parsedLon = Number(data?.longitude);
+    if (Number.isFinite(parsedLat) && Number.isFinite(parsedLon)) {
+      nodeGeoLat = parsedLat;
+      nodeGeoLon = parsedLon;
     }
   })
   .catch(() => { })
@@ -1742,14 +1750,103 @@ function getResolvedNodeLocation() {
   return "los angeles";
 }
 
+function getDefaultCoordsForLocation(loc) {
+  const l = String(loc || "").toLowerCase();
+  if (l.includes("france") || l.includes("paris") || l.includes("eu")) return { lat: 48.8566, lon: 2.3522 };
+  if (l.includes("los angeles") || l.includes("california") || l.includes("us")) return { lat: 34.0522, lon: -118.2437 };
+  return { lat: 34.0522, lon: -118.2437 };
+}
+
+function haversineKm(lat1, lon1, lat2, lon2) {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+const clientGeoCache = new Map(); // ip -> { lat, lon, nodeId, expiresAt }
+const CLIENT_GEO_TTL_MS = 24 * 60 * 60 * 1000;
+
+function extractVisitorIpForGeo(req) {
+  const cfIp = String(req.headers["cf-connecting-ip"] || "").trim();
+  const xff = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+  const raw = cfIp || xff || String(req.socket?.remoteAddress || "").trim();
+  return raw.replace(/^::ffff:/, "");
+}
+
+function pickClosestClusterNode(visitorLat, visitorLon) {
+  const candidates = [
+    { nodeId: "vps1-main", lat: 34.0522, lon: -118.2437 },
+    { nodeId: "vps2-debian13", lat: 48.8566, lon: 2.3522 },
+  ];
+  const byId = new Map(candidates.map((c) => [c.nodeId, c]));
+  for (const entry of clusterNodesMemoryRegistry.values()) {
+    if (!entry?.nodeId) continue;
+    const lat = Number(entry.lat);
+    const lon = Number(entry.lon);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      byId.set(entry.nodeId, { nodeId: entry.nodeId, lat, lon });
+    }
+  }
+  let bestId = "vps1-main";
+  let bestDist = Infinity;
+  for (const c of byId.values()) {
+    const d = haversineKm(visitorLat, visitorLon, c.lat, c.lon);
+    if (d < bestDist) {
+      bestDist = d;
+      bestId = c.nodeId;
+    }
+  }
+  return bestId;
+}
+
+async function resolveGeoPreferredNodeForReq(req) {
+  const ip = extractVisitorIpForGeo(req);
+  if (!ip || ip === "127.0.0.1" || ip === "::1" || ip.startsWith("10.") || ip.startsWith("192.168.")) {
+    return null;
+  }
+  const now = Date.now();
+  const cached = clientGeoCache.get(ip);
+  if (cached && cached.expiresAt > now) return cached.nodeId;
+  try {
+    const r = await fetch("https://get.geojs.io/v1/ip/geo/" + encodeURIComponent(ip) + ".json", {
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!r.ok) return null;
+    const d = await r.json();
+    const lat = Number(d?.latitude);
+    const lon = Number(d?.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    const nodeId = pickClosestClusterNode(lat, lon);
+    if (clientGeoCache.size > 5000) {
+      const first = clientGeoCache.keys().next().value;
+      if (first) clientGeoCache.delete(first);
+    }
+    clientGeoCache.set(ip, { lat, lon, nodeId, expiresAt: now + CLIENT_GEO_TTL_MS });
+    return nodeId;
+  } catch {
+    return null;
+  }
+}
+
 function getLocalNodeMetrics() {
   const load = typeof os.loadavg === "function" ? os.loadavg()[0] : 0;
   const totalMem = typeof os.totalmem === "function" ? os.totalmem() : 1;
   const freeMem = typeof os.freemem === "function" ? os.freemem() : 0;
   const memUsedPct = totalMem > 0 ? Math.round(((totalMem - freeMem) / totalMem) * 100) : 0;
+  const resolvedLoc = getResolvedNodeLocation();
+  const defCoords = getDefaultCoordsForLocation(resolvedLoc);
   return {
     nodeId: NODE_INSTANCE_ID,
-    location: getResolvedNodeLocation(),
+    location: resolvedLoc,
+    lat: Number.isFinite(nodeGeoLat) ? nodeGeoLat : defCoords.lat,
+    lon: Number.isFinite(nodeGeoLon) ? nodeGeoLon : defCoords.lon,
     role: NODE_ROLE,
     uptimeSec: Math.floor(process.uptime()),
     loadAvg1m: Number((load || 0).toFixed(2)),
@@ -1808,6 +1905,21 @@ app.get("/api/health", (_req, res) => {
     ...m,
     timestamp: Date.now(),
   });
+});
+
+app.use(async (req, res, next) => {
+  if (req.method === "GET" && (req.path === "/" || req.path === "/api/status")) {
+    const rawCookie = String(req.headers.cookie || "");
+    if (!/(?:^|;\s*)sunshine_geo_node=/.test(rawCookie)) {
+      try {
+        const preferred = await resolveGeoPreferredNodeForReq(req);
+        if (preferred) {
+          res.append("Set-Cookie", "sunshine_geo_node=" + encodeURIComponent(preferred) + "; Path=/; Max-Age=86400; SameSite=Lax");
+        }
+      } catch {}
+    }
+  }
+  next();
 });
 
 app.get("/api/status", async (_req, res) => {
