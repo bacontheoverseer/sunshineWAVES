@@ -212,15 +212,31 @@ export function isAdFreeActive(): boolean {
 }
 
 export function applyServerAdsConfig(
-  cfg: { globalEnabled?: boolean; disabledUsers?: string[]; forcedUsers?: string[] } | null,
+  cfg: {
+    override?: "off" | "force_on" | "default" | string;
+    globalEnabled?: boolean;
+    guestsEnabled?: boolean;
+    disabledUsers?: string[];
+    forcedUsers?: string[];
+  } | null,
   username?: string | null,
 ): void {
   if (!cfg) return;
   try {
-    const u = String(username || "").trim().toLowerCase();
-    const forced = Boolean(u && Array.isArray(cfg.forcedUsers) && cfg.forcedUsers.includes(u));
-    const disabled = Boolean(u && Array.isArray(cfg.disabledUsers) && cfg.disabledUsers.includes(u));
-    const ov = forced ? "force_on" : cfg.globalEnabled === false || disabled ? "off" : "default";
+    let ov: "off" | "force_on" | "default";
+    if (cfg.override === "off" || cfg.override === "force_on" || cfg.override === "default") {
+      ov = cfg.override;
+    } else {
+      const u = String(username || "").trim().toLowerCase();
+      const isGuest = !u || /^guest(?:[_\s-]|\d|$)/i.test(u);
+      const forced = Boolean(u && Array.isArray(cfg.forcedUsers) && cfg.forcedUsers.includes(u));
+      const disabled = Boolean(u && Array.isArray(cfg.disabledUsers) && cfg.disabledUsers.includes(u));
+      ov = forced
+        ? "force_on"
+        : cfg.globalEnabled === false || (isGuest && cfg.guestsEnabled === false) || disabled
+          ? "off"
+          : "default";
+    }
     localStorage.setItem("sunshine_server_ads_override", ov);
   } catch {}
   syncAdFreeDomClass();

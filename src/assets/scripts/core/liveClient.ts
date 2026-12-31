@@ -2083,8 +2083,19 @@ function handleIncomingLiveMessage(msg: any): void {
             }
           } catch {}
         })();
-    } else if (msg.type === "ads-config:updated" && msg.config) {
-      applyServerAdsConfig(msg.config, currentUsername || getActiveUsername());
+    } else if (msg.type === "ads-config:updated") {
+      const u = encodeURIComponent(currentUsername || getActiveUsername() || "");
+      const tok = localStorage.getItem("auth_token") || "";
+      void fetch(`/api/ads/config?user=${u}`, {
+        headers: tok ? { Authorization: `Bearer ${tok}` } : undefined,
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.ok) applyServerAdsConfig(d, currentUsername || getActiveUsername());
+        })
+        .catch(() => {
+          if (msg.config) applyServerAdsConfig(msg.config, currentUsername || getActiveUsername());
+        });
     } else if (msg.type === "oxium:promo" && msg.promo) {
       showOxiumPromoToast(msg.promo);
     }

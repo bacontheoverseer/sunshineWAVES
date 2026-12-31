@@ -21924,7 +21924,10 @@ app.get(["/", "/index.html"], async (req, res) => {
   if (!stripMonetag) {
     try {
       const cfg = await ensureAdsConfigLoaded();
-      if (cfg && cfg.globalEnabled === false) stripMonetag = true;
+      const reqIp = normalizeAdsIp(getClientIpSimple(req, req.socket));
+      if (cfg && (cfg.globalEnabled === false || (reqIp && cfg.disabledIps.includes(reqIp)))) {
+        stripMonetag = true;
+      }
     } catch {}
   }
   if (vite) {
@@ -23667,10 +23670,33 @@ app.post("/api/admin/links/boomurl/mint-key", verifyAdmin, async (req, res) => {
 
 // ── Global & Per-User Ads Control (Persisted in Aiven KV) ──
 const ADS_CONFIG_KV_KEY = "ads_config_v1";
+function normalizeAdsIp(raw) {
+  const s = String(raw || "").split(",")[0].trim().replace(/^::ffff:/i, "").toLowerCase();
+  if (!s || s === "unknown") return "";
+  return s;
+}
+function getOnlineGuestIpList() {
+  const seen = new Map();
+  try {
+    for (const c of liveClients.values()) {
+      const uname = String(c?.username || "").trim();
+      const ip = normalizeAdsIp(c?.ip || "");
+      const isGuest = !uname || /^guest(?:[_\s-]|\d|$)/i.test(uname);
+      if (!isGuest || !ip) continue;
+      if (!seen.has(ip)) {
+        seen.set(ip, { username: uname || "guest", ip });
+      }
+    }
+  } catch {}
+  return Array.from(seen.values()).slice(0, 80);
+}
 let adsConfigCache = {
   globalEnabled: true,
+  guestsEnabled: true,
   disabledUsers: [],
   forcedUsers: [],
+  disabledIps: [],
+  forcedIps: [],
   loaded: false,
 };
 
@@ -23682,11 +23708,18 @@ async function ensureAdsConfigLoaded() {
       if (saved && typeof saved === "object") {
         adsConfigCache = {
           globalEnabled: saved.globalEnabled !== false,
+          guestsEnabled: saved.guestsEnabled !== false,
           disabledUsers: Array.isArray(saved.disabledUsers)
             ? [...new Set(saved.disabledUsers.map((u) => String(u || "").trim().toLowerCase()).filter(Boolean))]
             : [],
           forcedUsers: Array.isArray(saved.forcedUsers)
             ? [...new Set(saved.forcedUsers.map((u) => String(u || "").trim().toLowerCase()).filter(Boolean))]
+            : [],
+          disabledIps: Array.isArray(saved.disabledIps)
+            ? [...new Set(saved.disabledIps.map((ip) => normalizeAdsIp(ip)).filter(Boolean))]
+            : [],
+          forcedIps: Array.isArray(saved.forcedIps)
+            ? [...new Set(saved.forcedIps.map((ip) => normalizeAdsIp(ip)).filter(Boolean))]
             : [],
           loaded: true,
         };
@@ -23714,22 +23747,33 @@ async function isOwnerOrAdminAdsReq(req) {
 app.get("/api/ads/config", async (req, res) => {
   const cfg = await ensureAdsConfigLoaded();
   let userLower = String(req.query.user || "").trim().toLowerCase();
-  if (!userLower) {
-    try {
-      const authUser = await getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt: USE_SUPABASE_CLOUDSYNC });
-      if (authUser?.username) userLower = authUser.username.toLowerCase();
-    } catch {}
-  }
-  const forced = Boolean(userLower && cfg.forcedUsers.includes(userLower));
-  const disabled = Boolean(userLower && cfg.disabledUsers.includes(userLower));
-  const adsEnabled = forced ? true : (!cfg.globalEnabled || disabled ? false : true);
+  let isAuthUser = false;
+  try {
+    const authUser = await getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt: USE_SUPABASE_CLOUDSYNC });
+    if (authUser?.username) {
+      userLower = authUser.username.toLowerCase();
+      isAuthUser = true;
+    }
+  } catch {}
+  const clientIp = normalizeAdsIp(getClientIpSimple(req, req.socket));
+  const isGuest = !isAuthUser && (!userLower || /^guest(?:[_\s-]|\d|$)/i.test(userLower));
+  const forced = Boolean(
+    (userLower && cfg.forcedUsers.includes(userLower)) ||
+    (clientIp && cfg.forcedIps.includes(clientIp))
+  );
+  const disabled = Boolean(
+    !cfg.globalEnabled ||
+    (isGuest && cfg.guestsEnabled === false) ||
+    (userLower && cfg.disabledUsers.includes(userLower)) ||
+    (clientIp && cfg.disabledIps.includes(clientIp))
+  );
+  const adsEnabled = forced ? true : !disabled;
   res.json({
     ok: true,
     adsEnabled,
-    override: forced ? "force_on" : (!cfg.globalEnabled || disabled ? "off" : "default"),
+    override: forced ? "force_on" : (disabled ? "off" : "default"),
     globalEnabled: cfg.globalEnabled,
-    disabledUsers: cfg.disabledUsers,
-    forcedUsers: cfg.forcedUsers,
+    guestsEnabled: cfg.guestsEnabled,
   });
 });
 
@@ -23741,8 +23785,12 @@ app.get("/api/admin/ads/config", async (req, res) => {
   res.json({
     ok: true,
     globalEnabled: cfg.globalEnabled,
+    guestsEnabled: cfg.guestsEnabled,
     disabledUsers: cfg.disabledUsers,
     forcedUsers: cfg.forcedUsers,
+    disabledIps: cfg.disabledIps,
+    forcedIps: cfg.forcedIps,
+    onlineGuests: getOnlineGuestIpList(),
   });
 });
 
@@ -23755,18 +23803,30 @@ app.post("/api/admin/ads/config", async (req, res) => {
   if (typeof body.globalEnabled === "boolean") {
     cfg.globalEnabled = body.globalEnabled;
   }
+  if (typeof body.guestsEnabled === "boolean") {
+    cfg.guestsEnabled = body.guestsEnabled;
+  }
   if (Array.isArray(body.disabledUsers)) {
     cfg.disabledUsers = [...new Set(body.disabledUsers.map((u) => String(u || "").trim().toLowerCase()).filter(Boolean))].slice(0, 500);
   }
   if (Array.isArray(body.forcedUsers)) {
     cfg.forcedUsers = [...new Set(body.forcedUsers.map((u) => String(u || "").trim().toLowerCase()).filter(Boolean))].slice(0, 500);
   }
+  if (Array.isArray(body.disabledIps)) {
+    cfg.disabledIps = [...new Set(body.disabledIps.map((ip) => normalizeAdsIp(ip)).filter(Boolean))].slice(0, 500);
+  }
+  if (Array.isArray(body.forcedIps)) {
+    cfg.forcedIps = [...new Set(body.forcedIps.map((ip) => normalizeAdsIp(ip)).filter(Boolean))].slice(0, 500);
+  }
   try {
     if (typeof kvSetJson === "function") {
       await kvSetJson(ADS_CONFIG_KV_KEY, {
         globalEnabled: cfg.globalEnabled,
+        guestsEnabled: cfg.guestsEnabled,
         disabledUsers: cfg.disabledUsers,
         forcedUsers: cfg.forcedUsers,
+        disabledIps: cfg.disabledIps,
+        forcedIps: cfg.forcedIps,
       });
     }
   } catch (err) {
@@ -23777,8 +23837,7 @@ app.post("/api/admin/ads/config", async (req, res) => {
       type: "ads-config:updated",
       config: {
         globalEnabled: cfg.globalEnabled,
-        disabledUsers: cfg.disabledUsers,
-        forcedUsers: cfg.forcedUsers,
+        guestsEnabled: cfg.guestsEnabled,
       },
     },
     "all",
@@ -23786,8 +23845,12 @@ app.post("/api/admin/ads/config", async (req, res) => {
   res.json({
     ok: true,
     globalEnabled: cfg.globalEnabled,
+    guestsEnabled: cfg.guestsEnabled,
     disabledUsers: cfg.disabledUsers,
     forcedUsers: cfg.forcedUsers,
+    disabledIps: cfg.disabledIps,
+    forcedIps: cfg.forcedIps,
+    onlineGuests: getOnlineGuestIpList(),
   });
 });
 

@@ -117,11 +117,18 @@ export default function SettingsMenu() {
   // Admin / Owner Ads Control state (only shown if server verifies owner/admin)
   const [canManageAds, setCanManageAds] = useState(false);
   const [adsGlobalEnabled, setAdsGlobalEnabled] = useState(true);
+  const [adsGuestsEnabled, setAdsGuestsEnabled] = useState(true);
   const [adsDisabledUsers, setAdsDisabledUsers] = useState<string[]>([]);
   const [adsForcedUsers, setAdsForcedUsers] = useState<string[]>([]);
+  const [adsDisabledIps, setAdsDisabledIps] = useState<string[]>([]);
+  const [adsForcedIps, setAdsForcedIps] = useState<string[]>([]);
+  const [adsOnlineGuests, setAdsOnlineGuests] = useState<Array<{ username: string; ip: string }>>([]);
   const [adsTargetUser, setAdsTargetUser] = useState("");
   const [adsSaving, setAdsSaving] = useState(false);
   const [adsMsg, setAdsMsg] = useState("");
+
+  const isIpLike = (val: string) =>
+    /^(?:\d{1,3}\.){3}\d{1,3}$/.test(val) || (val.includes(":") && /^[0-9a-f:]+$/i.test(val));
 
   const getAdsAdminHeaders = () => {
     const h: Record<string, string> = { "Content-Type": "application/json" };
@@ -142,8 +149,12 @@ export default function SettingsMenu() {
         if (d?.ok) {
           setCanManageAds(true);
           setAdsGlobalEnabled(d.globalEnabled !== false);
+          setAdsGuestsEnabled(d.guestsEnabled !== false);
           setAdsDisabledUsers(Array.isArray(d.disabledUsers) ? d.disabledUsers : []);
           setAdsForcedUsers(Array.isArray(d.forcedUsers) ? d.forcedUsers : []);
+          setAdsDisabledIps(Array.isArray(d.disabledIps) ? d.disabledIps : []);
+          setAdsForcedIps(Array.isArray(d.forcedIps) ? d.forcedIps : []);
+          setAdsOnlineGuests(Array.isArray(d.onlineGuests) ? d.onlineGuests : []);
         } else {
           setCanManageAds(false);
         }
@@ -152,22 +163,41 @@ export default function SettingsMenu() {
   }, [isOpen]);
 
   const saveAdsConfig = async (
-    next: { globalEnabled: boolean; disabledUsers: string[]; forcedUsers: string[] },
+    next: {
+      globalEnabled?: boolean;
+      guestsEnabled?: boolean;
+      disabledUsers?: string[];
+      forcedUsers?: string[];
+      disabledIps?: string[];
+      forcedIps?: string[];
+    },
     okLabel: string,
   ) => {
     setAdsSaving(true);
     setAdsMsg("");
+    const payload = {
+      globalEnabled: next.globalEnabled ?? adsGlobalEnabled,
+      guestsEnabled: next.guestsEnabled ?? adsGuestsEnabled,
+      disabledUsers: next.disabledUsers ?? adsDisabledUsers,
+      forcedUsers: next.forcedUsers ?? adsForcedUsers,
+      disabledIps: next.disabledIps ?? adsDisabledIps,
+      forcedIps: next.forcedIps ?? adsForcedIps,
+    };
     try {
       const r = await fetch("/api/admin/ads/config", {
         method: "POST",
         headers: getAdsAdminHeaders(),
-        body: JSON.stringify(next),
+        body: JSON.stringify(payload),
       });
       const d = await r.json().catch(() => ({}));
       if (r.ok && d?.ok) {
         setAdsGlobalEnabled(d.globalEnabled !== false);
+        setAdsGuestsEnabled(d.guestsEnabled !== false);
         setAdsDisabledUsers(Array.isArray(d.disabledUsers) ? d.disabledUsers : []);
         setAdsForcedUsers(Array.isArray(d.forcedUsers) ? d.forcedUsers : []);
+        setAdsDisabledIps(Array.isArray(d.disabledIps) ? d.disabledIps : []);
+        setAdsForcedIps(Array.isArray(d.forcedIps) ? d.forcedIps : []);
+        if (Array.isArray(d.onlineGuests)) setAdsOnlineGuests(d.onlineGuests);
         setAdsMsg(okLabel);
       } else {
         setAdsMsg(d?.error || "failed to save");
@@ -733,7 +763,7 @@ export default function SettingsMenu() {
                       ads for everyone (admin)
                     </label>
                     <p style={{ margin: 0 }}>
-                      flip off to disable ads for all users immediately, or manage specific usernames below.
+                      flip off to disable ads for all users immediately, or target guests, usernames, or IPs below.
                     </p>
                   </div>
                   <Toggle
@@ -741,8 +771,30 @@ export default function SettingsMenu() {
                     checked={adsGlobalEnabled}
                     onChange={(v) =>
                       void saveAdsConfig(
-                        { globalEnabled: v, disabledUsers: adsDisabledUsers, forcedUsers: adsForcedUsers },
+                        { globalEnabled: v },
                         v ? "ads enabled for everyone" : "ads disabled for everyone",
+                      )
+                    }
+                  />
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
+                  <div>
+                    <label style={{ display: "block", marginBottom: "2px", fontSize: "12.5px" }}>
+                      <i class="fa-solid fa-user-secret" style={{ marginRight: "6px" }}></i>
+                      ads for all guests (admin)
+                    </label>
+                    <p style={{ margin: 0 }}>
+                      flip off to turn ads off for every signed-out guest immediately.
+                    </p>
+                  </div>
+                  <Toggle
+                    id="admin-guests-ads-toggle"
+                    checked={adsGuestsEnabled}
+                    onChange={(v) =>
+                      void saveAdsConfig(
+                        { guestsEnabled: v },
+                        v ? "ads enabled for guests" : "ads disabled for all guests",
                       )
                     }
                   />
@@ -751,12 +803,12 @@ export default function SettingsMenu() {
                 <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
                   <input
                     type="text"
-                    placeholder="username (e.g. friend or guest_1234)"
+                    placeholder="username, guest name, or IP (e.g. 1.2.3.4)"
                     value={adsTargetUser}
                     onInput={(e) => setAdsTargetUser((e.currentTarget as HTMLInputElement).value)}
                     style={{
                       flex: 1,
-                      minWidth: "160px",
+                      minWidth: "180px",
                       padding: "7px 10px",
                       borderRadius: "8px",
                       border: "1px solid rgba(255,255,255,0.16)",
@@ -770,42 +822,106 @@ export default function SettingsMenu() {
                     disabled={adsSaving || !adsTargetUser.trim()}
                     class="legal-pill-btn"
                     onClick={() => {
-                      const u = adsTargetUser.trim().toLowerCase().replace(/^@+/, "");
-                      if (!u) return;
-                      const nextDisabled = [...new Set([...adsDisabledUsers, u])];
-                      const nextForced = adsForcedUsers.filter((x) => x !== u);
+                      const raw = adsTargetUser.trim().toLowerCase().replace(/^@+/, "");
+                      if (!raw) return;
                       setAdsTargetUser("");
-                      void saveAdsConfig(
-                        { globalEnabled: adsGlobalEnabled, disabledUsers: nextDisabled, forcedUsers: nextForced },
-                        `disabled ads for @${u}`,
-                      );
+                      if (isIpLike(raw)) {
+                        void saveAdsConfig(
+                          {
+                            disabledIps: [...new Set([...adsDisabledIps, raw])],
+                            forcedIps: adsForcedIps.filter((x) => x !== raw),
+                          },
+                          `disabled ads for IP ${raw}`,
+                        );
+                      } else {
+                        void saveAdsConfig(
+                          {
+                            disabledUsers: [...new Set([...adsDisabledUsers, raw])],
+                            forcedUsers: adsForcedUsers.filter((x) => x !== raw),
+                          },
+                          `disabled ads for @${raw}`,
+                        );
+                      }
                     }}
                   >
-                    no ads for user
+                    no ads
                   </button>
                   <button
                     type="button"
                     disabled={adsSaving || !adsTargetUser.trim()}
                     class="legal-pill-btn"
                     onClick={() => {
-                      const u = adsTargetUser.trim().toLowerCase().replace(/^@+/, "");
-                      if (!u) return;
-                      const nextForced = [...new Set([...adsForcedUsers, u])];
-                      const nextDisabled = adsDisabledUsers.filter((x) => x !== u);
+                      const raw = adsTargetUser.trim().toLowerCase().replace(/^@+/, "");
+                      if (!raw) return;
                       setAdsTargetUser("");
-                      void saveAdsConfig(
-                        { globalEnabled: adsGlobalEnabled, disabledUsers: nextDisabled, forcedUsers: nextForced },
-                        `forced ads on for @${u}`,
-                      );
+                      if (isIpLike(raw)) {
+                        void saveAdsConfig(
+                          {
+                            forcedIps: [...new Set([...adsForcedIps, raw])],
+                            disabledIps: adsDisabledIps.filter((x) => x !== raw),
+                          },
+                          `forced ads on for IP ${raw}`,
+                        );
+                      } else {
+                        void saveAdsConfig(
+                          {
+                            forcedUsers: [...new Set([...adsForcedUsers, raw])],
+                            disabledUsers: adsDisabledUsers.filter((x) => x !== raw),
+                          },
+                          `forced ads on for @${raw}`,
+                        );
+                      }
                     }}
                   >
                     force ads on
                   </button>
                 </div>
 
+                {adsOnlineGuests.length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
+                    <span style={{ fontSize: "11px", opacity: 0.65 }}>online guests:</span>
+                    {adsOnlineGuests.map((g) => {
+                      const ipOff = Boolean(g.ip && adsDisabledIps.includes(g.ip));
+                      return (
+                        <button
+                          key={`og-${g.username}-${g.ip}`}
+                          type="button"
+                          class="legal-pill-btn"
+                          style={{
+                            padding: "3px 8px",
+                            fontSize: "11px",
+                            borderColor: ipOff ? "rgba(74,222,128,0.5)" : "rgba(255,255,255,0.18)",
+                            color: ipOff ? "#86efac" : undefined,
+                          }}
+                          title={ipOff ? `Click to re-enable ads for IP ${g.ip}` : `Click to turn ads off for ${g.username} (${g.ip})`}
+                          onClick={() => {
+                            if (!g.ip) return;
+                            if (ipOff) {
+                              void saveAdsConfig(
+                                { disabledIps: adsDisabledIps.filter((x) => x !== g.ip) },
+                                `re-enabled ads for ${g.username} (${g.ip})`,
+                              );
+                            } else {
+                              void saveAdsConfig(
+                                {
+                                  disabledIps: [...new Set([...adsDisabledIps, g.ip])],
+                                  forcedIps: adsForcedIps.filter((x) => x !== g.ip),
+                                },
+                                `disabled ads for ${g.username} (${g.ip})`,
+                              );
+                            }
+                          }}
+                        >
+                          {g.username} ({g.ip}) {ipOff ? "• ads off ✓" : "• turn off"}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {adsDisabledUsers.length > 0 && (
                   <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
-                    <span style={{ fontSize: "11px", opacity: 0.65 }}>ads off:</span>
+                    <span style={{ fontSize: "11px", opacity: 0.65 }}>ads off (users):</span>
                     {adsDisabledUsers.map((u) => (
                       <button
                         key={`off-${u}`}
@@ -815,11 +931,7 @@ export default function SettingsMenu() {
                         title="Click to remove"
                         onClick={() =>
                           void saveAdsConfig(
-                            {
-                              globalEnabled: adsGlobalEnabled,
-                              disabledUsers: adsDisabledUsers.filter((x) => x !== u),
-                              forcedUsers: adsForcedUsers,
-                            },
+                            { disabledUsers: adsDisabledUsers.filter((x) => x !== u) },
                             `removed @${u} from no-ads list`,
                           )
                         }
@@ -830,7 +942,30 @@ export default function SettingsMenu() {
                   </div>
                 )}
 
-                {adsForcedUsers.length > 0 && (
+                {adsDisabledIps.length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
+                    <span style={{ fontSize: "11px", opacity: 0.65 }}>ads off (IPs):</span>
+                    {adsDisabledIps.map((ip) => (
+                      <button
+                        key={`off-ip-${ip}`}
+                        type="button"
+                        class="legal-pill-btn"
+                        style={{ padding: "3px 8px", fontSize: "11px", borderColor: "rgba(74,222,128,0.4)" }}
+                        title="Click to remove IP"
+                        onClick={() =>
+                          void saveAdsConfig(
+                            { disabledIps: adsDisabledIps.filter((x) => x !== ip) },
+                            `removed IP ${ip} from no-ads list`,
+                          )
+                        }
+                      >
+                        {ip} ×
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {(adsForcedUsers.length > 0 || adsForcedIps.length > 0) && (
                   <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
                     <span style={{ fontSize: "11px", opacity: 0.65 }}>ads forced on:</span>
                     {adsForcedUsers.map((u) => (
@@ -842,16 +977,29 @@ export default function SettingsMenu() {
                         title="Click to remove"
                         onClick={() =>
                           void saveAdsConfig(
-                            {
-                              globalEnabled: adsGlobalEnabled,
-                              disabledUsers: adsDisabledUsers,
-                              forcedUsers: adsForcedUsers.filter((x) => x !== u),
-                            },
+                            { forcedUsers: adsForcedUsers.filter((x) => x !== u) },
                             `removed @${u} from forced-ads list`,
                           )
                         }
                       >
                         @{u} ×
+                      </button>
+                    ))}
+                    {adsForcedIps.map((ip) => (
+                      <button
+                        key={`on-ip-${ip}`}
+                        type="button"
+                        class="legal-pill-btn"
+                        style={{ padding: "3px 8px", fontSize: "11px", borderColor: "rgba(248,113,113,0.4)" }}
+                        title="Click to remove IP"
+                        onClick={() =>
+                          void saveAdsConfig(
+                            { forcedIps: adsForcedIps.filter((x) => x !== ip) },
+                            `removed IP ${ip} from forced-ads list`,
+                          )
+                        }
+                      >
+                        {ip} ×
                       </button>
                     ))}
                   </div>
