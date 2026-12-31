@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 
-type VersionMode = "1.12.2" | "1.8.8";
+type VersionMode = "1.12.2" | "1.8.8" | "1.20-beta";
 
 function supportsWasmGC(): boolean {
   try {
     if (typeof WebAssembly !== "object" || typeof WebAssembly.validate !== "function") {
       return false;
     }
-    // Minimal WebAssembly GC (struct type) feature probe
     return WebAssembly.validate(
       new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 95, 1, 120, 0]),
     );
@@ -23,6 +22,7 @@ export default function CookieMcModal() {
   const [copied, setCopied] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const wsUrl =
     typeof window !== "undefined"
@@ -30,13 +30,17 @@ export default function CookieMcModal() {
       : "wss://operationcookie.xyz/mc";
 
   const clientPath =
-    version === "1.12.2"
+    version === "1.20-beta"
       ? compatMode
-        ? "/mc-client/1.12.2.html"
-        : "/mc-client/1.12.2-wasm.html"
-      : compatMode
-        ? "/mc-client/1.8.html"
-        : "/mc-client/1.8-wasm.html";
+        ? "/mc-client/beta.html"
+        : "/mc-client/beta-wasm.html"
+      : version === "1.12.2"
+        ? compatMode
+          ? "/mc-client/1.12.2.html"
+          : "/mc-client/1.12.2-wasm.html"
+        : compatMode
+          ? "/mc-client/1.8.html"
+          : "/mc-client/1.8-wasm.html";
 
   useEffect(() => {
     const onOpen = () => setOpen(true);
@@ -78,6 +82,25 @@ export default function CookieMcModal() {
     setOpen(false);
   };
 
+  const pillStyle = (active: boolean, isBeta = false) => ({
+    background: active
+      ? isBeta
+        ? "rgba(168, 85, 247, 0.28)"
+        : "rgba(34, 197, 94, 0.24)"
+      : "rgba(255, 255, 255, 0.06)",
+    border: active
+      ? isBeta
+        ? "1px solid rgba(192, 132, 252, 0.55)"
+        : "1px solid rgba(74, 222, 128, 0.45)"
+      : "1px solid rgba(255, 255, 255, 0.1)",
+    color: active ? (isBeta ? "#e9d5ff" : "#bbf7d0") : "#cbd5e1",
+    borderRadius: "8px",
+    padding: "5px 10px",
+    fontSize: "12px",
+    fontWeight: active ? 700 : 500,
+    cursor: "pointer",
+  });
+
   return (
     <div
       class="cookiemc-backdrop"
@@ -110,7 +133,7 @@ export default function CookieMcModal() {
           fontFamily: "inherit",
         }}
       >
-        {/* Simple top bar */}
+        {/* Clean, simple top bar */}
         <div
           style={{
             display: "flex",
@@ -146,34 +169,40 @@ export default function CookieMcModal() {
             </span>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
             <button
               type="button"
-              onClick={() => setVersion((v) => (v === "1.12.2" ? "1.8.8" : "1.12.2"))}
-              title="Switch between Minecraft 1.12.2 and 1.8.8"
-              style={{
-                background: "rgba(255, 255, 255, 0.07)",
-                border: "1px solid rgba(255, 255, 255, 0.12)",
-                color: "#e2e8f0",
-                borderRadius: "8px",
-                padding: "5px 10px",
-                fontSize: "12px",
-                cursor: "pointer",
-              }}
+              onClick={() => setVersion("1.12.2")}
+              style={pillStyle(version === "1.12.2")}
             >
-              {version}
+              1.12.2
+            </button>
+            <button
+              type="button"
+              onClick={() => setVersion("1.8.8")}
+              style={pillStyle(version === "1.8.8")}
+            >
+              1.8.8
+            </button>
+            <button
+              type="button"
+              onClick={() => setVersion("1.20-beta")}
+              title="Experimental 1.20 client (beta)"
+              style={pillStyle(version === "1.20-beta", true)}
+            >
+              1.20 beta
             </button>
             <button
               type="button"
               onClick={() => setCompatMode((c) => !c)}
-              title="Switch to Chromebook compatibility mode if the game won't load"
+              title="Turn on if the game won't load on a Chromebook"
               style={{
                 background: compatMode
                   ? "rgba(234, 179, 8, 0.18)"
-                  : "rgba(255, 255, 255, 0.07)",
+                  : "rgba(255, 255, 255, 0.06)",
                 border: compatMode
                   ? "1px solid rgba(234, 179, 8, 0.35)"
-                  : "1px solid rgba(255, 255, 255, 0.12)",
+                  : "1px solid rgba(255, 255, 255, 0.1)",
                 color: compatMode ? "#fde047" : "#cbd5e1",
                 borderRadius: "8px",
                 padding: "5px 10px",
@@ -181,15 +210,15 @@ export default function CookieMcModal() {
                 cursor: "pointer",
               }}
             >
-              {compatMode ? "compat mode: on" : "won't load?"}
+              {compatMode ? "compat: on" : "won't load?"}
             </button>
             <button
               type="button"
               onClick={copyAddress}
               title="Copy server IP"
               style={{
-                background: "rgba(255, 255, 255, 0.07)",
-                border: "1px solid rgba(255, 255, 255, 0.12)",
+                background: "rgba(255, 255, 255, 0.06)",
+                border: "1px solid rgba(255, 255, 255, 0.1)",
                 color: "#e2e8f0",
                 borderRadius: "8px",
                 padding: "5px 10px",
@@ -204,8 +233,8 @@ export default function CookieMcModal() {
               onClick={toggleFullscreen}
               title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
               style={{
-                background: "rgba(255, 255, 255, 0.07)",
-                border: "1px solid rgba(255, 255, 255, 0.12)",
+                background: "rgba(255, 255, 255, 0.06)",
+                border: "1px solid rgba(255, 255, 255, 0.1)",
                 color: "#e2e8f0",
                 borderRadius: "8px",
                 padding: "5px 9px",
@@ -238,13 +267,18 @@ export default function CookieMcModal() {
         </div>
 
         {/* Launches straight into Minecraft */}
-        <div style={{ flex: 1, position: "relative", background: "#000", minHeight: 0 }}>
+        <div
+          style={{ flex: 1, position: "relative", background: "#000", minHeight: 0 }}
+          onClick={() => iframeRef.current?.focus()}
+        >
           <iframe
+            ref={iframeRef}
             key={`${version}-${compatMode}`}
             src={`${clientPath}?server=${encodeURIComponent(wsUrl)}`}
             title={`CookieMC ${version}`}
             allow="fullscreen; pointer-lock; autoplay; clipboard-read; clipboard-write"
             allowFullScreen
+            onLoad={() => iframeRef.current?.focus()}
             style={{
               width: "100%",
               height: "100%",
