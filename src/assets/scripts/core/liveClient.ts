@@ -2047,6 +2047,8 @@ function handleIncomingLiveMessage(msg: any): void {
         }
       } else if (msg.type === "chat-event") {
         window.dispatchEvent(new CustomEvent("sunshine-chat-event", { detail: msg }));
+      } else if (msg.type === "chess-event") {
+        window.dispatchEvent(new CustomEvent("sunshine-chess-event", { detail: msg }));
       } else if (msg.type === "voice-event") {
         window.dispatchEvent(new CustomEvent("sunshine-voice-event", { detail: msg }));
       } else if (msg.type === "studio-event") {

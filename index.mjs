@@ -16461,6 +16461,148 @@ app.post("/api/voice/signal", (req, res) => {
   }
 });
 
+// -- Chess: matchmaking + move relay (cluster-safe: events are relayed by clientId / username) --
+const chessQueue = new Map(); // clientId -> { clientId, name, rating, tc, at }
+const CHESS_TCS = new Set(["1+0", "3+2", "5+0", "10+0", "15+10"]);
+const CHESS_SIGNAL_KINDS = new Set(["move", "resign", "draw-offer", "draw-accept", "draw-decline", "flag"]);
+
+function chessCleanName(n, cid) {
+  const s = String(n || "").replace(/[^\w\- .]/g, "").trim().slice(0, 24);
+  return s || "guest_" + String(cid || "").slice(-4);
+}
+function chessEmitToClient(toClientId, event, data) {
+  try {
+    broadcastToClients({ type: "chess-event", event, toClientId, data }, toClientId);
+  } catch {}
+}
+function chessNewGameId() {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+}
+function chessStartGame(a, b, tc) {
+  const gameId = chessNewGameId();
+  const aWhite = Math.random() < 0.5;
+  const white = aWhite ? a : b;
+  const black = aWhite ? b : a;
+  const mk = (me, opp, color) => ({
+    gameId,
+    color,
+    tc,
+    opponent: { name: opp.name, rating: opp.rating, clientId: opp.clientId },
+  });
+  chessEmitToClient(white.clientId, "match", mk(white, black, "w"));
+  chessEmitToClient(black.clientId, "match", mk(black, white, "b"));
+  return gameId;
+}
+function chessPruneQueue() {
+  const now = Date.now();
+  for (const [k, v] of chessQueue.entries()) {
+    if (now - v.at > 30000) chessQueue.delete(k);
+  }
+}
+
+app.post("/api/chess/queue", express.json({ limit: "4kb" }), (req, res) => {
+  const b = req.body || {};
+  const clientId = String(b.clientId || "").slice(0, 80);
+  const tc = CHESS_TCS.has(String(b.tc)) ? String(b.tc) : "5+0";
+  if (!clientId) return res.status(400).json({ ok: false, error: "clientId required" });
+  chessPruneQueue();
+  const me = {
+    clientId,
+    name: chessCleanName(b.name, clientId),
+    rating: Math.max(100, Math.min(3200, Math.round(Number(b.rating) || 800))),
+    tc,
+    at: Date.now(),
+  };
+  let best = null;
+  for (const w of chessQueue.values()) {
+    if (w.clientId === clientId || w.tc !== tc) continue;
+    if (w.name.toLowerCase() === me.name.toLowerCase()) continue;
+    if (!best || Math.abs(w.rating - me.rating) < Math.abs(best.rating - me.rating)) best = w;
+  }
+  if (best) {
+    chessQueue.delete(best.clientId);
+    chessQueue.delete(clientId);
+    chessStartGame(me, best, tc);
+    return res.json({ ok: true, matched: true });
+  }
+  chessQueue.set(clientId, me);
+  res.json({ ok: true, matched: false, waiting: chessQueue.size });
+});
+
+app.post("/api/chess/cancel", express.json({ limit: "2kb" }), (req, res) => {
+  chessQueue.delete(String(req.body?.clientId || ""));
+  res.json({ ok: true });
+});
+
+app.post("/api/chess/challenge", express.json({ limit: "4kb" }), (req, res) => {
+  const b = req.body || {};
+  const clientId = String(b.clientId || "").slice(0, 80);
+  const toUsername = String(b.toUsername || "").trim().replace(/^@+/, "").slice(0, 32);
+  if (!clientId || !toUsername) return res.status(400).json({ ok: false, error: "missing fields" });
+  const tc = CHESS_TCS.has(String(b.tc)) ? String(b.tc) : "5+0";
+  const from = {
+    clientId,
+    name: chessCleanName(b.name, clientId),
+    rating: Math.max(100, Math.min(3200, Math.round(Number(b.rating) || 800))),
+  };
+  if (from.name.toLowerCase() === toUsername.toLowerCase()) {
+    return res.status(400).json({ ok: false, error: "you can't challenge yourself" });
+  }
+  try {
+    broadcastToClients(
+      { type: "chess-event", event: "challenge", toUsername: toUsername.toLowerCase(), data: { from, tc, at: Date.now() } },
+      toUsername.toLowerCase(),
+    );
+  } catch {}
+  res.json({ ok: true });
+});
+
+app.post("/api/chess/respond", express.json({ limit: "4kb" }), (req, res) => {
+  const b = req.body || {};
+  const clientId = String(b.clientId || "").slice(0, 80);
+  const ch = b.challenger || {};
+  const chId = String(ch.clientId || "").slice(0, 80);
+  if (!clientId || !chId) return res.status(400).json({ ok: false, error: "missing fields" });
+  const tc = CHESS_TCS.has(String(b.tc)) ? String(b.tc) : "5+0";
+  const me = {
+    clientId,
+    name: chessCleanName(b.name, clientId),
+    rating: Math.max(100, Math.min(3200, Math.round(Number(b.rating) || 800))),
+  };
+  if (!b.accept) {
+    chessEmitToClient(chId, "challenge-declined", { name: me.name });
+    return res.json({ ok: true });
+  }
+  const challenger = {
+    clientId: chId,
+    name: chessCleanName(ch.name, chId),
+    rating: Math.max(100, Math.min(3200, Math.round(Number(ch.rating) || 800))),
+  };
+  chessStartGame(me, challenger, tc);
+  res.json({ ok: true });
+});
+
+app.post("/api/chess/signal", express.json({ limit: "4kb" }), (req, res) => {
+  const b = req.body || {};
+  const kind = String(b.kind || "");
+  const toClientId = String(b.toClientId || "").slice(0, 80);
+  if (!CHESS_SIGNAL_KINDS.has(kind) || !toClientId) {
+    return res.status(400).json({ ok: false, error: "bad signal" });
+  }
+  const d = b.data && typeof b.data === "object" ? b.data : {};
+  const data = {
+    gameId: String(b.gameId || "").slice(0, 40),
+    from: Number.isInteger(d.from) ? d.from : undefined,
+    to: Number.isInteger(d.to) ? d.to : undefined,
+    promo: typeof d.promo === "string" ? d.promo.slice(0, 1) : undefined,
+    clocks: d.clocks && typeof d.clocks === "object"
+      ? { w: Number(d.clocks.w) || 0, b: Number(d.clocks.b) || 0 }
+      : undefined,
+  };
+  chessEmitToClient(toClientId, kind, data);
+  res.json({ ok: true });
+});
+
 // --- Game Studio Published Games API (shared SQLite app_kv + Aiven app_kv) ---
 async function fetchSupabaseKvKeyAsync(key, { timeoutMs = 15000 } = {}) {
   if (!USE_SUPABASE_CLOUDSYNC || isSupabaseDegraded()) return undefined;

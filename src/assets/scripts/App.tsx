@@ -13,6 +13,7 @@ import StreamPage from "./components/StreamPage.tsx";
 import WatchPartyModal from "./components/WatchPartyModal.tsx";
 import CookieCasinoModal from "./components/CookieCasinoModal.tsx";
 import CookieMcModal from "./components/CookieMcModal.tsx";
+import ChessModal from "./components/ChessModal.tsx";
 import StatusModal from "./components/StatusModal.tsx";
 import AdSlot from "./components/AdSlot.tsx";
 import { getAdMode, isCookieMasterActive } from "./core/cookieCoins.ts";
@@ -448,6 +449,7 @@ export default function App() {
       </div>
       <CookieCasinoModal />
       <CookieMcModal />
+      <ChessModal />
       <StatusModal />
       {mountDecor && (
         <Suspense fallback={null}>

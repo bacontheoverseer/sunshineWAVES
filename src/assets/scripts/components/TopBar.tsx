@@ -322,6 +322,23 @@ export default function TopBar() {
             </a>
             <a
               href="#"
+              id="chess-btn"
+              class="top-cat-item top-cat-item--stacked"
+              title="Chess — lessons, bots & players"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpenCategory(null);
+                window.dispatchEvent(new CustomEvent("sunshine:open-chess"));
+              }}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-chess-knight"></i></span>
+              <span class="top-cat-item-text-col">
+                <span class="top-cat-item-label">chess</span>
+                <span class="top-cat-item-sublabel">learn, bots & players</span>
+              </span>
+            </a>
+            <a
+              href="#"
               id="cookiemc-btn"
               class="top-cat-item top-cat-item--stacked"
               title="CookieMC — Operation Cookie Minecraft Server"
