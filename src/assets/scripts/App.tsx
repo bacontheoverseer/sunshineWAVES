@@ -403,7 +403,7 @@ export default function App() {
               <span class="home-partner-name">Yesm Math</span>
             </a>
             <a
-              href="https://icelestine.de"
+              href="https://icelestin.de"
               target="_blank"
               rel="noopener noreferrer"
               class="home-partner-card"
