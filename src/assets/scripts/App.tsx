@@ -402,6 +402,22 @@ export default function App() {
               />
               <span class="home-partner-name">Yesm Math</span>
             </a>
+            <a
+              href="https://icelestine.de"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="home-partner-card"
+              title="Visit Nolune"
+            >
+              <img
+                src="/assets/partners/nolune.png"
+                alt="Nolune"
+                class="home-partner-logo"
+                loading="lazy"
+                decoding="async"
+              />
+              <span class="home-partner-name">Nolune</span>
+            </a>
           </div>
         </div>
         <Suspense fallback={null}>
