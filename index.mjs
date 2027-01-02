@@ -16603,6 +16603,67 @@ app.post("/api/chess/signal", express.json({ limit: "4kb" }), (req, res) => {
   res.json({ ok: true });
 });
 
+// CookieChess leaderboard (persisted in shared KV; signed-in players only)
+const CHESS_LB_KEY = "chess_leaderboard_v1";
+async function chessLbLoad() {
+  try {
+    const v = await kvGetJson(CHESS_LB_KEY);
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
+  }
+}
+app.get("/api/chess/leaderboard", async (req, res) => {
+  const lb = await chessLbLoad();
+  const sort = req.query.sort === "wins" ? "wins" : "rating";
+  const rows = Object.values(lb);
+  rows.sort((a, b) => (b[sort] - a[sort]) || (b.rating - a.rating));
+  res.setHeader("Cache-Control", "public, max-age=20");
+  res.json({
+    ok: true,
+    rows: rows.slice(0, 50).map((r) => ({ name: r.name, rating: r.rating, peak: r.peak, wins: r.wins, losses: r.losses, draws: r.draws })),
+  });
+});
+app.post("/api/chess/leaderboard", express.json({ limit: "2kb" }), async (req, res) => {
+  let user = null;
+  try {
+    user = await getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt: USE_SUPABASE_CLOUDSYNC });
+  } catch {}
+  if (!user?.username) return res.status(401).json({ ok: false, error: "sign in to appear on the leaderboard" });
+  const b = req.body || {};
+  const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(n) || 0)));
+  const key = String(user.username).toLowerCase();
+  const lb = await chessLbLoad();
+  const prev = lb[key];
+  let rating = clamp(b.rating, 100, 3000);
+  let wins = clamp(b.wins, 0, 100000);
+  if (prev) {
+    rating = Math.min(rating, prev.rating + 80);
+    wins = Math.min(wins, prev.wins + 3);
+  } else {
+    rating = Math.min(rating, 1200);
+    wins = Math.min(wins, 5);
+  }
+  lb[key] = {
+    name: String(user.username),
+    rating,
+    peak: Math.max(rating, prev?.peak || 0),
+    wins,
+    losses: clamp(b.losses, 0, 100000),
+    draws: clamp(b.draws, 0, 100000),
+    updatedAt: Date.now(),
+  };
+  const keys = Object.keys(lb);
+  if (keys.length > 2000) {
+    keys.sort((x, y) => lb[x].rating - lb[y].rating);
+    for (const k of keys.slice(0, keys.length - 2000)) delete lb[k];
+  }
+  try {
+    await kvSetJson(CHESS_LB_KEY, lb);
+  } catch {}
+  res.json({ ok: true });
+});
+
 // --- Game Studio Published Games API (shared SQLite app_kv + Aiven app_kv) ---
 async function fetchSupabaseKvKeyAsync(key, { timeoutMs = 15000 } = {}) {
   if (!USE_SUPABASE_CLOUDSYNC || isSupabaseDegraded()) return undefined;

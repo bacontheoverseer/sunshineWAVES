@@ -22,7 +22,7 @@ import {
 import { LESSONS, type Lesson } from "../core/chessLessons.ts";
 import { getClientId } from "../core/liveClient.ts";
 
-type Tab = "bots" | "people" | "learn" | "stats";
+type Tab = "home" | "bots" | "people" | "learn" | "leaderboard" | "stats";
 
 interface GameCfg {
   mode: "bot" | "online";
@@ -77,6 +77,23 @@ const TIME_CONTROLS: { id: string; label: string; group: string }[] = [
 ];
 
 const STATS_KEY = "cookie_chess_stats_v1";
+
+function submitBoard() {
+  const s = loadStats();
+  const wins = s.games.filter((g) => g.result === "win").length;
+  const losses = s.games.filter((g) => g.result === "loss").length;
+  const draws = s.games.filter((g) => g.result === "draw").length;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  try {
+    const tok = localStorage.getItem("auth_token");
+    if (tok) headers.Authorization = "Bearer " + tok;
+  } catch {}
+  fetch("/api/chess/leaderboard", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ rating: s.rating, peak: s.peak, wins, losses, draws }),
+  }).catch(() => null);
+}
 
 function toast(type: "info" | "error" | "success", msg: string) {
   try {
@@ -139,16 +156,16 @@ const CSS = `
 .cx-root{position:fixed;inset:0;z-index:10060;display:flex;background:#262522;color:#fff;font-family:inherit;--cxb:min(calc(100vh - 150px),calc(100vw - 690px),760px)}
 .cx-side{width:210px;flex-shrink:0;background:#211f1c;display:flex;flex-direction:column;padding:10px 8px;gap:4px;overflow-y:auto}
 .cx-logo{display:flex;align-items:center;gap:10px;font-weight:800;font-size:22px;padding:10px 10px 16px}
-.cx-logo i{color:#81b64c;font-size:26px}
+.cx-logo i{color:#5fd04a;font-size:26px}
 .cx-nav{display:flex;align-items:center;gap:12px;padding:13px 14px;border-radius:8px;background:transparent;border:none;color:#c3c2c1;font-size:16px;font-weight:700;cursor:pointer;text-align:left;font-family:inherit}
 .cx-nav i{width:24px;text-align:center;font-size:19px}
 .cx-nav:hover{background:#2b2926;color:#fff}
-.cx-nav.on{background:#302e2b;color:#fff;box-shadow:inset 3px 0 0 #81b64c}
+.cx-nav.on{background:#302e2b;color:#fff;box-shadow:inset 3px 0 0 #5fd04a}
 .cx-spacer{flex:1}
 .cx-main{flex:1;min-width:0;overflow:auto;padding:18px;position:relative}
 .cx-h1{font-size:26px;font-weight:800;margin:0 0 4px}
 .cx-sub{color:#989795;font-size:14px;margin:0 0 16px}
-.cx-btn{background:#81b64c;color:#fff;border:none;border-bottom:4px solid #45753c;border-radius:10px;padding:14px 20px;font-size:19px;font-weight:800;cursor:pointer;font-family:inherit}
+.cx-btn{background:#5fd04a;color:#fff;border:none;border-bottom:4px solid #45753c;border-radius:10px;padding:14px 20px;font-size:19px;font-weight:800;cursor:pointer;font-family:inherit}
 .cx-btn:hover{filter:brightness(1.08)}
 .cx-btn:active{transform:translateY(2px);border-bottom-width:2px}
 .cx-btn.sec{background:#45423e;border-bottom-color:#33312e}
@@ -198,11 +215,11 @@ const CSS = `
 .cx-status{padding:8px 14px;font-size:14px;color:#c3c2c1;border-top:1px solid #33312e;min-height:18px}
 .cx-over{padding:16px;text-align:center;background:#2b2926;border-top:1px solid #33312e}
 .cx-over h3{margin:0 0 4px;font-size:22px}
-.cx-banner{background:#3a3733;border-left:4px solid #81b64c;padding:10px 14px;border-radius:8px;margin:0 0 12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.cx-banner{background:#3a3733;border-left:4px solid #5fd04a;padding:10px 14px;border-radius:8px;margin:0 0 12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .cx-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
 .cx-card{background:#2b2926;border-radius:10px;padding:16px;cursor:pointer;border:2px solid transparent;text-align:left;color:#fff;font-family:inherit}
 .cx-card:hover{background:#33312e}
-.cx-card.on{border-color:#81b64c}
+.cx-card.on{border-color:#5fd04a}
 .cx-card .big{font-size:34px}
 .cx-card b{font-size:17px}
 .cx-card p{margin:6px 0 0;color:#989795;font-size:13px}
@@ -211,9 +228,9 @@ const CSS = `
 .cx-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .cx-tc{background:#3d3a37;border:2px solid transparent;color:#fff;border-radius:10px;padding:12px 18px;font-weight:800;font-size:17px;cursor:pointer;font-family:inherit}
 .cx-tc small{display:block;color:#989795;font-size:11px;font-weight:700}
-.cx-tc.on{border-color:#81b64c;background:#33402a}
+.cx-tc.on{border-color:#5fd04a;background:#33402a}
 .cx-input{background:#1c1b19;border:1px solid #45423e;color:#fff;border-radius:8px;padding:10px 12px;font-size:15px;font-family:inherit;min-width:200px}
-.cx-spin{width:22px;height:22px;border:3px solid #45423e;border-top-color:#81b64c;border-radius:50%;animation:cxspin 0.9s linear infinite}
+.cx-spin{width:22px;height:22px;border:3px solid #45423e;border-top-color:#5fd04a;border-radius:50%;animation:cxspin 0.9s linear infinite}
 @keyframes cxspin{to{transform:rotate(360deg)}}
 .cx-stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:18px}
 .cx-stat{background:#2b2926;border-radius:10px;padding:14px}
@@ -221,15 +238,34 @@ const CSS = `
 .cx-table{width:100%;border-collapse:collapse;font-size:14px}
 .cx-table td,.cx-table th{padding:8px 10px;text-align:left;border-bottom:1px solid #33312e}
 .cx-table th{color:#989795;font-size:12px;text-transform:uppercase}
-.cx-win{color:#81b64c;font-weight:800}.cx-loss{color:#e74c3c;font-weight:800}.cx-draw{color:#c3c2c1;font-weight:800}
+.cx-win{color:#5fd04a;font-weight:800}.cx-loss{color:#e74c3c;font-weight:800}.cx-draw{color:#c3c2c1;font-weight:800}
 .cx-lesson{display:flex;gap:18px;justify-content:center;align-items:flex-start;flex-wrap:wrap}
 .cx-lbox{width:340px;max-width:100%;background:#2b2926;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:12px}
 .cx-lbox .t{font-size:16px;line-height:1.5}
 .cx-prog{height:8px;background:#3d3a37;border-radius:6px;overflow:hidden}
-.cx-prog>div{height:100%;background:#81b64c;transition:width .3s}
+.cx-prog>div{height:100%;background:#5fd04a;transition:width .3s}
 .cx-good{color:#a5d86b;font-weight:800}.cx-bad{color:#ff8b7a;font-weight:800}
+.cx-root{flex-direction:column;background:radial-gradient(ellipse at 18% 28%,rgba(124,72,210,.5),transparent 55%),radial-gradient(ellipse at 82% 72%,rgba(40,96,214,.45),transparent 55%),radial-gradient(ellipse at 50% 105%,rgba(210,60,160,.28),transparent 60%),#05060f;--cxb:min(calc(100vh - 230px),calc(100vw - 420px),760px);font-family:"Lexend",system-ui,sans-serif}
+.cx-stars{position:absolute;inset:0;z-index:0}
+.cx-main{position:relative;z-index:1;padding:18px 18px 96px;flex:1}
+.cx-panel,.cx-lbox,.cx-card,.cx-stat,.cx-banner{background:rgba(12,14,34,.62)!important;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.08)}
+.cx-tc,.cx-input,.cx-av,.cx-clock{background:rgba(255,255,255,.07)}
+.cx-over{background:rgba(255,255,255,.04)}
+.cx-dock{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:5;display:flex;gap:4px;padding:6px;border-radius:14px;background:rgba(14,16,28,.72);border:1px solid rgba(255,255,255,.1);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.cx-dbtn{width:42px;height:38px;border:none;border-radius:9px;background:transparent;color:#9aa0b8;font-size:16px;cursor:pointer}
+.cx-dbtn:hover{background:rgba(255,255,255,.08);color:#fff}
+.cx-dbtn.on{background:rgba(95,208,74,.16);color:#5fd04a}
+.cx-home{min-height:calc(100vh - 140px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;text-align:center}
+.cx-word{font-size:clamp(52px,10vw,104px);font-weight:300;letter-spacing:-.03em;line-height:1;margin:0;color:#e9ecff;text-shadow:0 0 40px rgba(140,110,255,.5)}
+.cx-word b{font-weight:500;color:#5fd04a;text-shadow:0 0 34px rgba(95,208,74,.55)}
+.cx-tag{color:#9aa0b8;font-size:15px;margin:-10px 0 0}
+.cx-pills{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+.cx-pillbtn{display:flex;align-items:center;gap:8px;padding:10px 20px;border-radius:999px;background:rgba(20,24,30,.55);border:1px solid rgba(255,255,255,.12);color:#e9ecff;font-size:15px;font-weight:500;cursor:pointer;font-family:inherit;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.cx-pillbtn:hover{background:rgba(95,208,74,.18);border-color:rgba(95,208,74,.5)}
+.cx-pillbtn i{color:#5fd04a;font-size:13px}
+.cx-lb-me{background:rgba(95,208,74,.14)}
 @media (max-width:900px){
-.cx-root{flex-direction:column;--cxb:min(calc(100vw - 20px),calc(100vh - 400px))}
+.cx-root{--cxb:min(calc(100vw - 20px),calc(100vh - 420px))}
 .cx-side{width:100%;flex-direction:row;overflow-x:auto;padding:6px;gap:2px}
 .cx-logo{display:none}.cx-spacer{display:none}
 .cx-nav{padding:9px 12px;font-size:13px;white-space:nowrap}.cx-nav i{font-size:15px;width:auto}
@@ -535,6 +571,7 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
           reason,
         });
         setDelta(d);
+        submitBoard();
       }
     },
     [cfg.mode, myColor, oppName, oppRating],
@@ -917,7 +954,7 @@ function BotsView({ onStart }: { onStart: (bot: BotLevel, color: Color) => void 
           </button>
         ))}
       </div>
-      <div class="cx-banner" style={{ borderLeftColor: "#81b64c" }}>
+      <div class="cx-banner" style={{ borderLeftColor: "#5fd04a" }}>
         <span style={{ fontSize: 30 }}>{sel.emoji}</span>
         <div>
           <b>
@@ -1284,10 +1321,56 @@ function StatsView() {
 
 // ───────────────────────── Modal shell ─────────────────────────
 
+function LeaderboardView() {
+  const [sort, setSort] = useState<"rating" | "wins">("rating");
+  const [rows, setRows] = useState<{ name: string; rating: number; peak: number; wins: number; losses: number; draws: number }[] | null>(null);
+  const me = myName().toLowerCase();
+  useEffect(() => {
+    setRows(null);
+    fetch("/api/chess/leaderboard?sort=" + sort)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setRows(d?.rows || []))
+      .catch(() => setRows([]));
+  }, [sort]);
+  const medal = (i: number) => (i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : String(i + 1));
+  return (
+    <div>
+      <h1 class="cx-h1">Leaderboard</h1>
+      <p class="cx-sub">Top CookieChess players. Sign in to CloudSync and finish a game to appear here.</p>
+      <div class="cx-row" style={{ marginBottom: 14 }}>
+        <button type="button" class={`cx-tc${sort === "rating" ? " on" : ""}`} onClick={() => setSort("rating")}>Top rated</button>
+        <button type="button" class={`cx-tc${sort === "wins" ? " on" : ""}`} onClick={() => setSort("wins")}>Most wins</button>
+      </div>
+      {rows === null ? (
+        <div class="cx-spin" />
+      ) : rows.length === 0 ? (
+        <p class="cx-sub">No ranked players yet - be the first!</p>
+      ) : (
+        <table class="cx-table">
+          <thead><tr><th>#</th><th>Player</th><th>Rating</th><th>Peak</th><th>W</th><th>L</th><th>D</th></tr></thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={r.name} class={r.name.toLowerCase() === me ? "cx-lb-me" : ""}>
+                <td>{medal(i)}</td>
+                <td><b>{r.name}</b></td>
+                <td>{r.rating}</td>
+                <td>{r.peak}</td>
+                <td class="cx-win">{r.wins}</td>
+                <td class="cx-loss">{r.losses}</td>
+                <td class="cx-draw">{r.draws}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
 export default function ChessModal() {
   const [open, setOpen] = useState(false);
   const [everOpened, setEverOpened] = useState(false);
-  const [tab, setTab] = useState<Tab>("bots");
+  const [tab, setTab] = useState<Tab>("home");
   const [game, setGame] = useState<GameCfg | null>(null);
   const [searching, setSearching] = useState<string | null>(null);
   const [tcSel, setTcSel] = useState("5+0");
@@ -1319,6 +1402,45 @@ export default function ChessModal() {
       document.head.appendChild(st);
     }
   }, []);
+
+  // Galaxy particles (particles.js)
+  useEffect(() => {
+    if (!everOpened) return;
+    const init = () => {
+      const w = window as unknown as { particlesJS?: (id: string, cfg: unknown) => void };
+      if (!w.particlesJS || !document.getElementById("cx-particles")) return;
+      w.particlesJS("cx-particles", {
+        particles: {
+          number: { value: 120, density: { enable: true, value_area: 900 } },
+          color: { value: ["#ffffff", "#b9a7ff", "#8fc1ff", "#ffb3e6"] },
+          shape: { type: "circle" },
+          opacity: { value: 0.7, random: true, anim: { enable: true, speed: 0.6, opacity_min: 0.15, sync: false } },
+          size: { value: 2.2, random: true },
+          line_linked: { enable: true, distance: 130, color: "#8f7bff", opacity: 0.12, width: 1 },
+          move: { enable: true, speed: 0.6, direction: "none", random: true, out_mode: "out" },
+        },
+        interactivity: {
+          detect_on: "window",
+          events: { onhover: { enable: true, mode: "grab" }, resize: true },
+          modes: { grab: { distance: 160, line_linked: { opacity: 0.35 } } },
+        },
+        retina_detect: true,
+      });
+    };
+    if ((window as unknown as { particlesJS?: unknown }).particlesJS) {
+      init();
+      return;
+    }
+    let sc = document.getElementById("cx-pjs") as HTMLScriptElement | null;
+    if (!sc) {
+      sc = document.createElement("script");
+      sc.id = "cx-pjs";
+      sc.src = "https://cdn.jsdelivr.net/npm/particles.js@2.0.0/particles.min.js";
+      sc.async = true;
+      document.head.appendChild(sc);
+    }
+    sc.addEventListener("load", init, { once: true });
+  }, [everOpened]);
 
   // Global chess events (match found, challenges)
   useEffect(() => {
@@ -1404,11 +1526,9 @@ export default function ChessModal() {
 
   if (!everOpened) return null;
 
-  const navBtn = (id: Tab, icon: string, label: string) => (
-    <button type="button" class={`cx-nav${tab === id ? " on" : ""}`} onClick={() => setTab(id)}>
+  const dockBtn = (id: Tab, icon: string, title: string) => (
+    <button type="button" class={`cx-dbtn${tab === id ? " on" : ""}`} title={title} onClick={() => setTab(id)}>
       <i class={`fa-solid ${icon}`}></i>
-      {label}
-      {id === "people" && challenges.length > 0 && <span class="cx-pill g">{challenges.length}</span>}
     </button>
   );
 
@@ -1416,19 +1536,7 @@ export default function ChessModal() {
 
   return (
     <div class="cx-root" style={{ display: open ? "flex" : "none" }}>
-      <div class="cx-side">
-        <div class="cx-logo">
-          <i class="fa-solid fa-chess-knight"></i> Chess
-        </div>
-        {navBtn("bots", "fa-robot", "Play Bots")}
-        {navBtn("people", "fa-user-group", "Play People")}
-        {navBtn("learn", "fa-graduation-cap", "Learn")}
-        {navBtn("stats", "fa-chart-simple", "Stats")}
-        <div class="cx-spacer" />
-        <button type="button" class="cx-nav" onClick={() => setOpen(false)}>
-          <i class="fa-solid fa-xmark"></i>Close
-        </button>
-      </div>
+      <div id="cx-particles" class="cx-stars" />
       <div class="cx-main">
         {challenges.map((c) => (
           <div class="cx-banner" key={c.from.clientId}>
@@ -1439,6 +1547,19 @@ export default function ChessModal() {
             <button type="button" class="cx-btn sec sm" onClick={() => respond(c, false)}>decline</button>
           </div>
         ))}
+        {tab === "home" && (
+          <div class="cx-home">
+            <h1 class="cx-word">cookie<b>chess</b></h1>
+            <p class="cx-tag">learn it. play it. climb the board.</p>
+            <div class="cx-pills">
+              <button type="button" class="cx-pillbtn" onClick={() => setTab("bots")}><i class="fa-solid fa-robot"></i>play bots</button>
+              <button type="button" class="cx-pillbtn" onClick={() => setTab("people")}><i class="fa-solid fa-user-group"></i>play people</button>
+              <button type="button" class="cx-pillbtn" onClick={() => setTab("learn")}><i class="fa-solid fa-graduation-cap"></i>learn</button>
+              <button type="button" class="cx-pillbtn" onClick={() => setTab("leaderboard")}><i class="fa-solid fa-trophy"></i>leaderboard</button>
+              <button type="button" class="cx-pillbtn" onClick={() => setTab("stats")}><i class="fa-solid fa-chart-simple"></i>stats</button>
+            </div>
+          </div>
+        )}
         {game && (
           <div style={{ display: showGame ? "block" : "none" }}>
             <GameView key={game.key} cfg={game} onExit={() => setGame(null)} />
@@ -1449,7 +1570,19 @@ export default function ChessModal() {
           <PeopleView searching={searching} setSearching={setSearching} tcSel={tcSel} setTcSel={setTcSel} />
         )}
         {tab === "learn" && <LearnView />}
+        {tab === "leaderboard" && <LeaderboardView />}
         {tab === "stats" && <StatsView />}
+      </div>
+      <div class="cx-dock">
+        {dockBtn("home", "fa-house", "home")}
+        {dockBtn("bots", "fa-robot", "play bots")}
+        {dockBtn("people", "fa-user-group", "play people")}
+        {dockBtn("learn", "fa-graduation-cap", "learn")}
+        {dockBtn("leaderboard", "fa-trophy", "leaderboard")}
+        {dockBtn("stats", "fa-chart-simple", "stats")}
+        <button type="button" class="cx-dbtn" title="close" onClick={() => setOpen(false)}>
+          <i class="fa-solid fa-xmark"></i>
+        </button>
       </div>
     </div>
   );
