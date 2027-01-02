@@ -246,6 +246,9 @@ export default function SettingsMenu() {
   const [focusCloaking, setFocusCloaking] = useState(
     () => localStorage.getItem("focusCloaking") === "true",
   );
+  const [panicKey, setPanicKey] = useState(
+    () => localStorage.getItem("cookie_panic_key_v1") || "backtick",
+  );
   const [chatLocalTimezone, setChatLocalTimezone] = useState(
     () => localStorage.getItem("chatLocalTimezone") !== "false",
   );
@@ -606,6 +609,7 @@ export default function SettingsMenu() {
     "none",
   ];
   const allLinkCloaking = ["none", "about:blank", "blob:"];
+  const allPanicKeys = ["backtick", "shift+escape", "ctrl+shift+x", "f9", "off"];
   const allGameSources = [
     "selenite",
     "gn-math",
@@ -1337,6 +1341,24 @@ export default function SettingsMenu() {
                 onChange={(v) =>
                   handleToggle("focusCloaking", v, setFocusCloaking)
                 }
+              />
+            </div>
+            <div class="settings-item">
+              <label>panic key (boss key)</label>
+              <p>instantly hides the entire screen behind MathPath and mutes audio anywhere on the site (Shift+Esc also always works).</p>
+              <Selector
+                label="panic-key"
+                value={panicKey}
+                options={allPanicKeys}
+                isOpen={openSelector}
+                onOpen={setOpenSelector}
+                onClose={() => setOpenSelector(null)}
+                onChange={(v) => {
+                  setPanicKey(v);
+                  try {
+                    localStorage.setItem("cookie_panic_key_v1", v);
+                  } catch {}
+                }}
               />
             </div>
           </div>

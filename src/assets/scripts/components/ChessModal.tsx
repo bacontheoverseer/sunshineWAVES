@@ -24,10 +24,12 @@ import {
   startPosition,
 } from "../core/chessEngine.ts";
 import { COURSES, LESSONS, type Lesson } from "../core/chessLessons.ts";
+import { addCookieCoins, getCookieCoins, spendCookieCoins } from "../core/cookieCoins.ts";
 import { getClientId } from "../core/liveClient.ts";
 
-type Tab = "home" | "bots" | "people" | "learn" | "leaderboard" | "stats";
+type Tab = "home" | "bots" | "people" | "learn" | "events" | "leaderboard" | "stats";
 type BoardThemeId = "galaxy" | "classic" | "ocean" | "walnut";
+type ChallengePerm = "everyone" | "nobody";
 
 interface GameCfg {
   mode: "bot" | "online";
@@ -35,6 +37,7 @@ interface GameCfg {
   myColor: Color;
   bot?: BotLevel;
   tc?: string;
+  wager?: number;
   gameId?: string;
   opp?: { name: string; rating: number; clientId: string };
   key: number;
@@ -67,7 +70,18 @@ interface Stats {
 interface Challenge {
   from: { clientId: string; name: string; rating: number };
   tc: string;
+  wager?: number;
   at: number;
+}
+
+interface WeeklyProgress {
+  weekId: string;
+  wins: number;
+  beat1300: number;
+  lessons: number;
+  onlineGames: number;
+  checkmates: number;
+  claimed: string[];
 }
 
 const BOARD_THEMES: Record<BoardThemeId, { name: string; light: string; dark: string }> = {
@@ -92,6 +106,68 @@ const TIME_CONTROLS: { id: string; label: string; group: string; icon: string }[
 const STATS_KEY = "cookie_chess_stats_v1";
 const PREFS_KEY = "cookie_chess_prefs_v1";
 const CUSTOM_BOTS_KEY = "cookie_chess_custom_bots_v1";
+const WEEKLY_KEY = "cookie_chess_weekly_v1";
+
+function currentWeekKey(): string {
+  const d = new Date();
+  const tmp = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const dayNum = tmp.getUTCDay() || 7;
+  tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((tmp.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${tmp.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+}
+
+function loadWeekly(): WeeklyProgress {
+  const wk = currentWeekKey();
+  try {
+    const raw = localStorage.getItem(WEEKLY_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as WeeklyProgress;
+      if (p && p.weekId === wk) {
+        return {
+          weekId: wk,
+          wins: p.wins || 0,
+          beat1300: p.beat1300 || 0,
+          lessons: p.lessons || 0,
+          onlineGames: p.onlineGames || 0,
+          checkmates: p.checkmates || 0,
+          claimed: Array.isArray(p.claimed) ? p.claimed : [],
+        };
+      }
+    }
+  } catch {}
+  return { weekId: wk, wins: 0, beat1300: 0, lessons: 0, onlineGames: 0, checkmates: 0, claimed: [] };
+}
+
+function saveWeekly(w: WeeklyProgress) {
+  try {
+    localStorage.setItem(WEEKLY_KEY, JSON.stringify(w));
+  } catch {}
+}
+
+function bumpWeekly(patch: Partial<Omit<WeeklyProgress, "weekId" | "claimed">>) {
+  const w = loadWeekly();
+  if (patch.wins) w.wins += patch.wins;
+  if (patch.beat1300) w.beat1300 += patch.beat1300;
+  if (patch.lessons) w.lessons += patch.lessons;
+  if (patch.onlineGames) w.onlineGames += patch.onlineGames;
+  if (patch.checkmates) w.checkmates += patch.checkmates;
+  saveWeekly(w);
+}
+
+function submitArenaScore(mode: "bot" | "online", result: "win" | "loss" | "draw") {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  try {
+    const tok = localStorage.getItem("auth_token");
+    if (tok) headers.Authorization = "Bearer " + tok;
+  } catch {}
+  fetch("/api/chess/arena-score", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ mode, result }),
+  }).catch(() => null);
+}
 
 function loadCustomBots(): BotLevel[] {
   try {
@@ -210,7 +286,7 @@ function BotAvatar({ bot, size = 44 }: { bot?: BotLevel; size?: number }) {
   );
 }
 
-function loadPrefs(): { theme: BoardThemeId; sound: boolean; evalBar: boolean } {
+function loadPrefs(): { theme: BoardThemeId; sound: boolean; evalBar: boolean; challengePerm: ChallengePerm } {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (raw) {
@@ -219,13 +295,14 @@ function loadPrefs(): { theme: BoardThemeId; sound: boolean; evalBar: boolean } 
         theme: p?.theme in BOARD_THEMES ? p.theme : "classic",
         sound: p?.sound !== false,
         evalBar: p?.evalBar !== false,
+        challengePerm: p?.challengePerm === "nobody" ? "nobody" : "everyone",
       };
     }
   } catch {}
-  return { theme: "classic", sound: true, evalBar: true };
+  return { theme: "classic", sound: true, evalBar: true, challengePerm: "everyone" };
 }
 
-function savePrefs(p: { theme: BoardThemeId; sound: boolean; evalBar: boolean }) {
+function savePrefs(p: { theme: BoardThemeId; sound: boolean; evalBar: boolean; challengePerm: ChallengePerm }) {
   try {
     localStorage.setItem(PREFS_KEY, JSON.stringify(p));
   } catch {}
@@ -791,6 +868,7 @@ function GameView({
   const [thinking, setThinking] = useState(false);
   const [hint, setHint] = useState<{ from: number; to: number } | null>(null);
   const [delta, setDelta] = useState<number | null>(null);
+  const [coinsWon, setCoinsWon] = useState<number>(0);
   const [clocks, setClocks] = useState({ w: baseMs, b: baseMs });
   const clocksRef = useRef(clocks);
   const [drawIncoming, setDrawIncoming] = useState(false);
@@ -882,9 +960,29 @@ function GameView({
           reason,
         });
         setDelta(d);
+        submitArenaScore(cfg.mode, result);
+        bumpWeekly({
+          wins: result === "win" ? 1 : 0,
+          beat1300: result === "win" && cfg.mode === "bot" && oppRating >= 1300 ? 1 : 0,
+          onlineGames: cfg.mode === "online" ? 1 : 0,
+          checkmates: result === "win" && reason === "checkmate" ? 1 : 0,
+        });
+
+        // Cross-site Cookie Coins rewards + virtual wager payout
+        const wager = cfg.mode === "online" ? Math.max(0, cfg.wager || 0) : 0;
+        let reward = 0;
+        if (result === "win") {
+          reward = cfg.mode === "online" ? 45 + wager * 2 : Math.min(60, Math.max(15, Math.round(oppRating / 40)));
+        } else if (result === "draw") {
+          reward = 10 + wager;
+        }
+        if (reward > 0) {
+          addCookieCoins(reward, `CookieChess ${result} vs ${oppName}`);
+          setCoinsWon(reward);
+        }
       }
     },
-    [cfg.mode, myColor, oppName, oppRating, soundOn],
+    [cfg.mode, cfg.wager, myColor, oppName, oppRating, soundOn],
   );
 
   const applyMove = useCallback(
@@ -1331,6 +1429,9 @@ function GameView({
               {delta !== null && (
                 <span class={delta >= 0 ? "cx-good" : "cx-bad"}> · {delta >= 0 ? "+" : ""}{delta} elo</span>
               )}
+              {coinsWon > 0 && (
+                <span class="cx-good"> · +{coinsWon} 🪙</span>
+              )}
             </div>
             <div class="cx-row" style={{ justifyContent: "center" }}>
               <button type="button" class="cx-btn sm" onClick={onExit}>
@@ -1773,16 +1874,41 @@ function PeopleView({
   setSearching,
   tcSel,
   setTcSel,
+  challengePerm,
+  onChangePerm,
 }: {
   searching: string | null;
   setSearching: (tc: string | null) => void;
   tcSel: string;
   setTcSel: (tc: string) => void;
+  challengePerm: ChallengePerm;
+  onChangePerm: (p: ChallengePerm) => void;
 }) {
   const [target, setTarget] = useState("");
+  const [wager, setWager] = useState(0);
   const [sentTo, setSentTo] = useState<string | null>(null);
+  const [lobby, setLobby] = useState<{
+    queueCount: number;
+    playingNow: { name: string; opp: string; mode: string; rating: number }[];
+    liveMatches: { gameId: string; white: { name: string; rating: number }; black: { name: string; rating: number }; tc: string; wager: number }[];
+    onlineUsers: { name: string; game: string }[];
+  } | null>(null);
   const rating = useMemo(() => loadStats().rating, []);
   const [secs, setSecs] = useState(0);
+
+  useEffect(() => {
+    const fetchLobby = () => {
+      fetch("/api/chess/lobby")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.ok) setLobby(d);
+        })
+        .catch(() => {});
+    };
+    fetchLobby();
+    const id = window.setInterval(fetchLobby, 10000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     if (!searching) {
@@ -1793,40 +1919,69 @@ function PeopleView({
     return () => window.clearInterval(id);
   }, [searching]);
 
-  const challenge = async () => {
-    const t = target.trim().replace(/^@+/, "");
+  const challengeUser = async (rawName: string) => {
+    const t = rawName.trim().replace(/^@+/, "");
     if (!t) return;
+    if (wager > 0 && getCookieCoins() < wager) {
+      toast("error", `you need at least ${wager} cookie coins to wager that!`);
+      return;
+    }
     const r = await post("/api/chess/challenge", {
       clientId: getClientId(),
       name: myName(),
       rating,
       toUsername: t,
       tc: tcSel,
+      wager,
     });
     const d = r && r.ok ? await r.json().catch(() => null) : null;
     if (d?.ok) {
       setSentTo(t);
-      toast("success", `challenge sent to @${t}`);
+      toast("success", `challenge sent to @${t}${wager > 0 ? ` (${wager} coins wager)` : ""}`);
       window.setTimeout(() => setSentTo(null), 60000);
     } else {
       toast("error", d?.error || "couldn't send challenge");
     }
   };
 
+  const meLower = myName().toLowerCase();
+
   return (
     <div class="cx-wrap">
-      <div class="cx-pagehead">
-        <h1 class="cx-h1">play <b>people</b></h1>
-        <p class="cx-sub">
-          Live timed matches with clocks, increments, and rated Elo · playing as <b>{myName()}</b> ({rating}).
-        </p>
+      <div class="cx-pagehead" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <h1 class="cx-h1">play <b>people</b></h1>
+          <p class="cx-sub">
+            Live timed matches, Playing Now feed, friend challenges (with permission), and optional virtual Cookie Coin wagers.
+          </p>
+        </div>
+        <div class="cx-row">
+          <span style={{ fontSize: 12.5, color: "#9ca3c0" }}>Incoming challenges:</span>
+          <button
+            type="button"
+            class={`cx-btn sm ${challengePerm === "everyone" ? "" : "sec"}`}
+            onClick={() => onChangePerm("everyone")}
+          >
+            Allow (ask me)
+          </button>
+          <button
+            type="button"
+            class={`cx-btn sm ${challengePerm === "nobody" ? "red" : "sec"}`}
+            onClick={() => onChangePerm("nobody")}
+          >
+            Block All
+          </button>
+        </div>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(310px,1fr))", gap: 16 }}>
         <div class="cx-glass" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 16 }}>
-          <div>
-            <b style={{ fontSize: 18 }}>Quick Matchmaking</b>
-            <p class="cx-sub" style={{ marginTop: 4 }}>Choose a time control and get paired with an online opponent.</p>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div>
+              <b style={{ fontSize: 18 }}>Quick Matchmaking</b>
+              <p class="cx-sub" style={{ marginTop: 4 }}>Pick a time control and get paired automatically.</p>
+            </div>
+            {lobby && <span class="cx-pill g">{lobby.queueCount} in queue</span>}
           </div>
           <div class="cx-row">
             {TIME_CONTROLS.map((t) => (
@@ -1874,9 +2029,9 @@ function PeopleView({
 
         <div class="cx-glass" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
           <div>
-            <b style={{ fontSize: 18 }}>Challenge a Friend</b>
+            <b style={{ fontSize: 18 }}>Queue Against a Friend (Permission Required)</b>
             <p class="cx-sub" style={{ marginTop: 4 }}>
-              Send a direct invite to any online Operation Cookie username. They&apos;ll get an instant popup to accept.
+              Invite any online friend — they get an Accept/Decline popup before the match starts.
             </p>
           </div>
           <div class="cx-row">
@@ -1887,20 +2042,93 @@ function PeopleView({
               value={target}
               onInput={(e) => setTarget((e.currentTarget as HTMLInputElement).value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void challenge();
+                if (e.key === "Enter") void challengeUser(target);
               }}
             />
-            <button type="button" class="cx-btn sm" onClick={() => void challenge()} disabled={!target.trim()}>
+            <button type="button" class="cx-btn sm" onClick={() => void challengeUser(target)} disabled={!target.trim()}>
               <i class="fa-solid fa-paper-plane" /> Invite
             </button>
           </div>
-          <div class="cx-sub" style={{ fontSize: 12.5 }}>
-            Active time control: <span class="cx-pill g">{tcSel.replace("+", " | ")}</span>
+          <div>
+            <div style={{ fontSize: 12.5, color: "#9ca3c0", marginBottom: 6 }}>
+              Optional Virtual Cookie Coin Wager (winner takes 2× pot):
+            </div>
+            <div class="cx-row" style={{ gap: 6 }}>
+              {[0, 25, 50, 100, 250].map((w) => (
+                <button
+                  key={w}
+                  type="button"
+                  class={`cx-btn sm ${wager === w ? "" : "sec"}`}
+                  onClick={() => setWager(w)}
+                >
+                  {w === 0 ? "Friendly (0)" : `🪙 ${w}`}
+                </button>
+              ))}
+            </div>
           </div>
           {sentTo && (
             <div class="cx-banner" style={{ marginBottom: 0 }}>
               <div class="cx-spin" />
-              <span>Waiting for <b>@{sentTo}</b> to accept…</span>
+              <span>Waiting for <b>@{sentTo}</b> to accept permission…</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Live Playing Now + Online Players Lobby */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(310px,1fr))", gap: 16, marginTop: 18 }}>
+        <div class="cx-glass" style={{ padding: 18 }}>
+          <div class="cx-sec" style={{ marginTop: 0 }}>Playing Chess Now</div>
+          {!lobby || (lobby.playingNow.length === 0 && lobby.liveMatches.length === 0) ? (
+            <div class="cx-sub">No active chess games right now — start one to appear here!</div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {lobby.liveMatches.map((m) => (
+                <div key={m.gameId} class="cx-row" style={{ justifyContent: "space-between", padding: "8px 10px", borderRadius: 10, background: "rgba(255,255,255,.04)" }}>
+                  <span style={{ fontSize: 13.5 }}>
+                    <b>{m.white.name}</b> vs <b>{m.black.name}</b>
+                  </span>
+                  <div class="cx-row" style={{ gap: 6 }}>
+                    <span class="cx-pill g">{m.tc.replace("+", "|")}</span>
+                    {m.wager > 0 && <span class="cx-pill">🪙 {m.wager * 2}</span>}
+                  </div>
+                </div>
+              ))}
+              {lobby.playingNow
+                .filter((p) => p.mode === "bot")
+                .map((p, i) => (
+                  <div key={`${p.name}-${i}`} class="cx-row" style={{ justifyContent: "space-between", padding: "8px 10px", borderRadius: 10, background: "rgba(255,255,255,.04)" }}>
+                    <span style={{ fontSize: 13.5 }}>
+                      <b>{p.name}</b> <span style={{ color: "#9ca3c0" }}>playing vs {p.opp || "Bot"}</span>
+                    </span>
+                    <span class="cx-pill">{p.rating} Elo</span>
+                  </div>
+                ))}
+            </div>
+          )}
+        </div>
+
+        <div class="cx-glass" style={{ padding: 18 }}>
+          <div class="cx-sec" style={{ marginTop: 0 }}>Online Players (Click to Invite)</div>
+          {!lobby || lobby.onlineUsers.filter((u) => u.name.toLowerCase() !== meLower).length === 0 ? (
+            <div class="cx-sub">No other signed-in players online right now.</div>
+          ) : (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {lobby.onlineUsers
+                .filter((u) => u.name.toLowerCase() !== meLower)
+                .slice(0, 20)
+                .map((u) => (
+                  <button
+                    key={u.name}
+                    type="button"
+                    class="cx-pillbtn"
+                    style={{ padding: "7px 14px", fontSize: 13 }}
+                    onClick={() => void challengeUser(u.name)}
+                    title={`Challenge @${u.name} (${tcSel.replace("+", "|")})`}
+                  >
+                    <i class="fa-solid fa-swords" /> @{u.name}
+                  </button>
+                ))}
             </div>
           )}
         </div>
@@ -2033,7 +2261,9 @@ function LessonView({
     if (!s.lessons.includes(lesson.id)) {
       s.lessons.push(lesson.id);
       saveStats(s);
-      toast("success", `lesson complete: ${lesson.title}`);
+      bumpWeekly({ lessons: 1 });
+      addCookieCoins(25, `Completed CookieChess lesson: ${lesson.title}`);
+      toast("success", `lesson complete: ${lesson.title} (+25 Cookie Coins!)`);
     }
     if (goNext && onNextLesson) onNextLesson();
     else onBack();
@@ -2265,6 +2495,144 @@ function LearnView({ soundOn }: { soundOn: boolean }) {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+// ───────────────────────── Tournaments & Weekly Events ─────────────────────────
+
+function EventsView({ onGoPlay }: { onGoPlay: (tab: Tab) => void }) {
+  const [arena, setArena] = useState<{
+    weekId: string;
+    resetInMs: number;
+    rows: { name: string; points: number; wins: number; games: number; streak: number }[];
+  } | null>(null);
+  const [weekly, setWeekly] = useState<WeeklyProgress>(() => loadWeekly());
+  const me = myName().toLowerCase();
+
+  useEffect(() => {
+    fetch("/api/chess/events")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.ok) setArena(d);
+      })
+      .catch(() => {});
+  }, []);
+
+  const quests = [
+    { id: "q_wins3", title: "Win 3 Chess Games", cur: weekly.wins, goal: 3, coins: 75, icon: "fa-chess-queen" },
+    { id: "q_bot1300", title: "Beat a 1300+ Elo Bot (Nelson, Gotham, Magnus…)", cur: weekly.beat1300, goal: 1, coins: 60, icon: "fa-robot" },
+    { id: "q_lessons2", title: "Complete 2 Academy Lessons", cur: weekly.lessons, goal: 2, coins: 50, icon: "fa-graduation-cap" },
+    { id: "q_online1", title: "Play an Online Match vs a Person", cur: weekly.onlineGames, goal: 1, coins: 80, icon: "fa-user-group" },
+    { id: "q_mate1", title: "Win a Game by Checkmate", cur: weekly.checkmates, goal: 1, coins: 50, icon: "fa-crown" },
+  ];
+
+  const claimQuest = (q: (typeof quests)[number]) => {
+    if (q.cur < q.goal || weekly.claimed.includes(q.id)) return;
+    const next: WeeklyProgress = { ...weekly, claimed: [...weekly.claimed, q.id] };
+    saveWeekly(next);
+    setWeekly(next);
+    addCookieCoins(q.coins, `Weekly Chess Quest: ${q.title}`);
+    toast("success", `claimed +${q.coins} Cookie Coins!`);
+  };
+
+  const fmtReset = (ms: number) => {
+    const h = Math.floor(ms / 3600000);
+    const d = Math.floor(h / 24);
+    const remH = h % 24;
+    return `${d}d ${remH}h left`;
+  };
+
+  return (
+    <div class="cx-wrap">
+      <div class="cx-pagehead">
+        <h1 class="cx-h1">tournaments &amp; <b>weekly events</b></h1>
+        <p class="cx-sub">
+          Compete in the Weekly CookieChess Arena and complete weekly quests to earn Cookie Coins across the site.
+        </p>
+      </div>
+
+      <div class="cx-banner" style={{ justifyContent: "space-between" }}>
+        <div class="cx-row" style={{ gap: 14 }}>
+          <span style={{ fontSize: 34 }}>🏆</span>
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <b style={{ fontSize: 18 }}>Weekly CookieChess Arena</b>
+              {arena && <span class="cx-pill g">{arena.weekId} · {fmtReset(arena.resetInMs)}</span>}
+            </div>
+            <div style={{ color: "#9ca3c0", fontSize: 13, marginTop: 2 }}>
+              Online Win = <b>+4 pts</b> · Bot Win = <b>+2 pts</b> · 3+ Win Streak = <b>+1 bonus</b> · Draw = <b>+1 pt</b>. Top 3 earn weekly glory!
+            </div>
+          </div>
+        </div>
+        <div class="cx-row">
+          <button type="button" class="cx-btn sm" onClick={() => onGoPlay("people")}>Play Online (+4 pts)</button>
+          <button type="button" class="cx-btn sec sm" onClick={() => onGoPlay("bots")}>Play Bots (+2 pts)</button>
+        </div>
+      </div>
+
+      <div class="cx-sec">Weekly Cookie Coin Quests</div>
+      <div class="cx-grid" style={{ marginBottom: 20 }}>
+        {quests.map((q) => {
+          const done = q.cur >= q.goal;
+          const claimed = weekly.claimed.includes(q.id);
+          return (
+            <div key={q.id} class={`cx-card${done && !claimed ? " on" : ""}`} style={{ cursor: "default" }}>
+              <div class="cx-card-top">
+                <i class={`fa-solid ${q.icon}`} style={{ fontSize: 22, color: "#5fd04a" }} />
+                <span class="cx-pill g">🪙 +{q.coins}</span>
+              </div>
+              <b>{q.title}</b>
+              <div class="cx-prog" style={{ marginTop: 4 }}>
+                <div style={{ width: `${Math.min(100, (q.cur / q.goal) * 100)}%` }} />
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6 }}>
+                <span style={{ fontSize: 12, color: "#9ca3c0" }}>
+                  {Math.min(q.cur, q.goal)} / {q.goal}
+                </span>
+                {claimed ? (
+                  <span class="cx-pill g">✓ Claimed</span>
+                ) : done ? (
+                  <button type="button" class="cx-btn sm" onClick={() => claimQuest(q)}>
+                    Claim +{q.coins}
+                  </button>
+                ) : (
+                  <span class="cx-pill">In progress</span>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div class="cx-sec">Weekly Arena Standings</div>
+      {!arena ? (
+        <div style={{ padding: 20, display: "flex", justifyContent: "center" }}><div class="cx-spin" /></div>
+      ) : arena.rows.length === 0 ? (
+        <div class="cx-glass" style={{ padding: 22, textAlign: "center", color: "#9ca3c0" }}>
+          No points scored in {arena.weekId} yet — finish a game while signed in to take #1!
+        </div>
+      ) : (
+        <div class="cx-table-wrap">
+          <table class="cx-table">
+            <thead>
+              <tr><th>#</th><th>Player</th><th>Arena Pts</th><th>Wins</th><th>Games</th><th>Streak</th></tr>
+            </thead>
+            <tbody>
+              {arena.rows.map((r, i) => (
+                <tr key={r.name} class={r.name.toLowerCase() === me ? "cx-lb-me" : ""}>
+                  <td>{i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : i + 1}</td>
+                  <td><b>{r.name}</b></td>
+                  <td><b style={{ color: "#5fd04a" }}>{r.points}</b></td>
+                  <td class="cx-win">{r.wins}</td>
+                  <td>{r.games}</td>
+                  <td>{r.streak >= 3 ? `🔥 ${r.streak}` : r.streak}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
@@ -2530,16 +2898,65 @@ export default function ChessModal() {
   const [tcSel, setTcSel] = useState("5+0");
   const [challenges, setChallenges] = useState<Challenge[]>([]);
   const [prefs, setPrefs] = useState(() => loadPrefs());
+  const [coins, setCoins] = useState<number>(() => getCookieCoins());
+  const [syncTick, setSyncTick] = useState(0);
   const gameIdRef = useRef<string | null>(null);
   gameIdRef.current = game?.gameId || null;
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
 
-  const updatePrefs = (patch: Partial<{ theme: BoardThemeId; sound: boolean; evalBar: boolean }>) => {
+  const updatePrefs = (patch: Partial<{ theme: BoardThemeId; sound: boolean; evalBar: boolean; challengePerm: ChallengePerm }>) => {
     setPrefs((prev) => {
       const next = { ...prev, ...patch };
       savePrefs(next);
       return next;
     });
   };
+
+  // Live Cookie Coins + CloudSync restore listener (keeps rating, bots & quests synced across all 500+ domains!)
+  useEffect(() => {
+    const onCoins = () => setCoins(getCookieCoins());
+    const onRestored = () => {
+      setPrefs(loadPrefs());
+      setCoins(getCookieCoins());
+      setSyncTick((n) => n + 1);
+    };
+    window.addEventListener("cookie-coins-updated", onCoins);
+    document.addEventListener("cloudsync-restored", onRestored);
+    return () => {
+      window.removeEventListener("cookie-coins-updated", onCoins);
+      document.removeEventListener("cloudsync-restored", onRestored);
+    };
+  }, []);
+
+  // Playing Now live presence (both in Chat/Online cards and in CookieChess Lobby!)
+  useEffect(() => {
+    const w = window as unknown as { __cookieChessActivity?: string };
+    if (!open) {
+      w.__cookieChessActivity = "";
+      void post("/api/chess/presence", { clientId: getClientId(), active: false });
+      return;
+    }
+    const mode = game ? game.mode : "lobby";
+    const opp = game ? (game.mode === "online" ? game.opp?.name || "player" : game.bot?.name || "bot") : "";
+    w.__cookieChessActivity = game ? `cookiechess vs ${opp.toLowerCase()}` : "cookiechess";
+    const ping = () =>
+      void post("/api/chess/presence", {
+        clientId: getClientId(),
+        active: true,
+        name: myName(),
+        mode,
+        opp,
+        rating: loadStats().rating,
+        allowChallenges: prefsRef.current.challengePerm,
+      });
+    ping();
+    const id = window.setInterval(ping, 25000);
+    return () => {
+      window.clearInterval(id);
+      w.__cookieChessActivity = "";
+    };
+  }, [open, game]);
 
   useEffect(() => {
     const onOpen = () => {
@@ -2616,13 +3033,34 @@ export default function ChessModal() {
       if (ev === "challenge") {
         if (String(msg.toUsername || "").toLowerCase() !== myName().toLowerCase()) return;
         if (!d.from || d.from.clientId === me) return;
-        setChallenges((c) => [...c.filter((x) => x.from.clientId !== d.from.clientId), { from: d.from, tc: d.tc, at: Date.now() }]);
-        toast("info", `♟ ${d.from.name} challenged you to CookieChess — open Play → chess`);
+        if (prefsRef.current.challengePerm === "nobody") {
+          void post("/api/chess/respond", {
+            clientId: me,
+            name: myName(),
+            rating: loadStats().rating,
+            accept: false,
+            tc: d.tc,
+            challenger: d.from,
+          });
+          return;
+        }
+        setChallenges((c) => [
+          ...c.filter((x) => x.from.clientId !== d.from.clientId),
+          { from: d.from, tc: d.tc, wager: Number(d.wager) || 0, at: Date.now() },
+        ]);
+        toast(
+          "info",
+          `♟ ${d.from.name} challenged you to CookieChess${d.wager ? ` (${d.wager} coins wager)` : ""} — open Play → chess`,
+        );
         return;
       }
       if (msg.toClientId !== me) return;
       if (ev === "match") {
         if (gameIdRef.current === d.gameId) return;
+        const wagerAmt = Math.max(0, Number(d.wager) || 0);
+        if (wagerAmt > 0) {
+          spendCookieCoins(wagerAmt, `CookieChess wager vs ${d.opponent?.name || "opponent"}`);
+        }
         setSearching(null);
         setChallenges([]);
         setGame({
@@ -2630,6 +3068,7 @@ export default function ChessModal() {
           tab: "people",
           myColor: d.color,
           tc: d.tc,
+          wager: wagerAmt,
           gameId: d.gameId,
           opp: d.opponent,
           key: Date.now(),
@@ -2675,6 +3114,10 @@ export default function ChessModal() {
   }, []);
 
   const respond = (c: Challenge, accept: boolean) => {
+    if (accept && c.wager && c.wager > 0 && getCookieCoins() < c.wager) {
+      toast("error", `you need ${c.wager} Cookie Coins to accept this wager!`);
+      return;
+    }
     setChallenges((list) => list.filter((x) => x !== c));
     void post("/api/chess/respond", {
       clientId: getClientId(),
@@ -2682,6 +3125,7 @@ export default function ChessModal() {
       rating: loadStats().rating,
       accept,
       tc: c.tc,
+      wager: c.wager || 0,
       challenger: c.from,
     });
   };
@@ -2717,6 +3161,7 @@ export default function ChessModal() {
             cookie<b>chess</b>
           </button>
           <div class="cx-topmeta">
+            <span class="cx-chip"><i class="fa-solid fa-coins" /> <b>{coins}</b></span>
             <span class="cx-chip"><i class="fa-solid fa-chess-king" /> <b>{quickStats.rating}</b> Elo</span>
             <span class="cx-chip"><i class="fa-solid fa-graduation-cap" /> {quickStats.lessons.length}/{LESSONS.length}</span>
           </div>
@@ -2730,6 +3175,7 @@ export default function ChessModal() {
               <div class="cx-banner" key={c.from.clientId}>
                 <span>
                   ⚔️ <b>{c.from.name}</b> ({c.from.rating}) challenges you to {c.tc.replace("+", " | ")}
+                  {c.wager ? ` · 🪙 ${c.wager} Cookie Coins wager` : ""}
                 </span>
                 <button type="button" class="cx-btn sm" onClick={() => respond(c, true)}>accept</button>
                 <button type="button" class="cx-btn sec sm" onClick={() => respond(c, false)}>decline</button>
@@ -2746,10 +3192,12 @@ export default function ChessModal() {
               <button type="button" class="cx-pillbtn" onClick={() => setTab("bots")}><i class="fa-solid fa-robot" />play bots</button>
               <button type="button" class="cx-pillbtn" onClick={() => setTab("people")}><i class="fa-solid fa-user-group" />play people</button>
               <button type="button" class="cx-pillbtn" onClick={() => setTab("learn")}><i class="fa-solid fa-graduation-cap" />learn</button>
+              <button type="button" class="cx-pillbtn" onClick={() => setTab("events")}><i class="fa-solid fa-calendar-days" />events</button>
               <button type="button" class="cx-pillbtn" onClick={() => setTab("leaderboard")}><i class="fa-solid fa-trophy" />leaderboard</button>
               <button type="button" class="cx-pillbtn" onClick={() => setTab("stats")}><i class="fa-solid fa-chart-simple" />stats</button>
             </div>
             <div class="cx-home-mini">
+              <span class="cx-chip"><i class="fa-solid fa-coins" /> Coins <b>{coins}</b></span>
               <span class="cx-chip"><i class="fa-solid fa-chess-king" /> Rating <b>{quickStats.rating}</b></span>
               <span class="cx-chip"><i class="fa-solid fa-graduation-cap" /> Academy <b>{quickStats.lessons.length}/{LESSONS.length}</b></span>
               <span class="cx-chip"><i class="fa-solid fa-gamepad" /> Games <b>{quickStats.games.length}</b></span>
@@ -2773,13 +3221,21 @@ export default function ChessModal() {
           </div>
         )}
 
-        {!showGame && tab === "bots" && <BotsView onStart={startBot} />}
+        {!showGame && tab === "bots" && <BotsView key={`b-${syncTick}`} onStart={startBot} />}
         {!showGame && tab === "people" && (
-          <PeopleView searching={searching} setSearching={setSearching} tcSel={tcSel} setTcSel={setTcSel} />
+          <PeopleView
+            searching={searching}
+            setSearching={setSearching}
+            tcSel={tcSel}
+            setTcSel={setTcSel}
+            challengePerm={prefs.challengePerm}
+            onChangePerm={(challengePerm) => updatePrefs({ challengePerm })}
+          />
         )}
-        {tab === "learn" && <LearnView soundOn={prefs.sound} />}
+        {tab === "learn" && <LearnView key={`l-${syncTick}`} soundOn={prefs.sound} />}
+        {tab === "events" && <EventsView key={`e-${syncTick}`} onGoPlay={(t) => setTab(t)} />}
         {tab === "leaderboard" && <LeaderboardView />}
-        {tab === "stats" && <StatsView />}
+        {tab === "stats" && <StatsView key={`s-${syncTick}`} />}
       </div>
 
       <div class="cx-dock">
@@ -2787,6 +3243,7 @@ export default function ChessModal() {
         {dockBtn("bots", "fa-robot", "Play Bots")}
         {dockBtn("people", "fa-user-group", "Play People", challenges.length)}
         {dockBtn("learn", "fa-graduation-cap", "Learn Academy")}
+        {dockBtn("events", "fa-calendar-days", "Weekly Events & Arena")}
         {dockBtn("leaderboard", "fa-trophy", "Leaderboard")}
         {dockBtn("stats", "fa-chart-simple", "Stats")}
         <button type="button" class="cx-dbtn" title="Close" onClick={() => setOpen(false)}>

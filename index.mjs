@@ -16463,6 +16463,8 @@ app.post("/api/voice/signal", (req, res) => {
 
 // -- Chess: matchmaking + move relay (cluster-safe: events are relayed by clientId / username) --
 const chessQueue = new Map(); // clientId -> { clientId, name, rating, tc, at }
+const chessActiveMatches = new Map(); // gameId -> { gameId, white, black, tc, wager, startedAt, mode }
+const chessPlayingNow = new Map(); // clientId -> { clientId, name, opp, mode, rating, at }
 const CHESS_TCS = new Set(["1+0", "3+2", "5+0", "10+0", "15+10"]);
 const CHESS_SIGNAL_KINDS = new Set(["move", "resign", "draw-offer", "draw-accept", "draw-decline", "flag"]);
 
@@ -16478,15 +16480,29 @@ function chessEmitToClient(toClientId, event, data) {
 function chessNewGameId() {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 }
-function chessStartGame(a, b, tc) {
+function chessStartGame(a, b, tc, wager = 0) {
   const gameId = chessNewGameId();
   const aWhite = Math.random() < 0.5;
   const white = aWhite ? a : b;
   const black = aWhite ? b : a;
+  const cleanWager = Math.max(0, Math.min(500, Math.round(Number(wager) || 0)));
+  chessActiveMatches.set(gameId, {
+    gameId,
+    white: { name: white.name, rating: white.rating },
+    black: { name: black.name, rating: black.rating },
+    tc,
+    wager: cleanWager,
+    startedAt: Date.now(),
+  });
+  if (chessActiveMatches.size > 120) {
+    const first = chessActiveMatches.keys().next().value;
+    if (first) chessActiveMatches.delete(first);
+  }
   const mk = (me, opp, color) => ({
     gameId,
     color,
     tc,
+    wager: cleanWager,
     opponent: { name: opp.name, rating: opp.rating, clientId: opp.clientId },
   });
   chessEmitToClient(white.clientId, "match", mk(white, black, "w"));
@@ -16548,9 +16564,10 @@ app.post("/api/chess/challenge", express.json({ limit: "4kb" }), (req, res) => {
   if (from.name.toLowerCase() === toUsername.toLowerCase()) {
     return res.status(400).json({ ok: false, error: "you can't challenge yourself" });
   }
+  const wager = Math.max(0, Math.min(500, Math.round(Number(b.wager) || 0)));
   try {
     broadcastToClients(
-      { type: "chess-event", event: "challenge", toUsername: toUsername.toLowerCase(), data: { from, tc, at: Date.now() } },
+      { type: "chess-event", event: "challenge", toUsername: toUsername.toLowerCase(), data: { from, tc, wager, at: Date.now() } },
       toUsername.toLowerCase(),
     );
   } catch {}
@@ -16578,7 +16595,8 @@ app.post("/api/chess/respond", express.json({ limit: "4kb" }), (req, res) => {
     name: chessCleanName(ch.name, chId),
     rating: Math.max(100, Math.min(3200, Math.round(Number(ch.rating) || 800))),
   };
-  chessStartGame(me, challenger, tc);
+  const wager = Math.max(0, Math.min(500, Math.round(Number(b.wager) || 0)));
+  chessStartGame(me, challenger, tc, wager);
   res.json({ ok: true });
 });
 
@@ -16672,6 +16690,130 @@ app.post("/api/chess/bot-talk", express.json({ limit: "4kb" }), async (req, res)
     clearTimeout(t);
     return res.json({ ok: true, line: fallback || "", ai: false });
   }
+});
+
+// CookieChess Playing Now + Live Lobby + Weekly Arena Tournament
+function chessCurrentWeekId() {
+  const d = new Date();
+  const tmp = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const dayNum = tmp.getUTCDay() || 7;
+  tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil((((tmp - yearStart) / 86400000) + 1) / 7);
+  return `${tmp.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+}
+function chessWeekResetMs() {
+  const now = new Date();
+  const day = now.getUTCDay(); // 0=Sun..6=Sat
+  const daysUntilMon = day === 0 ? 1 : 8 - day;
+  const nextMon = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + daysUntilMon, 0, 0, 0);
+  return Math.max(0, nextMon - Date.now());
+}
+
+app.post("/api/chess/presence", express.json({ limit: "2kb" }), (req, res) => {
+  const b = req.body || {};
+  const clientId = String(b.clientId || "").slice(0, 80);
+  if (!clientId) return res.json({ ok: true });
+  if (b.active === false) {
+    chessPlayingNow.delete(clientId);
+    if (b.gameId) chessActiveMatches.delete(String(b.gameId));
+    return res.json({ ok: true });
+  }
+  chessPlayingNow.set(clientId, {
+    clientId,
+    name: chessCleanName(b.name, clientId),
+    opp: String(b.opp || "").slice(0, 32),
+    mode: b.mode === "online" ? "online" : b.mode === "bot" ? "bot" : "lobby",
+    rating: Math.max(100, Math.min(3200, Math.round(Number(b.rating) || 800))),
+    allowChallenges: String(b.allowChallenges || "everyone"),
+    at: Date.now(),
+  });
+  res.json({ ok: true });
+});
+
+app.get("/api/chess/lobby", (_req, res) => {
+  const now = Date.now();
+  chessPruneQueue();
+  for (const [k, v] of chessPlayingNow.entries()) {
+    if (now - v.at > 90000) chessPlayingNow.delete(k);
+  }
+  for (const [k, v] of chessActiveMatches.entries()) {
+    if (now - v.startedAt > 45 * 60000) chessActiveMatches.delete(k);
+  }
+  const playingNow = Array.from(chessPlayingNow.values())
+    .filter((p) => p.mode === "bot" || p.mode === "online")
+    .slice(0, 20);
+  const onlineUsers = [];
+  const seenNames = new Set();
+  try {
+    for (const c of liveClients.values()) {
+      const u = String(c?.username || "").trim();
+      if (!u || /^guest/i.test(u) || u.toLowerCase() === "anonymous" || u.toLowerCase() === "cookieai") continue;
+      const ul = u.toLowerCase();
+      if (seenNames.has(ul)) continue;
+      seenNames.add(ul);
+      onlineUsers.push({ name: u, game: c.game || "browsing" });
+      if (onlineUsers.length >= 40) break;
+    }
+  } catch {}
+  res.json({
+    ok: true,
+    queueCount: chessQueue.size,
+    playingNow,
+    liveMatches: Array.from(chessActiveMatches.values()).slice(0, 15),
+    onlineUsers,
+  });
+});
+
+const CHESS_ARENA_KEY = "chess_weekly_arena_v1";
+async function chessArenaLoad() {
+  const weekId = chessCurrentWeekId();
+  try {
+    const v = await kvGetJson(CHESS_ARENA_KEY);
+    if (v && v.weekId === weekId && v.players && typeof v.players === "object") return v;
+  } catch {}
+  return { weekId, players: {} };
+}
+
+app.get("/api/chess/events", async (_req, res) => {
+  const arena = await chessArenaLoad();
+  const rows = Object.values(arena.players);
+  rows.sort((a, b) => (b.points - a.points) || (b.wins - a.wins));
+  res.setHeader("Cache-Control", "public, max-age=15");
+  res.json({
+    ok: true,
+    weekId: arena.weekId,
+    resetInMs: chessWeekResetMs(),
+    rows: rows.slice(0, 40),
+  });
+});
+
+app.post("/api/chess/arena-score", express.json({ limit: "2kb" }), async (req, res) => {
+  let user = null;
+  try {
+    user = await getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt: USE_SUPABASE_CLOUDSYNC });
+  } catch {}
+  if (!user?.username) return res.status(401).json({ ok: false, error: "sign in to join the weekly arena" });
+  const b = req.body || {};
+  const result = b.result === "win" ? "win" : b.result === "draw" ? "draw" : "loss";
+  const mode = b.mode === "online" ? "online" : "bot";
+  const arena = await chessArenaLoad();
+  const key = String(user.username).toLowerCase();
+  const prev = arena.players[key] || { name: String(user.username), points: 0, wins: 0, games: 0, streak: 0 };
+  const nextStreak = result === "win" ? prev.streak + 1 : 0;
+  const ptsAdd = result === "win" ? (mode === "online" ? 4 : 2) + (nextStreak >= 3 ? 1 : 0) : result === "draw" ? 1 : 0;
+  arena.players[key] = {
+    name: String(user.username),
+    points: prev.points + ptsAdd,
+    wins: prev.wins + (result === "win" ? 1 : 0),
+    games: prev.games + 1,
+    streak: nextStreak,
+    updatedAt: Date.now(),
+  };
+  try {
+    await kvSetJson(CHESS_ARENA_KEY, arena);
+  } catch {}
+  res.json({ ok: true, pointsAdded: ptsAdd, entry: arena.players[key] });
 });
 
 // CookieChess leaderboard (persisted in shared KV; signed-in players only)

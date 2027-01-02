@@ -1568,10 +1568,15 @@ export function detectCurrentGameSession(): {
   }
 
   let detectedGame = "";
+  const chessActivity = String(
+    (window as unknown as { __cookieChessActivity?: string }).__cookieChessActivity || "",
+  ).trim();
   const inBrowser = document.body.classList.contains("browser-view");
   const inStudio = document.body.classList.contains("studio-view");
 
-  if (inBrowser) {
+  if (chessActivity) {
+    detectedGame = chessActivity;
+  } else if (inBrowser) {
     const app = (window as unknown as {
       sunshineApp?: { getActiveTab?: () => { title?: string; isUrlLoaded?: boolean; isGame?: boolean } | null };
     }).sunshineApp;
