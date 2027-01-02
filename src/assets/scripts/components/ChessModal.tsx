@@ -6,6 +6,7 @@ import {
   type Move,
   type Position,
   chooseBotMove,
+  evalWhiteCp,
   findHint,
   getStatus,
   inCheck,
@@ -17,12 +18,14 @@ import {
   parseFEN,
   positionKey,
   sqIndex,
+  sqName,
   startPosition,
 } from "../core/chessEngine.ts";
-import { LESSONS, type Lesson } from "../core/chessLessons.ts";
+import { COURSES, LESSONS, type Lesson } from "../core/chessLessons.ts";
 import { getClientId } from "../core/liveClient.ts";
 
 type Tab = "home" | "bots" | "people" | "learn" | "leaderboard" | "stats";
+type BoardThemeId = "galaxy" | "classic" | "ocean" | "walnut";
 
 interface GameCfg {
   mode: "bot" | "online";
@@ -49,6 +52,7 @@ interface GameRec {
   color: Color;
   moves: number;
   reason: string;
+  ratingAfter?: number;
 }
 
 interface Stats {
@@ -64,35 +68,78 @@ interface Challenge {
   at: number;
 }
 
+const BOARD_THEMES: Record<BoardThemeId, { name: string; light: string; dark: string }> = {
+  galaxy: { name: "Galaxy", light: "#d9ddf2", dark: "#4e568a" },
+  classic: { name: "Classic", light: "#eeeed2", dark: "#769656" },
+  ocean: { name: "Ocean", light: "#dce8f2", dark: "#4b7399" },
+  walnut: { name: "Walnut", light: "#f0d9b5", dark: "#b58863" },
+};
+
 const GLYPH: Record<string, string> = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 const glyph = (p: string) => GLYPH[p[1]] + "\uFE0E";
 const PIECE_VAL: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 
-const TIME_CONTROLS: { id: string; label: string; group: string }[] = [
-  { id: "1+0", label: "1 min", group: "Bullet" },
-  { id: "3+2", label: "3 | 2", group: "Blitz" },
-  { id: "5+0", label: "5 min", group: "Blitz" },
-  { id: "10+0", label: "10 min", group: "Rapid" },
-  { id: "15+10", label: "15 | 10", group: "Rapid" },
+const TIME_CONTROLS: { id: string; label: string; group: string; icon: string }[] = [
+  { id: "1+0", label: "1 min", group: "Bullet", icon: "fa-bolt" },
+  { id: "3+2", label: "3 | 2", group: "Blitz", icon: "fa-fire" },
+  { id: "5+0", label: "5 min", group: "Blitz", icon: "fa-fire" },
+  { id: "10+0", label: "10 min", group: "Rapid", icon: "fa-clock" },
+  { id: "15+10", label: "15 | 10", group: "Rapid", icon: "fa-clock" },
 ];
 
 const STATS_KEY = "cookie_chess_stats_v1";
+const PREFS_KEY = "cookie_chess_prefs_v1";
 
-function submitBoard() {
-  const s = loadStats();
-  const wins = s.games.filter((g) => g.result === "win").length;
-  const losses = s.games.filter((g) => g.result === "loss").length;
-  const draws = s.games.filter((g) => g.result === "draw").length;
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+function loadPrefs(): { theme: BoardThemeId; sound: boolean; evalBar: boolean } {
   try {
-    const tok = localStorage.getItem("auth_token");
-    if (tok) headers.Authorization = "Bearer " + tok;
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      return {
+        theme: p?.theme in BOARD_THEMES ? p.theme : "classic",
+        sound: p?.sound !== false,
+        evalBar: p?.evalBar !== false,
+      };
+    }
   } catch {}
-  fetch("/api/chess/leaderboard", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ rating: s.rating, peak: s.peak, wins, losses, draws }),
-  }).catch(() => null);
+  return { theme: "classic", sound: true, evalBar: true };
+}
+
+function savePrefs(p: { theme: BoardThemeId; sound: boolean; evalBar: boolean }) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(p));
+  } catch {}
+}
+
+let sfxCtx: AudioContext | null = null;
+function playSfx(kind: "move" | "cap" | "check" | "over" | "good" | "bad", enabled: boolean) {
+  if (!enabled) return;
+  try {
+    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    if (!sfxCtx) sfxCtx = new Ctx();
+    if (sfxCtx.state === "suspended") void sfxCtx.resume();
+    const now = sfxCtx.currentTime;
+    const tone = (freq: number, dur: number, type: OscillatorType, gain = 0.08, delay = 0) => {
+      if (!sfxCtx) return;
+      const o = sfxCtx.createOscillator();
+      const g = sfxCtx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(freq, now + delay);
+      g.gain.setValueAtTime(gain, now + delay);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      o.connect(g);
+      g.connect(sfxCtx.destination);
+      o.start(now + delay);
+      o.stop(now + delay + dur);
+    };
+    if (kind === "move") tone(240, 0.06, "triangle", 0.08);
+    else if (kind === "cap") { tone(160, 0.09, "sawtooth", 0.07); tone(95, 0.08, "triangle", 0.08, 0.02); }
+    else if (kind === "check") { tone(520, 0.09, "sine", 0.09); tone(660, 0.12, "sine", 0.07, 0.07); }
+    else if (kind === "good") { tone(523, 0.09, "sine", 0.08); tone(659, 0.14, "sine", 0.08, 0.08); }
+    else if (kind === "bad") tone(180, 0.14, "sawtooth", 0.06);
+    else if (kind === "over") { tone(440, 0.12, "triangle", 0.08); tone(554, 0.14, "triangle", 0.08, 0.1); tone(659, 0.22, "triangle", 0.08, 0.2); }
+  } catch {}
 }
 
 function toast(type: "info" | "error" | "success", msg: string) {
@@ -131,6 +178,23 @@ function saveStats(s: Stats) {
   } catch {}
 }
 
+function submitBoard() {
+  const s = loadStats();
+  const wins = s.games.filter((g) => g.result === "win").length;
+  const losses = s.games.filter((g) => g.result === "loss").length;
+  const draws = s.games.filter((g) => g.result === "draw").length;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  try {
+    const tok = localStorage.getItem("auth_token");
+    if (tok) headers.Authorization = "Bearer " + tok;
+  } catch {}
+  fetch("/api/chess/leaderboard", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ rating: s.rating, peak: s.peak, wins, losses, draws }),
+  }).catch(() => null);
+}
+
 function recordGame(rec: GameRec): number {
   const s = loadStats();
   const score = rec.result === "win" ? 1 : rec.result === "draw" ? 0.5 : 0;
@@ -139,8 +203,9 @@ function recordGame(rec: GameRec): number {
   const delta = Math.round(k * (score - expected));
   s.rating = Math.max(100, s.rating + delta);
   s.peak = Math.max(s.peak, s.rating);
-  s.games = [rec, ...s.games].slice(0, 200);
+  s.games = [{ ...rec, ratingAfter: s.rating }, ...s.games].slice(0, 200);
   saveStats(s);
+  submitBoard();
   return delta;
 }
 
@@ -153,123 +218,152 @@ function post(url: string, body: Record<string, unknown>) {
 }
 
 const CSS = `
-.cx-root{position:fixed;inset:0;z-index:10060;display:flex;background:#262522;color:#fff;font-family:inherit;--cxb:min(calc(100vh - 150px),calc(100vw - 690px),760px)}
-.cx-side{width:210px;flex-shrink:0;background:#211f1c;display:flex;flex-direction:column;padding:10px 8px;gap:4px;overflow-y:auto}
-.cx-logo{display:flex;align-items:center;gap:10px;font-weight:800;font-size:22px;padding:10px 10px 16px}
-.cx-logo i{color:#5fd04a;font-size:26px}
-.cx-nav{display:flex;align-items:center;gap:12px;padding:13px 14px;border-radius:8px;background:transparent;border:none;color:#c3c2c1;font-size:16px;font-weight:700;cursor:pointer;text-align:left;font-family:inherit}
-.cx-nav i{width:24px;text-align:center;font-size:19px}
-.cx-nav:hover{background:#2b2926;color:#fff}
-.cx-nav.on{background:#302e2b;color:#fff;box-shadow:inset 3px 0 0 #5fd04a}
-.cx-spacer{flex:1}
-.cx-main{flex:1;min-width:0;overflow:auto;padding:18px;position:relative}
-.cx-h1{font-size:26px;font-weight:800;margin:0 0 4px}
-.cx-sub{color:#989795;font-size:14px;margin:0 0 16px}
-.cx-btn{background:#5fd04a;color:#fff;border:none;border-bottom:4px solid #45753c;border-radius:10px;padding:14px 20px;font-size:19px;font-weight:800;cursor:pointer;font-family:inherit}
-.cx-btn:hover{filter:brightness(1.08)}
-.cx-btn:active{transform:translateY(2px);border-bottom-width:2px}
-.cx-btn.sec{background:#45423e;border-bottom-color:#33312e}
-.cx-btn.red{background:#c0392b;border-bottom-color:#8b2a20}
-.cx-btn.sm{padding:8px 12px;font-size:14px;border-bottom-width:3px;border-radius:8px}
-.cx-btn:disabled{opacity:.5;cursor:not-allowed}
-.cx-game{display:flex;gap:18px;justify-content:center;align-items:flex-start;flex-wrap:wrap}
-.cx-boardcol{display:flex;flex-direction:column;gap:6px;width:var(--cxb)}
-.cx-board{width:var(--cxb);height:var(--cxb);container-type:size;position:relative;display:grid;grid-template-columns:repeat(8,1fr);grid-template-rows:repeat(8,1fr);border-radius:4px;overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:none;box-shadow:0 6px 24px rgba(0,0,0,.45)}
-.cx-sq{position:relative;display:flex;align-items:center;justify-content:center}
-.cx-l{background:#eeeed2}.cx-d{background:#769656}
-.cx-ov{position:absolute;inset:0;pointer-events:none}
-.cx-last{background:rgba(255,235,60,.45)}
-.cx-sel{background:rgba(255,255,0,.5)}
-.cx-chk{background:radial-gradient(circle,rgba(255,0,0,.9) 0%,rgba(231,0,0,.55) 40%,rgba(169,0,0,0) 75%)}
-.cx-hintsq{background:rgba(60,160,255,.55)}
-.cx-mark{background:rgba(129,182,76,.6);box-shadow:inset 0 0 0 3px #b9e27a;animation:cxpulse 1.3s ease-in-out infinite}
-@keyframes cxpulse{50%{opacity:.55}}
-.cx-dot::after{content:"";position:absolute;left:50%;top:50%;width:32%;height:32%;transform:translate(-50%,-50%);border-radius:50%;background:rgba(0,0,0,.2)}
-.cx-ring::after{content:"";position:absolute;inset:0;border-radius:50%;box-shadow:inset 0 0 0 .9cqw rgba(0,0,0,.22)}
-.cx-piece{position:relative;font-size:10.4cqw;line-height:1;z-index:2;cursor:default;font-family:"Segoe UI Symbol","Noto Sans Symbols 2","DejaVu Sans","Arial Unicode MS",sans-serif}
-.cx-piece.w{color:#fff;text-shadow:0 0 1px #000,0 0 1px #000,0 0 2px #000,0 1px 3px rgba(0,0,0,.6)}
-.cx-piece.b{color:#1d1d1d;text-shadow:0 0 1px rgba(255,255,255,.55),0 1px 2px rgba(0,0,0,.35)}
-.cx-piece.mine{cursor:grab}
-.cx-coord{position:absolute;font-size:1.9cqw;font-weight:800;pointer-events:none;z-index:3}
-.cx-coord.r{left:3%;top:2%}.cx-coord.f{right:4%;bottom:1%}
-.cx-l .cx-coord{color:#769656}.cx-d .cx-coord{color:#eeeed2}
-.cx-ghost{position:fixed;pointer-events:none;z-index:10100;transform:translate(-50%,-55%);line-height:1}
-.cx-promo{position:absolute;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:20}
-.cx-promo-card{background:#fff;border-radius:10px;padding:10px;display:flex;gap:6px}
-.cx-promo-btn{width:13cqw;height:13cqw;border:none;border-radius:8px;background:#eeeed2;cursor:pointer;font-size:10cqw;line-height:1;color:#1d1d1d}
-.cx-promo-btn:hover{background:#b9d88a}
-.cx-pbar{display:flex;align-items:center;gap:10px;height:42px}
-.cx-av{width:36px;height:36px;border-radius:6px;background:#3d3a37;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0}
-.cx-pname{font-weight:800;font-size:15px;line-height:1.1}
-.cx-prat{color:#989795;font-weight:600;font-size:13px}
-.cx-cap{font-size:15px;color:#c3c2c1;letter-spacing:-2px;min-height:18px}
-.cx-clock{margin-left:auto;background:#3d3a37;padding:6px 12px;border-radius:5px;font-weight:800;font-variant-numeric:tabular-nums;font-size:19px;min-width:78px;text-align:center}
-.cx-clock.on{background:#fff;color:#262522}.cx-clock.low{color:#e74c3c}
-.cx-panel{width:340px;max-width:100%;background:#21201d;border-radius:10px;display:flex;flex-direction:column;overflow:hidden;height:calc(var(--cxb) + 90px)}
-.cx-phead{padding:12px 14px;font-weight:800;border-bottom:1px solid #33312e;display:flex;align-items:center;gap:10px}
-.cx-moves{flex:1;overflow-y:auto;padding:6px 8px;font-size:15px;font-weight:700}
-.cx-mrow{display:grid;grid-template-columns:34px 1fr 1fr;padding:3px 4px;border-radius:4px}
-.cx-mrow:nth-child(odd){background:rgba(255,255,255,.03)}
-.cx-mn{color:#767574}.cx-mv.cur{background:#4b4845;border-radius:4px;padding:0 4px}
-.cx-pfoot{padding:10px;border-top:1px solid #33312e;display:flex;gap:8px;flex-wrap:wrap}
-.cx-status{padding:8px 14px;font-size:14px;color:#c3c2c1;border-top:1px solid #33312e;min-height:18px}
-.cx-over{padding:16px;text-align:center;background:#2b2926;border-top:1px solid #33312e}
-.cx-over h3{margin:0 0 4px;font-size:22px}
-.cx-banner{background:#3a3733;border-left:4px solid #5fd04a;padding:10px 14px;border-radius:8px;margin:0 0 12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.cx-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
-.cx-card{background:#2b2926;border-radius:10px;padding:16px;cursor:pointer;border:2px solid transparent;text-align:left;color:#fff;font-family:inherit}
-.cx-card:hover{background:#33312e}
-.cx-card.on{border-color:#5fd04a}
-.cx-card .big{font-size:34px}
-.cx-card b{font-size:17px}
-.cx-card p{margin:6px 0 0;color:#989795;font-size:13px}
-.cx-pill{display:inline-block;background:#3d3a37;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:800;color:#c3c2c1;margin-left:6px}
-.cx-pill.g{background:#3f5f2a;color:#cdeaa8}
-.cx-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-.cx-tc{background:#3d3a37;border:2px solid transparent;color:#fff;border-radius:10px;padding:12px 18px;font-weight:800;font-size:17px;cursor:pointer;font-family:inherit}
-.cx-tc small{display:block;color:#989795;font-size:11px;font-weight:700}
-.cx-tc.on{border-color:#5fd04a;background:#33402a}
-.cx-input{background:#1c1b19;border:1px solid #45423e;color:#fff;border-radius:8px;padding:10px 12px;font-size:15px;font-family:inherit;min-width:200px}
-.cx-spin{width:22px;height:22px;border:3px solid #45423e;border-top-color:#5fd04a;border-radius:50%;animation:cxspin 0.9s linear infinite}
-@keyframes cxspin{to{transform:rotate(360deg)}}
-.cx-stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:18px}
-.cx-stat{background:#2b2926;border-radius:10px;padding:14px}
-.cx-stat .n{font-size:30px;font-weight:800}.cx-stat .l{color:#989795;font-size:13px;font-weight:700}
-.cx-table{width:100%;border-collapse:collapse;font-size:14px}
-.cx-table td,.cx-table th{padding:8px 10px;text-align:left;border-bottom:1px solid #33312e}
-.cx-table th{color:#989795;font-size:12px;text-transform:uppercase}
-.cx-win{color:#5fd04a;font-weight:800}.cx-loss{color:#e74c3c;font-weight:800}.cx-draw{color:#c3c2c1;font-weight:800}
-.cx-lesson{display:flex;gap:18px;justify-content:center;align-items:flex-start;flex-wrap:wrap}
-.cx-lbox{width:340px;max-width:100%;background:#2b2926;border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:12px}
-.cx-lbox .t{font-size:16px;line-height:1.5}
-.cx-prog{height:8px;background:#3d3a37;border-radius:6px;overflow:hidden}
-.cx-prog>div{height:100%;background:#5fd04a;transition:width .3s}
-.cx-good{color:#a5d86b;font-weight:800}.cx-bad{color:#ff8b7a;font-weight:800}
-.cx-root{flex-direction:column;background:radial-gradient(ellipse at 18% 28%,rgba(124,72,210,.5),transparent 55%),radial-gradient(ellipse at 82% 72%,rgba(40,96,214,.45),transparent 55%),radial-gradient(ellipse at 50% 105%,rgba(210,60,160,.28),transparent 60%),#05060f;--cxb:min(calc(100vh - 230px),calc(100vw - 420px),760px);font-family:"Lexend",system-ui,sans-serif}
+.cx-root{position:fixed;inset:0;z-index:10060;display:flex;flex-direction:column;color:#eef0ff;font-family:"Lexend",system-ui,sans-serif;background:radial-gradient(ellipse at 18% 24%,rgba(124,72,210,.46),transparent 55%),radial-gradient(ellipse at 84% 72%,rgba(40,96,214,.42),transparent 55%),radial-gradient(ellipse at 50% 105%,rgba(210,60,160,.26),transparent 60%),#05060f;--cxb:min(calc(100vh - 235px),calc(100vw - 440px),720px);--cxl:#eeeed2;--cxd:#769656}
 .cx-stars{position:absolute;inset:0;z-index:0}
-.cx-main{position:relative;z-index:1;padding:18px 18px 96px;flex:1}
-.cx-panel,.cx-lbox,.cx-card,.cx-stat,.cx-banner{background:rgba(12,14,34,.62)!important;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.08)}
-.cx-tc,.cx-input,.cx-av,.cx-clock{background:rgba(255,255,255,.07)}
-.cx-over{background:rgba(255,255,255,.04)}
-.cx-dock{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:5;display:flex;gap:4px;padding:6px;border-radius:14px;background:rgba(14,16,28,.72);border:1px solid rgba(255,255,255,.1);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
-.cx-dbtn{width:42px;height:38px;border:none;border-radius:9px;background:transparent;color:#9aa0b8;font-size:16px;cursor:pointer}
-.cx-dbtn:hover{background:rgba(255,255,255,.08);color:#fff}
-.cx-dbtn.on{background:rgba(95,208,74,.16);color:#5fd04a}
-.cx-home{min-height:calc(100vh - 140px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;text-align:center}
-.cx-word{font-size:clamp(52px,10vw,104px);font-weight:300;letter-spacing:-.03em;line-height:1;margin:0;color:#e9ecff;text-shadow:0 0 40px rgba(140,110,255,.5)}
-.cx-word b{font-weight:500;color:#5fd04a;text-shadow:0 0 34px rgba(95,208,74,.55)}
-.cx-tag{color:#9aa0b8;font-size:15px;margin:-10px 0 0}
+.cx-topbar{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;padding:12px 22px 6px;max-width:1160px;width:100%;margin:0 auto;box-sizing:border-box}
+.cx-brand-sm{font-size:21px;font-weight:300;letter-spacing:-.02em;cursor:pointer;color:#e9ecff;background:none;border:none;font-family:inherit;padding:0;display:flex;align-items:center;gap:8px}
+.cx-brand-sm b{font-weight:600;color:#5fd04a;text-shadow:0 0 18px rgba(95,208,74,.45)}
+.cx-topmeta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cx-chip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;background:rgba(16,18,36,.68);border:1px solid rgba(255,255,255,.1);font-size:12.5px;color:#cbd5f5;backdrop-filter:blur(10px)}
+.cx-chip b{color:#fff}
+.cx-chip i{color:#5fd04a}
+.cx-main{position:relative;z-index:1;flex:1;min-height:0;overflow:auto;padding:10px 22px 96px}
+.cx-wrap{max-width:1120px;margin:0 auto}
+.cx-pagehead{margin-bottom:20px}
+.cx-h1{font-size:32px;font-weight:300;letter-spacing:-.02em;margin:0 0 6px;color:#f3f5ff}
+.cx-h1 b{font-weight:600;color:#5fd04a;text-shadow:0 0 22px rgba(95,208,74,.38)}
+.cx-sub{color:#9ca3c0;font-size:14px;margin:0}
+.cx-sec{font-size:12px;text-transform:uppercase;letter-spacing:.12em;color:#8e96b8;font-weight:700;margin:22px 0 10px;display:flex;align-items:center;gap:10px}
+.cx-sec::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,rgba(255,255,255,.12),transparent)}
+.cx-glass{background:rgba(13,15,34,.62);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.09);border-radius:16px}
+.cx-btn{background:linear-gradient(180deg,#6be054,#4db53a);color:#061405;border:none;border-radius:999px;padding:12px 24px;font-size:15px;font-weight:700;cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;gap:8px;box-shadow:0 6px 24px rgba(95,208,74,.3);transition:transform .12s,filter .12s}
+.cx-btn:hover{filter:brightness(1.08);transform:translateY(-1px)}
+.cx-btn:active{transform:translateY(1px)}
+.cx-btn.sec{background:rgba(255,255,255,.07);color:#e9ecff;border:1px solid rgba(255,255,255,.13);box-shadow:none}
+.cx-btn.sec:hover{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.22)}
+.cx-btn.red{background:rgba(239,68,68,.2);color:#fca5a5;border:1px solid rgba(239,68,68,.38);box-shadow:none}
+.cx-btn.sm{padding:7px 14px;font-size:13px}
+.cx-btn:disabled{opacity:.42;cursor:not-allowed;transform:none}
+.cx-home{min-height:calc(100vh - 130px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:24px;text-align:center}
+.cx-word{font-size:clamp(54px,10.5vw,108px);font-weight:300;letter-spacing:-.035em;line-height:1;margin:0;color:#eef1ff;text-shadow:0 0 42px rgba(140,110,255,.55)}
+.cx-word b{font-weight:500;color:#5fd04a;text-shadow:0 0 36px rgba(95,208,74,.58)}
+.cx-tag{color:#a1a8c7;font-size:15px;margin:-10px 0 2px;font-weight:400}
 .cx-pills{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
-.cx-pillbtn{display:flex;align-items:center;gap:8px;padding:10px 20px;border-radius:999px;background:rgba(20,24,30,.55);border:1px solid rgba(255,255,255,.12);color:#e9ecff;font-size:15px;font-weight:500;cursor:pointer;font-family:inherit;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
-.cx-pillbtn:hover{background:rgba(95,208,74,.18);border-color:rgba(95,208,74,.5)}
-.cx-pillbtn i{color:#5fd04a;font-size:13px}
+.cx-pillbtn{display:flex;align-items:center;gap:9px;padding:11px 22px;border-radius:999px;background:rgba(16,20,34,.62);border:1px solid rgba(255,255,255,.13);color:#eef1ff;font-size:15px;font-weight:500;cursor:pointer;font-family:inherit;backdrop-filter:blur(10px);transition:all .16s}
+.cx-pillbtn:hover{background:rgba(95,208,74,.18);border-color:rgba(95,208,74,.55);transform:translateY(-2px);box-shadow:0 8px 24px rgba(95,208,74,.18)}
+.cx-pillbtn i{color:#5fd04a;font-size:14px}
+.cx-home-mini{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:8px}
+.cx-dock{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:10;display:flex;gap:4px;padding:6px;border-radius:16px;background:rgba(12,14,26,.78);border:1px solid rgba(255,255,255,.12);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:0 12px 36px rgba(0,0,0,.5)}
+.cx-dbtn{width:44px;height:38px;border:none;border-radius:10px;background:transparent;color:#9aa2c2;font-size:16px;cursor:pointer;position:relative;transition:all .14s}
+.cx-dbtn:hover{background:rgba(255,255,255,.08);color:#fff}
+.cx-dbtn.on{background:rgba(95,208,74,.18);color:#5fd04a;box-shadow:inset 0 0 0 1px rgba(95,208,74,.38)}
+.cx-badge{position:absolute;top:4px;right:4px;min-width:15px;height:15px;padding:0 4px;border-radius:999px;background:#5fd04a;color:#051405;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center}
+.cx-banner{padding:12px 16px;border-radius:14px;background:rgba(16,22,40,.75);border:1px solid rgba(95,208,74,.4);display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;backdrop-filter:blur(10px)}
+.cx-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:12px}
+.cx-card{background:rgba(13,15,34,.62);border:1px solid rgba(255,255,255,.09);border-radius:16px;padding:16px;cursor:pointer;text-align:left;color:#fff;font-family:inherit;backdrop-filter:blur(12px);transition:all .16s;display:flex;flex-direction:column;gap:6px}
+.cx-card:hover{background:rgba(22,26,54,.75);border-color:rgba(255,255,255,.2);transform:translateY(-2px)}
+.cx-card.on{border-color:#5fd04a;background:rgba(20,38,32,.68);box-shadow:0 0 26px rgba(95,208,74,.18)}
+.cx-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.cx-card .big{font-size:32px;line-height:1}
+.cx-card b{font-size:16px;font-weight:600}
+.cx-card p{margin:0;color:#9ca3c0;font-size:12.5px;line-height:1.45}
+.cx-pill{display:inline-flex;align-items:center;gap:4px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.1);border-radius:999px;padding:2px 9px;font-size:11.5px;font-weight:700;color:#cbd5f5}
+.cx-pill.g{background:rgba(95,208,74,.18);border-color:rgba(95,208,74,.4);color:#9bf288}
+.cx-pill.p{background:rgba(168,85,247,.18);border-color:rgba(168,85,247,.38);color:#d8b4fe}
+.cx-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.cx-tc{background:rgba(16,19,40,.65);border:1px solid rgba(255,255,255,.11);color:#eef1ff;border-radius:14px;padding:12px 18px;font-weight:700;font-size:15px;cursor:pointer;font-family:inherit;backdrop-filter:blur(10px);transition:all .14s;display:inline-flex;flex-direction:column;align-items:flex-start;gap:2px}
+.cx-tc:hover{border-color:rgba(255,255,255,.25)}
+.cx-tc small{color:#9ca3c0;font-size:11px;font-weight:500}
+.cx-tc.on{border-color:#5fd04a;background:rgba(95,208,74,.16);box-shadow:0 0 18px rgba(95,208,74,.16)}
+.cx-input{background:rgba(8,10,22,.72);border:1px solid rgba(255,255,255,.14);color:#fff;border-radius:999px;padding:10px 16px;font-size:14px;font-family:inherit;min-width:210px;outline:none}
+.cx-input:focus{border-color:#5fd04a}
+.cx-spin{width:22px;height:22px;border:3px solid rgba(255,255,255,.15);border-top-color:#5fd04a;border-radius:50%;animation:cxspin .85s linear infinite}
+@keyframes cxspin{to{transform:rotate(360deg)}}
+.cx-game{display:flex;gap:16px;justify-content:center;align-items:flex-start;flex-wrap:wrap}
+.cx-boardrow{display:flex;gap:10px;align-items:stretch}
+.cx-eval{width:24px;height:var(--cxb);border-radius:6px;overflow:hidden;background:#1a1c28;border:1px solid rgba(255,255,255,.12);position:relative;display:flex;flex-direction:column;justify-content:flex-end;flex-shrink:0}
+.cx-eval-fill{width:100%;background:linear-gradient(180deg,#f6f8ff,#d8e0f5);transition:height .35s ease}
+.cx-eval-lbl{position:absolute;left:0;right:0;text-align:center;font-size:9px;font-weight:800;pointer-events:none;padding:2px 0}
+.cx-boardcol{display:flex;flex-direction:column;gap:8px;width:var(--cxb)}
+.cx-board{width:var(--cxb);height:var(--cxb);container-type:size;position:relative;display:grid;grid-template-columns:repeat(8,1fr);grid-template-rows:repeat(8,1fr);border-radius:10px;overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:none;box-shadow:0 16px 48px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.12)}
+.cx-sq{position:relative;display:flex;align-items:center;justify-content:center}
+.cx-l{background:var(--cxl)}.cx-d{background:var(--cxd)}
+.cx-ov{position:absolute;inset:0;pointer-events:none}
+.cx-last{background:rgba(255,235,60,.42)}
+.cx-sel{background:rgba(95,208,74,.48)}
+.cx-chk{background:radial-gradient(circle,rgba(255,30,30,.92) 0%,rgba(231,0,0,.55) 42%,rgba(169,0,0,0) 76%)}
+.cx-hintsq{background:rgba(56,189,248,.55)}
+.cx-mark{background:rgba(95,208,74,.55);box-shadow:inset 0 0 0 3px #b9f59d;animation:cxpulse 1.3s ease-in-out infinite}
+.cx-picked{background:rgba(168,85,247,.55);box-shadow:inset 0 0 0 3px #e9d5ff}
+.cx-pick-ok{background:rgba(95,208,74,.62);box-shadow:inset 0 0 0 3px #bbf7d0}
+.cx-pick-bad{background:rgba(239,68,68,.58);box-shadow:inset 0 0 0 3px #fecaca}
+@keyframes cxpulse{50%{opacity:.5}}
+.cx-dot::after{content:"";position:absolute;left:50%;top:50%;width:30%;height:30%;transform:translate(-50%,-50%);border-radius:50%;background:rgba(0,0,0,.22)}
+.cx-ring::after{content:"";position:absolute;inset:0;border-radius:50%;box-shadow:inset 0 0 0 .95cqw rgba(0,0,0,.24)}
+.cx-piece{position:relative;font-size:10.4cqw;line-height:1;z-index:2;cursor:default;font-family:"Segoe UI Symbol","Noto Sans Symbols 2","DejaVu Sans","Arial Unicode MS",sans-serif}
+.cx-piece.w{color:#fff;text-shadow:0 0 1px #000,0 0 2px #000,0 2px 4px rgba(0,0,0,.6)}
+.cx-piece.b{color:#15161f;text-shadow:0 0 1px rgba(255,255,255,.55),0 1px 2px rgba(0,0,0,.35)}
+.cx-piece.mine{cursor:grab}
+.cx-coord{position:absolute;font-size:1.85cqw;font-weight:800;pointer-events:none;z-index:3}
+.cx-coord.r{left:3%;top:2%}.cx-coord.f{right:4%;bottom:1%}
+.cx-l .cx-coord{color:var(--cxd)}.cx-d .cx-coord{color:var(--cxl)}
+.cx-ghost{position:fixed;pointer-events:none;z-index:10100;transform:translate(-50%,-55%);line-height:1}
+.cx-promo{position:absolute;inset:0;background:rgba(5,6,15,.65);display:flex;align-items:center;justify-content:center;z-index:20;backdrop-filter:blur(4px)}
+.cx-promo-card{background:rgba(16,18,38,.95);border:1px solid rgba(255,255,255,.18);border-radius:14px;padding:10px;display:flex;gap:8px}
+.cx-promo-btn{width:13cqw;height:13cqw;border:none;border-radius:10px;background:#eef1ff;cursor:pointer;font-size:10cqw;line-height:1;color:#15161f}
+.cx-promo-btn:hover{background:#8ef07a}
+.cx-pbar{display:flex;align-items:center;gap:10px;padding:6px 10px;border-radius:12px;background:rgba(13,15,34,.58);border:1px solid rgba(255,255,255,.08);backdrop-filter:blur(10px)}
+.cx-av{width:34px;height:34px;border-radius:9px;background:rgba(255,255,255,.08);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0}
+.cx-pname{font-weight:700;font-size:14px;line-height:1.15}
+.cx-prat{color:#9ca3c0;font-weight:500;font-size:12.5px}
+.cx-cap{font-size:14px;color:#cbd5f5;letter-spacing:-2px;min-height:16px}
+.cx-clock{margin-left:auto;background:rgba(255,255,255,.07);padding:5px 12px;border-radius:8px;font-weight:800;font-variant-numeric:tabular-nums;font-size:18px;min-width:74px;text-align:center}
+.cx-clock.on{background:#eef1ff;color:#0b0e1a}.cx-clock.low{color:#f87171}
+.cx-panel{width:350px;max-width:100%;background:rgba(13,15,34,.66);border:1px solid rgba(255,255,255,.1);border-radius:16px;display:flex;flex-direction:column;overflow:hidden;height:calc(var(--cxb) + 106px);backdrop-filter:blur(12px)}
+.cx-phead{padding:12px 14px;font-weight:700;border-bottom:1px solid rgba(255,255,255,.08);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cx-scrubber{display:flex;gap:4px;padding:6px 10px;border-bottom:1px solid rgba(255,255,255,.07);background:rgba(0,0,0,.18)}
+.cx-scrubber button{flex:1;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08);color:#d7dcf5;border-radius:7px;padding:5px;cursor:pointer;font-size:12px;font-family:inherit}
+.cx-scrubber button:hover:not(:disabled){background:rgba(95,208,74,.18);border-color:rgba(95,208,74,.4)}
+.cx-scrubber button:disabled{opacity:.35;cursor:default}
+.cx-moves{flex:1;overflow-y:auto;padding:8px 10px;font-size:14px;font-weight:600}
+.cx-mrow{display:grid;grid-template-columns:34px 1fr 1fr;padding:3px 4px;border-radius:6px}
+.cx-mrow:nth-child(odd){background:rgba(255,255,255,.03)}
+.cx-mn{color:#7c83a6}
+.cx-mv{cursor:pointer;padding:1px 6px;border-radius:5px;background:none;border:none;color:#eef1ff;text-align:left;font:inherit}
+.cx-mv:hover{background:rgba(255,255,255,.08)}
+.cx-mv.cur{background:rgba(95,208,74,.25);color:#b9f59d}
+.cx-pfoot{padding:10px;border-top:1px solid rgba(255,255,255,.08);display:flex;gap:6px;flex-wrap:wrap}
+.cx-status{padding:8px 14px;font-size:13px;color:#cbd5f5;border-top:1px solid rgba(255,255,255,.08);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.cx-over{padding:16px;text-align:center;background:rgba(95,208,74,.08);border-top:1px solid rgba(95,208,74,.28)}
+.cx-over h3{margin:0 0 4px;font-size:21px}
+.cx-stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+.cx-stat{background:rgba(13,15,34,.62);border:1px solid rgba(255,255,255,.09);border-radius:14px;padding:15px;backdrop-filter:blur(12px)}
+.cx-stat .n{font-size:28px;font-weight:700;color:#fff}.cx-stat .l{color:#9ca3c0;font-size:12.5px;font-weight:500;margin-top:2px}
+.cx-bar{height:10px;border-radius:999px;overflow:hidden;display:flex;background:rgba(255,255,255,.08);margin-top:10px}
+.cx-table-wrap{background:rgba(13,15,34,.62);border:1px solid rgba(255,255,255,.09);border-radius:16px;overflow:hidden;backdrop-filter:blur(12px)}
+.cx-table{width:100%;border-collapse:collapse;font-size:13.5px}
+.cx-table td,.cx-table th{padding:10px 14px;text-align:left;border-bottom:1px solid rgba(255,255,255,.07)}
+.cx-table th{color:#9ca3c0;font-size:11px;text-transform:uppercase;letter-spacing:.08em;background:rgba(255,255,255,.03)}
+.cx-table tr:last-child td{border-bottom:none}
+.cx-win{color:#5fd04a;font-weight:700}.cx-loss{color:#f87171;font-weight:700}.cx-draw{color:#cbd5f5;font-weight:700}
 .cx-lb-me{background:rgba(95,208,74,.14)}
+.cx-podium{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:16px}
+.cx-pod{background:rgba(13,15,34,.68);border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:16px;text-align:center;backdrop-filter:blur(12px)}
+.cx-pod.first{border-color:rgba(250,204,21,.55);box-shadow:0 0 28px rgba(250,204,21,.16)}
+.cx-lesson{display:flex;gap:18px;justify-content:center;align-items:flex-start;flex-wrap:wrap}
+.cx-lbox{width:380px;max-width:100%;background:rgba(13,15,34,.68);border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:14px;backdrop-filter:blur(12px)}
+.cx-lbox .t{font-size:15px;line-height:1.6;color:#e5e8fa}
+.cx-prog{height:8px;background:rgba(255,255,255,.1);border-radius:999px;overflow:hidden}
+.cx-prog>div{height:100%;background:linear-gradient(90deg,#5fd04a,#9ef08a);transition:width .3s}
+.cx-quiz-opt{width:100%;text-align:left;padding:11px 14px;border-radius:12px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);color:#eef1ff;font-size:14px;font-family:inherit;cursor:pointer;transition:all .14s}
+.cx-quiz-opt:hover:not(:disabled){background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.24)}
+.cx-quiz-opt.ok{background:rgba(95,208,74,.2);border-color:#5fd04a;color:#bbf7d0}
+.cx-quiz-opt.bad{background:rgba(239,68,68,.2);border-color:#f87171;color:#fecaca}
+.cx-good{color:#9bf288;font-weight:700;font-size:14px}.cx-bad{color:#fca5a5;font-weight:700;font-size:14px}
 @media (max-width:900px){
-.cx-root{--cxb:min(calc(100vw - 20px),calc(100vh - 420px))}
-.cx-side{width:100%;flex-direction:row;overflow-x:auto;padding:6px;gap:2px}
-.cx-logo{display:none}.cx-spacer{display:none}
-.cx-nav{padding:9px 12px;font-size:13px;white-space:nowrap}.cx-nav i{font-size:15px;width:auto}
-.cx-main{padding:10px}.cx-panel{height:260px;width:var(--cxb)}
+.cx-root{--cxb:min(calc(100vw - 50px),calc(100vh - 420px))}
+.cx-main{padding:10px 10px 90px}
+.cx-panel{height:310px;width:calc(var(--cxb) + 34px)}
 .cx-lbox{width:var(--cxb)}
 }
 `;
@@ -283,6 +377,10 @@ interface BoardProps {
   lastMove?: { from: number; to: number } | null;
   hint?: { from: number; to: number } | null;
   marks?: number[];
+  pickMode?: boolean;
+  picked?: number[];
+  pickFeedback?: { ok: number[]; bad: number[] } | null;
+  onPickToggle?: (sq: number) => void;
   autoQueen?: boolean;
   disabled?: boolean;
   onMove: (m: Move) => void;
@@ -303,7 +401,7 @@ function Board(p: BoardProps) {
     setDrag(null);
   }, [p.pos]);
 
-  const canMove = !p.disabled && p.playAs !== null && p.playAs === p.pos.turn;
+  const canMove = !p.pickMode && !p.disabled && p.playAs !== null && p.playAs === p.pos.turn;
   const targets = useMemo(() => (sel == null ? [] : legal.filter((m) => m.from === sel)), [sel, legal]);
   const checkSq = inCheck(p.pos) ? kingSquare(p.pos.board, p.pos.turn) : -1;
 
@@ -361,6 +459,10 @@ function Board(p: BoardProps) {
   }, [dragging, legal, p.orientation, p.autoQueen, p.onMove]);
 
   const onDown = (e: PointerEvent, sq: number) => {
+    if (p.pickMode && p.onPickToggle && !p.disabled) {
+      p.onPickToggle(sq);
+      return;
+    }
     if (!canMove) return;
     if (promo) {
       setPromo(null);
@@ -393,10 +495,14 @@ function Board(p: BoardProps) {
     const last = p.lastMove && (p.lastMove.from === sq || p.lastMove.to === sq);
     const isHint = p.hint && (p.hint.from === sq || p.hint.to === sq);
     const dragHidden = drag && drag.moved && drag.sq === sq;
+    const isPicked = p.picked && p.picked.includes(sq);
+    const pickOk = p.pickFeedback && p.pickFeedback.ok.includes(sq);
+    const pickBad = p.pickFeedback && p.pickFeedback.bad.includes(sq);
     cells.push(
       <div
         key={sq}
         class={`cx-sq ${light ? "cx-l" : "cx-d"}`}
+        style={p.pickMode && !p.disabled ? { cursor: "pointer" } : undefined}
         onPointerDown={(e) => onDown(e as unknown as PointerEvent, sq)}
       >
         {last && <div class="cx-ov cx-last" />}
@@ -404,6 +510,9 @@ function Board(p: BoardProps) {
         {sel === sq && <div class="cx-ov cx-sel" />}
         {checkSq === sq && <div class="cx-ov cx-chk" />}
         {p.marks && p.marks.includes(sq) && <div class="cx-ov cx-mark" />}
+        {isPicked && !pickOk && !pickBad && <div class="cx-ov cx-picked" />}
+        {pickOk && <div class="cx-ov cx-pick-ok" />}
+        {pickBad && <div class="cx-ov cx-pick-bad" />}
         {isTarget && <div class={`cx-ov ${piece || isTarget.ep ? "cx-ring" : "cx-dot"}`} />}
         {col === 0 && <span class="cx-coord r">{8 - r}</span>}
         {row === 7 && <span class="cx-coord f">{"abcdefgh"[f]}</span>}
@@ -458,7 +567,10 @@ function Board(p: BoardProps) {
 
 function materialInfo(board: string[]) {
   const start: Record<string, number> = { p: 8, n: 2, b: 2, r: 2, q: 1 };
-  const cnt = { w: { p: 0, n: 0, b: 0, r: 0, q: 0 } as Record<string, number>, b: { p: 0, n: 0, b: 0, r: 0, q: 0 } as Record<string, number> };
+  const cnt = {
+    w: { p: 0, n: 0, b: 0, r: 0, q: 0 } as Record<string, number>,
+    b: { p: 0, n: 0, b: 0, r: 0, q: 0 } as Record<string, number>,
+  };
   let wv = 0;
   let bv = 0;
   for (const pc of board) {
@@ -487,15 +599,26 @@ function fmtClock(ms: number): string {
   return `${m}:${String(sec).padStart(2, "0")}`;
 }
 
-function replay(moves: MoveRec[]) {
+function replayUpTo(moves: MoveRec[], count: number) {
   let pos = startPosition();
   const keys = [positionKey(pos)];
-  for (const r of moves) {
-    pos = makeMove(pos, r.m);
+  const n = Math.max(0, Math.min(moves.length, count));
+  for (let i = 0; i < n; i++) {
+    pos = makeMove(pos, moves[i].m);
     keys.push(positionKey(pos));
   }
-  const lastRec = moves[moves.length - 1];
+  const lastRec = n > 0 ? moves[n - 1] : null;
   return { pos, keys, last: lastRec ? { from: lastRec.m.from, to: lastRec.m.to } : null };
+}
+
+function toPGN(moves: MoveRec[], white: string, black: string, result: string): string {
+  const hdr = `[Event "CookieChess"]\n[White "${white}"]\n[Black "${black}"]\n[Result "${result}"]\n\n`;
+  const parts: string[] = [];
+  for (let i = 0; i < moves.length; i += 2) {
+    const n = i / 2 + 1;
+    parts.push(moves[i + 1] ? `${n}. ${moves[i].san} ${moves[i + 1].san}` : `${n}. ${moves[i].san}`);
+  }
+  return hdr + parts.join(" ") + " " + result;
 }
 
 interface GameState {
@@ -506,7 +629,25 @@ interface GameState {
   last: { from: number; to: number } | null;
 }
 
-function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
+function GameView({
+  cfg,
+  soundOn,
+  evalBarOn,
+  onToggleSound,
+  onToggleEval,
+  boardTheme,
+  onChangeTheme,
+  onExit,
+}: {
+  cfg: GameCfg;
+  soundOn: boolean;
+  evalBarOn: boolean;
+  onToggleSound: () => void;
+  onToggleEval: () => void;
+  boardTheme: BoardThemeId;
+  onChangeTheme: (t: BoardThemeId) => void;
+  onExit: () => void;
+}) {
   const online = cfg.mode === "online";
   const [baseMin, incSec] = (cfg.tc || "5+0").split("+").map((x) => parseInt(x, 10) || 0);
   const baseMs = baseMin * 60000;
@@ -518,6 +659,7 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
   });
   const gRef = useRef(g);
   gRef.current = g;
+  const [viewPly, setViewPly] = useState<number | null>(null);
   const [flipped, setFlipped] = useState(false);
   const [thinking, setThinking] = useState(false);
   const [hint, setHint] = useState<{ from: number; to: number } | null>(null);
@@ -558,6 +700,7 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
       if (recordedRef.current) return;
       recordedRef.current = true;
       setThinking(false);
+      playSfx("over", soundOn);
       const result: GameRec["result"] = winner === "draw" ? "draw" : winner === myColor ? "win" : "loss";
       if (gRef.current.moves.length >= 2 || result !== "draw") {
         const d = recordGame({
@@ -571,10 +714,9 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
           reason,
         });
         setDelta(d);
-        submitBoard();
       }
     },
-    [cfg.mode, myColor, oppName, oppRating],
+    [cfg.mode, myColor, oppName, oppRating, soundOn],
   );
 
   const applyMove = useCallback(
@@ -582,6 +724,7 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
       const cur = gRef.current;
       if (cur.result) return;
       const mover = cur.pos.turn;
+      const isCap = Boolean(cur.pos.board[m.to] || m.ep);
       const san = moveToSAN(cur.pos, m);
       const np = makeMove(cur.pos, m);
       const keys = [...cur.keys, positionKey(np)];
@@ -595,27 +738,34 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
       };
       gRef.current = next;
       setG(next);
+      setViewPly(null);
       setHint(null);
+      if (st.over) {
+        finish(st.result as Color | "draw", st.reason || "");
+      } else if (inCheck(np)) {
+        playSfx("check", soundOn);
+      } else {
+        playSfx(isCap ? "cap" : "move", soundOn);
+      }
       if (online && cur.moves.length >= 2) {
         const c = { ...clocksRef.current, [mover]: clocksRef.current[mover] + incMs };
         clocksRef.current = c;
         setClocks(c);
       }
-      if (st.over) finish(st.result as Color | "draw", st.reason || "");
     },
-    [online, incMs, finish],
+    [online, incMs, finish, soundOn],
   );
 
   const onPlayerMove = useCallback(
     (m: Move) => {
       const cur = gRef.current;
-      if (cur.result || cur.pos.turn !== myColor) return;
+      if (cur.result || cur.pos.turn !== myColor || viewPly !== null) return;
       applyMove(m);
       if (online) {
         sendSignal("move", { from: m.from, to: m.to, promo: m.promo, clocks: clocksRef.current });
       }
     },
-    [applyMove, online, myColor, sendSignal],
+    [applyMove, online, myColor, sendSignal, viewPly],
   );
 
   // Bot replies
@@ -631,7 +781,7 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
       const m = chooseBotMove(cur.pos, cfg.bot as BotLevel);
       setThinking(false);
       if (m) applyMove(m);
-    }, 350 + Math.random() * 450);
+    }, 320 + Math.random() * 420);
     return () => {
       window.clearTimeout(id);
       setThinking(false);
@@ -706,8 +856,25 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
 
   useEffect(() => {
     const el = movesRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [g.moves.length]);
+    if (el && viewPly === null) el.scrollTop = el.scrollHeight;
+  }, [g.moves.length, viewPly]);
+
+  const activeView = useMemo(() => {
+    if (viewPly === null || viewPly >= g.moves.length) {
+      return { pos: g.pos, last: g.last, ply: g.moves.length, live: true };
+    }
+    const r = replayUpTo(g.moves, viewPly);
+    return { pos: r.pos, last: r.last, ply: viewPly, live: false };
+  }, [g.pos, g.last, g.moves, viewPly]);
+
+  const showEvalBar = (!online || Boolean(g.result)) && evalBarOn;
+  const evalCp = useMemo(() => (showEvalBar ? evalWhiteCp(activeView.pos) : 0), [showEvalBar, activeView.pos]);
+  const whitePct = useMemo(() => {
+    if (Math.abs(evalCp) >= 9000) return evalCp > 0 ? 100 : 0;
+    const pct = 50 + 50 * (2 / (1 + Math.exp(-0.004 * evalCp)) - 1);
+    return Math.max(4, Math.min(96, Math.round(pct)));
+  }, [evalCp]);
+  const evalText = Math.abs(evalCp) >= 9000 ? "M" : (evalCp >= 0 ? "+" : "") + (evalCp / 100).toFixed(1);
 
   const resign = () => {
     if (g.result) return;
@@ -728,32 +895,42 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
     if (cfg.mode !== "bot" || cur.result || cur.moves.length === 0) return;
     const drop = cur.pos.turn === myColor ? 2 : 1;
     const moves = cur.moves.slice(0, Math.max(0, cur.moves.length - drop));
-    const r = replay(moves);
+    const r = replayUpTo(moves, moves.length);
     const next: GameState = { pos: r.pos, moves, keys: r.keys, result: null, last: r.last };
     gRef.current = next;
     setG(next);
+    setViewPly(null);
     setHint(null);
   };
 
   const showHint = () => {
     const cur = gRef.current;
-    if (cur.result || cur.pos.turn !== myColor) return;
+    if (cur.result || cur.pos.turn !== myColor || !activeView.live) return;
     window.setTimeout(() => {
       const m = findHint(cur.pos);
       if (m) setHint({ from: m.from, to: m.to });
     }, 30);
   };
 
+  const copyPgn = () => {
+    const w = myColor === "w" ? myName() : oppName;
+    const b = myColor === "b" ? myName() : oppName;
+    const res = !g.result ? "*" : g.result.winner === "draw" ? "1/2-1/2" : g.result.winner === "w" ? "1-0" : "0-1";
+    navigator.clipboard?.writeText(toPGN(g.moves, w, b, res)).then(() => toast("success", "PGN copied!")).catch(() => {});
+  };
+
   const leave = () => {
     if (!g.result && g.moves.length > 0) {
       if (!window.confirm(online ? "Leaving now counts as a resignation. Leave?" : "Abandon this game?")) return;
-      if (online) sendSignal("resign");
-      if (online) finish(opposite(myColor), "resignation");
+      if (online) {
+        sendSignal("resign");
+        finish(opposite(myColor), "resignation");
+      }
     }
     onExit();
   };
 
-  const mat = useMemo(() => materialInfo(g.pos.board), [g.pos]);
+  const mat = useMemo(() => materialInfo(activeView.pos.board), [activeView.pos]);
   const topColor = opposite(orientation);
   const botColor = orientation;
   const playerBar = (c: Color) => {
@@ -782,11 +959,14 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
     );
   };
 
-  const pairs: [string, string | undefined][] = [];
-  for (let i = 0; i < g.moves.length; i += 2) pairs.push([g.moves[i].san, g.moves[i + 1]?.san]);
+  const pairs: { n: number; w: string; b?: string; wi: number; bi?: number }[] = [];
+  for (let i = 0; i < g.moves.length; i += 2) {
+    pairs.push({ n: i / 2 + 1, w: g.moves[i].san, b: g.moves[i + 1]?.san, wi: i + 1, bi: g.moves[i + 1] ? i + 2 : undefined });
+  }
 
   let status = "";
-  if (g.result) status = "Game over";
+  if (!activeView.live) status = `Reviewing move ${activeView.ply}/${g.moves.length}`;
+  else if (g.result) status = "Game over";
   else if (cfg.mode === "bot" && thinking) status = `${oppName} is thinking…`;
   else if (g.pos.turn === myColor) status = inCheck(g.pos) ? "Your move — you're in check!" : "Your move";
   else status = online ? `Waiting for ${oppName}…` : `${oppName} to move`;
@@ -799,41 +979,99 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
         ? "You won! 🎉"
         : `${oppName} won`;
 
+  const evalHeightPct = orientation === "w" ? whitePct : 100 - whitePct;
+
   return (
     <div class="cx-game">
-      <div class="cx-boardcol">
-        {playerBar(topColor)}
-        <Board
-          pos={g.pos}
-          orientation={orientation}
-          playAs={g.result ? null : myColor}
-          lastMove={g.last}
-          hint={hint}
-          onMove={onPlayerMove}
-        />
-        {playerBar(botColor)}
+      <div class="cx-boardrow">
+        {showEvalBar && (
+          <div class="cx-eval" title={`Position evaluation: ${evalText}`}>
+            <div
+              class="cx-eval-fill"
+              style={{
+                height: `${evalHeightPct}%`,
+                background: orientation === "w" ? "linear-gradient(180deg,#f6f8ff,#d8e0f5)" : "#1a1c28",
+              }}
+            />
+            <span
+              class="cx-eval-lbl"
+              style={evalCp >= 0 ? { bottom: 3, color: orientation === "w" ? "#101222" : "#eef1ff" } : { top: 3, color: "#eef1ff" }}
+            >
+              {evalText}
+            </span>
+          </div>
+        )}
+        <div class="cx-boardcol">
+          {playerBar(topColor)}
+          <Board
+            pos={activeView.pos}
+            orientation={orientation}
+            playAs={g.result || !activeView.live ? null : myColor}
+            lastMove={activeView.last}
+            hint={activeView.live ? hint : null}
+            onMove={onPlayerMove}
+          />
+          {playerBar(botColor)}
+        </div>
       </div>
+
       <div class="cx-panel">
         <div class="cx-phead">
-          <span>{cfg.mode === "bot" ? `${cfg.bot?.emoji} Play ${cfg.bot?.name}` : `⚔️ vs ${oppName}`}</span>
-          {online && <span class="cx-pill">{cfg.tc?.replace("+", " | ")}</span>}
-          <button type="button" class="cx-btn sec sm" style={{ marginLeft: "auto" }} onClick={leave}>
-            ← back
-          </button>
+          <span>{cfg.mode === "bot" ? `${cfg.bot?.emoji} ${cfg.bot?.name}` : `⚔️ vs ${oppName}`}</span>
+          {online && <span class="cx-pill g">{cfg.tc?.replace("+", " | ")}</span>}
+          <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+            <button type="button" class="cx-btn sec sm" title="Toggle sounds" onClick={onToggleSound}>
+              <i class={`fa-solid ${soundOn ? "fa-volume-high" : "fa-volume-xmark"}`} />
+            </button>
+            {(!online || g.result) && (
+              <button type="button" class="cx-btn sec sm" title="Toggle eval bar" onClick={onToggleEval}>
+                <i class="fa-solid fa-sliders" style={evalBarOn ? { color: "#5fd04a" } : undefined} />
+              </button>
+            )}
+            <button type="button" class="cx-btn sec sm" onClick={leave}>
+              ← back
+            </button>
+          </div>
         </div>
+
+        <div class="cx-scrubber">
+          <button type="button" disabled={activeView.ply === 0} title="Start" onClick={() => setViewPly(0)}>|◀</button>
+          <button type="button" disabled={activeView.ply === 0} title="Previous move" onClick={() => setViewPly(Math.max(0, activeView.ply - 1))}>◀</button>
+          <button type="button" disabled={activeView.live} title="Next move" onClick={() => setViewPly(activeView.ply + 1 >= g.moves.length ? null : activeView.ply + 1)}>▶</button>
+          <button type="button" disabled={activeView.live} title="Live position" onClick={() => setViewPly(null)}>▶|</button>
+          <button type="button" disabled={g.moves.length === 0} title="Copy PGN" onClick={copyPgn}>PGN</button>
+        </div>
+
         <div class="cx-moves" ref={movesRef}>
-          {pairs.length === 0 && <div style={{ color: "#989795", padding: "10px 6px" }}>Make the first move to begin!</div>}
-          {pairs.map((pr, i) => (
-            <div class="cx-mrow" key={i}>
-              <span class="cx-mn">{i + 1}.</span>
-              <span class={`cx-mv${i * 2 === g.moves.length - 1 ? " cur" : ""}`}>{pr[0]}</span>
-              <span class={`cx-mv${i * 2 + 1 === g.moves.length - 1 ? " cur" : ""}`}>{pr[1] || ""}</span>
+          {pairs.length === 0 && <div style={{ color: "#9ca3c0", padding: "12px 6px", fontWeight: 400 }}>Make the first move to begin!</div>}
+          {pairs.map((pr) => (
+            <div class="cx-mrow" key={pr.n}>
+              <span class="cx-mn">{pr.n}.</span>
+              <button
+                type="button"
+                class={`cx-mv${activeView.ply === pr.wi ? " cur" : ""}`}
+                onClick={() => setViewPly(pr.wi === g.moves.length ? null : pr.wi)}
+              >
+                {pr.w}
+              </button>
+              {pr.b && pr.bi ? (
+                <button
+                  type="button"
+                  class={`cx-mv${activeView.ply === pr.bi ? " cur" : ""}`}
+                  onClick={() => setViewPly(pr.bi === g.moves.length ? null : pr.bi!)}
+                >
+                  {pr.b}
+                </button>
+              ) : (
+                <span />
+              )}
             </div>
           ))}
         </div>
+
         {drawIncoming && !g.result && (
           <div class="cx-banner" style={{ margin: 8 }}>
-            <span>{oppName} offers a draw</span>
+            <span style={{ fontSize: 13 }}>{oppName} offers a draw</span>
             <button
               type="button"
               class="cx-btn sm"
@@ -857,18 +1095,19 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
             </button>
           </div>
         )}
+
         {g.result ? (
           <div class="cx-over">
             <h3>{winText}</h3>
-            <div style={{ color: "#989795", marginBottom: 10 }}>
+            <div style={{ color: "#9ca3c0", fontSize: 13, marginBottom: 12 }}>
               {g.result.winner === "draw" ? "Draw" : `${g.result.winner === "w" ? "White" : "Black"} wins`} by {g.result.reason}
               {delta !== null && (
-                <span class={delta >= 0 ? "cx-good" : "cx-bad"}> · rating {delta >= 0 ? "+" : ""}{delta}</span>
+                <span class={delta >= 0 ? "cx-good" : "cx-bad"}> · {delta >= 0 ? "+" : ""}{delta} elo</span>
               )}
             </div>
             <div class="cx-row" style={{ justifyContent: "center" }}>
               <button type="button" class="cx-btn sm" onClick={onExit}>
-                {online ? "find new opponent" : "new game"}
+                {online ? "new match" : "new bot"}
               </button>
               {cfg.mode === "bot" && (
                 <button
@@ -885,25 +1124,32 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
                     );
                   }}
                 >
-                  rematch (swap colors)
+                  rematch (swap)
                 </button>
               )}
             </div>
           </div>
         ) : (
           <>
-            <div class="cx-status">{status}</div>
+            <div class="cx-status">
+              <span>{status}</span>
+              {!activeView.live && (
+                <button type="button" class="cx-btn sm" style={{ padding: "4px 10px", fontSize: 11.5 }} onClick={() => setViewPly(null)}>
+                  live
+                </button>
+              )}
+            </div>
             <div class="cx-pfoot">
               <button type="button" class="cx-btn sec sm" title="Flip board" onClick={() => setFlipped((f) => !f)}>
-                ⇅ flip
+                <i class="fa-solid fa-repeat" /> flip
               </button>
               {cfg.mode === "bot" && (
                 <>
-                  <button type="button" class="cx-btn sec sm" onClick={showHint}>
-                    💡 hint
+                  <button type="button" class="cx-btn sec sm" onClick={showHint} disabled={!activeView.live}>
+                    <i class="fa-solid fa-lightbulb" /> hint
                   </button>
                   <button type="button" class="cx-btn sec sm" onClick={takeback} disabled={g.moves.length === 0}>
-                    ↶ takeback
+                    <i class="fa-solid fa-rotate-left" /> undo
                   </button>
                 </>
               )}
@@ -913,8 +1159,30 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
                 </button>
               )}
               <button type="button" class="cx-btn red sm" onClick={resign}>
-                ⚑ resign
+                <i class="fa-solid fa-flag" /> resign
               </button>
+              <select
+                value={boardTheme}
+                aria-label="Board theme"
+                onChange={(e) => onChangeTheme((e.currentTarget as HTMLSelectElement).value as BoardThemeId)}
+                style={{
+                  marginLeft: "auto",
+                  background: "rgba(255,255,255,.07)",
+                  color: "#eef1ff",
+                  border: "1px solid rgba(255,255,255,.12)",
+                  borderRadius: "999px",
+                  padding: "5px 10px",
+                  fontSize: "12px",
+                  fontFamily: "inherit",
+                  cursor: "pointer",
+                }}
+              >
+                {(Object.keys(BOARD_THEMES) as BoardThemeId[]).map((id) => (
+                  <option key={id} value={id} style={{ background: "#0d0f22" }}>
+                    {BOARD_THEMES[id].name}
+                  </option>
+                ))}
+              </select>
             </div>
           </>
         )}
@@ -928,6 +1196,7 @@ function GameView({ cfg, onExit }: { cfg: GameCfg; onExit: () => void }) {
 function BotsView({ onStart }: { onStart: (bot: BotLevel, color: Color) => void }) {
   const [sel, setSel] = useState<BotLevel>(BOT_LEVELS[2]);
   const [color, setColor] = useState<"w" | "b" | "r">("w");
+  const stats = useMemo(() => loadStats(), []);
 
   useEffect(() => {
     const h = (e: Event) => {
@@ -938,52 +1207,101 @@ function BotsView({ onStart }: { onStart: (bot: BotLevel, color: Color) => void 
     return () => window.removeEventListener("sunshine:chess-rematch", h);
   }, [onStart]);
 
+  const botRec = (name: string) => {
+    let w = 0;
+    let l = 0;
+    for (const g of stats.games) {
+      if (g.mode === "bot" && g.opp === name) {
+        if (g.result === "win") w++;
+        else if (g.result === "loss") l++;
+      }
+    }
+    return { w, l };
+  };
+
+  const tiers: { label: string; bots: BotLevel[] }[] = [
+    { label: "Beginner · 400–800", bots: BOT_LEVELS.filter((b) => b.elo <= 800) },
+    { label: "Intermediate · 1000–1400", bots: BOT_LEVELS.filter((b) => b.elo >= 1000 && b.elo <= 1400) },
+    { label: "Master · 1700–2000", bots: BOT_LEVELS.filter((b) => b.elo >= 1700) },
+  ];
+
+  const beatenCount = BOT_LEVELS.filter((b) => botRec(b.name).w > 0).length;
+
   return (
-    <div>
-      <h1 class="cx-h1">Play Bots</h1>
-      <p class="cx-sub">Pick an opponent. Ratings are estimates — bots get sharper as you go up.</p>
-      <div class="cx-grid" style={{ marginBottom: 16 }}>
-        {BOT_LEVELS.map((b) => (
-          <button key={b.id} type="button" class={`cx-card${sel.id === b.id ? " on" : ""}`} onClick={() => setSel(b)}>
-            <div class="big">{b.emoji}</div>
-            <div style={{ marginTop: 6 }}>
-              <b>{b.name}</b>
-              <span class="cx-pill g">{b.elo}</span>
-            </div>
-            <p>{b.blurb}</p>
-          </button>
-        ))}
+    <div class="cx-wrap">
+      <div class="cx-pagehead">
+        <h1 class="cx-h1">play <b>bots</b></h1>
+        <p class="cx-sub">
+          Train against 8 cookie personalities from 400 to 2000 Elo · <b>{beatenCount}/{BOT_LEVELS.length}</b> defeated.
+        </p>
       </div>
-      <div class="cx-banner" style={{ borderLeftColor: "#5fd04a" }}>
-        <span style={{ fontSize: 30 }}>{sel.emoji}</span>
-        <div>
-          <b>
-            {sel.name} ({sel.elo})
-          </b>
-          <div style={{ color: "#989795", fontSize: 13 }}>{sel.blurb}</div>
+
+      <div class="cx-banner" style={{ justifyContent: "space-between" }}>
+        <div class="cx-row" style={{ gap: 14 }}>
+          <span style={{ fontSize: 38 }}>{sel.emoji}</span>
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <b style={{ fontSize: 18 }}>{sel.name}</b>
+              <span class="cx-pill g">{sel.elo} Elo</span>
+            </div>
+            <div style={{ color: "#9ca3c0", fontSize: 13, marginTop: 2 }}>{sel.blurb}</div>
+          </div>
+        </div>
+        <div class="cx-row">
+          {(
+            [
+              ["w", "♔ White"],
+              ["r", "🎲 Random"],
+              ["b", "♚ Black"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              class={`cx-btn sm ${color === id ? "" : "sec"}`}
+              onClick={() => setColor(id)}
+            >
+              {label}
+            </button>
+          ))}
+          <button
+            type="button"
+            class="cx-btn"
+            onClick={() => onStart(sel, color === "r" ? (Math.random() < 0.5 ? "w" : "b") : color)}
+          >
+            <i class="fa-solid fa-play" /> Start Match
+          </button>
         </div>
       </div>
-      <div class="cx-row" style={{ marginBottom: 14 }}>
-        <span style={{ fontWeight: 700 }}>Play as:</span>
-        {(
-          [
-            ["w", "♔ White"],
-            ["r", "🎲 Random"],
-            ["b", "♚ Black"],
-          ] as const
-        ).map(([id, label]) => (
-          <button key={id} type="button" class={`cx-tc${color === id ? " on" : ""}`} onClick={() => setColor(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
-      <button
-        type="button"
-        class="cx-btn"
-        onClick={() => onStart(sel, color === "r" ? (Math.random() < 0.5 ? "w" : "b") : color)}
-      >
-        ▶ Play
-      </button>
+
+      {tiers.map((tier) => (
+        <div key={tier.label}>
+          <div class="cx-sec">{tier.label}</div>
+          <div class="cx-grid">
+            {tier.bots.map((b) => {
+              const rec = botRec(b.name);
+              return (
+                <button key={b.id} type="button" class={`cx-card${sel.id === b.id ? " on" : ""}`} onClick={() => setSel(b)}>
+                  <div class="cx-card-top">
+                    <span class="big">{b.emoji}</span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {rec.w > 0 && <span class="cx-pill g">✓ beaten</span>}
+                      <span class="cx-pill">{b.elo}</span>
+                    </div>
+                  </div>
+                  <b>{b.name}</b>
+                  <p>{b.blurb}</p>
+                  {(rec.w > 0 || rec.l > 0) && (
+                    <div style={{ fontSize: 11.5, color: "#9ca3c0", marginTop: 2 }}>
+                      Record: <span class="cx-win">{rec.w}W</span> – <span class="cx-loss">{rec.l}L</span>
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -1031,172 +1349,351 @@ function PeopleView({
       toast("success", `challenge sent to @${t}`);
       window.setTimeout(() => setSentTo(null), 60000);
     } else {
-      toast("error", "couldn't send challenge");
+      toast("error", d?.error || "couldn't send challenge");
     }
   };
 
   return (
-    <div>
-      <h1 class="cx-h1">Play People</h1>
-      <p class="cx-sub">
-        Battle other Operation Cookie players in real time. You're playing as <b>{myName()}</b> · rating {rating}.
-      </p>
-      <div class="cx-row" style={{ marginBottom: 16 }}>
-        {TIME_CONTROLS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            class={`cx-tc${tcSel === t.id ? " on" : ""}`}
-            disabled={!!searching}
-            onClick={() => setTcSel(t.id)}
-          >
-            {t.label}
-            <small>{t.group}</small>
-          </button>
-        ))}
+    <div class="cx-wrap">
+      <div class="cx-pagehead">
+        <h1 class="cx-h1">play <b>people</b></h1>
+        <p class="cx-sub">
+          Live timed matches with clocks, increments, and rated Elo · playing as <b>{myName()}</b> ({rating}).
+        </p>
       </div>
-      {searching ? (
-        <div class="cx-banner">
-          <div class="cx-spin" />
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(310px,1fr))", gap: 16 }}>
+        <div class="cx-glass" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 16 }}>
           <div>
-            <b>Searching for an opponent…</b>
-            <div style={{ color: "#989795", fontSize: 13 }}>
-              {searching.replace("+", " | ")} · {secs}s — stay on this page, we'll drop you in as soon as someone joins.
-            </div>
+            <b style={{ fontSize: 18 }}>Quick Matchmaking</b>
+            <p class="cx-sub" style={{ marginTop: 4 }}>Choose a time control and get paired with an online opponent.</p>
           </div>
-          <button
-            type="button"
-            class="cx-btn sec sm"
-            style={{ marginLeft: "auto" }}
-            onClick={() => {
-              void post("/api/chess/cancel", { clientId: getClientId() });
-              setSearching(null);
-            }}
-          >
-            cancel
-          </button>
+          <div class="cx-row">
+            {TIME_CONTROLS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                class={`cx-tc${tcSel === t.id ? " on" : ""}`}
+                disabled={!!searching}
+                onClick={() => setTcSel(t.id)}
+              >
+                <span><i class={`fa-solid ${t.icon}`} style={{ color: "#5fd04a", marginRight: 6 }} />{t.label}</span>
+                <small>{t.group}</small>
+              </button>
+            ))}
+          </div>
+          {searching ? (
+            <div class="cx-banner" style={{ marginBottom: 0 }}>
+              <div class="cx-spin" />
+              <div>
+                <b>Searching for opponent…</b>
+                <div style={{ color: "#9ca3c0", fontSize: 12.5 }}>
+                  {searching.replace("+", " | ")} · {secs}s elapsed
+                </div>
+              </div>
+              <button
+                type="button"
+                class="cx-btn sec sm"
+                style={{ marginLeft: "auto" }}
+                onClick={() => {
+                  void post("/api/chess/cancel", { clientId: getClientId() });
+                  setSearching(null);
+                }}
+              >
+                cancel
+              </button>
+            </div>
+          ) : (
+            <div>
+              <button type="button" class="cx-btn" onClick={() => setSearching(tcSel)}>
+                <i class="fa-solid fa-swords" /> Find a Match ({tcSel.replace("+", " | ")})
+              </button>
+            </div>
+          )}
         </div>
-      ) : (
-        <button type="button" class="cx-btn" onClick={() => setSearching(tcSel)}>
-          ⚔ Find a match
-        </button>
-      )}
-      <h2 style={{ fontSize: 18, margin: "26px 0 8px" }}>Challenge a friend</h2>
-      <p class="cx-sub" style={{ marginBottom: 10 }}>
-        Enter their exact username — they'll get a popup if they're online and can accept.
-      </p>
-      <div class="cx-row">
-        <input
-          class="cx-input"
-          placeholder="username"
-          value={target}
-          onInput={(e) => setTarget((e.currentTarget as HTMLInputElement).value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void challenge();
-          }}
-        />
-        <button type="button" class="cx-btn sm" onClick={() => void challenge()} disabled={!target.trim()}>
-          send challenge ({tcSel.replace("+", " | ")})
-        </button>
+
+        <div class="cx-glass" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+          <div>
+            <b style={{ fontSize: 18 }}>Challenge a Friend</b>
+            <p class="cx-sub" style={{ marginTop: 4 }}>
+              Send a direct invite to any online Operation Cookie username. They&apos;ll get an instant popup to accept.
+            </p>
+          </div>
+          <div class="cx-row">
+            <input
+              class="cx-input"
+              style={{ flex: 1 }}
+              placeholder="friend's username"
+              value={target}
+              onInput={(e) => setTarget((e.currentTarget as HTMLInputElement).value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void challenge();
+              }}
+            />
+            <button type="button" class="cx-btn sm" onClick={() => void challenge()} disabled={!target.trim()}>
+              <i class="fa-solid fa-paper-plane" /> Invite
+            </button>
+          </div>
+          <div class="cx-sub" style={{ fontSize: 12.5 }}>
+            Active time control: <span class="cx-pill g">{tcSel.replace("+", " | ")}</span>
+          </div>
+          {sentTo && (
+            <div class="cx-banner" style={{ marginBottom: 0 }}>
+              <div class="cx-spin" />
+              <span>Waiting for <b>@{sentTo}</b> to accept…</span>
+            </div>
+          )}
+        </div>
       </div>
-      {sentTo && <p class="cx-sub" style={{ marginTop: 10 }}>Waiting for @{sentTo} to accept…</p>}
     </div>
   );
 }
 
-// ───────────────────────── Learn ─────────────────────────
+// ───────────────────────── Interactive Learn Academy ─────────────────────────
 
-function LessonView({ lesson, onBack }: { lesson: Lesson; onBack: () => void }) {
+function LessonView({
+  lesson,
+  soundOn,
+  onBack,
+  onNextLesson,
+}: {
+  lesson: Lesson;
+  soundOn: boolean;
+  onBack: () => void;
+  onNextLesson?: () => void;
+}) {
   const [idx, setIdx] = useState(0);
   const step = lesson.steps[idx];
+  const kind = step.kind || "info";
   const [pos, setPos] = useState<Position>(() => parseFEN(step.fen));
-  const [solved, setSolved] = useState(!step.goal);
+  const [solved, setSolved] = useState(kind === "info");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [last, setLast] = useState<{ from: number; to: number } | null>(null);
+  const [picked, setPicked] = useState<number[]>([]);
+  const [pickFeedback, setPickFeedback] = useState<{ ok: number[]; bad: number[] } | null>(null);
+  const [quizChoice, setQuizChoice] = useState<number | null>(null);
+
+  useEffect(() => {
+    setIdx(0);
+  }, [lesson.id]);
 
   useEffect(() => {
     const s = lesson.steps[idx];
+    const k = s.kind || "info";
     setPos(parseFEN(s.fen));
-    setSolved(!s.goal);
+    setSolved(k === "info");
     setMsg(null);
     setLast(null);
+    setPicked([]);
+    setPickFeedback(null);
+    setQuizChoice(null);
   }, [idx, lesson]);
 
   const onMove = (m: Move) => {
-    const goal = step.goal;
-    if (!goal) return;
-    if (m.from === sqIndex(goal.from) && m.to === sqIndex(goal.to)) {
-      setPos(makeMove(pos, m));
-      setLast({ from: m.from, to: m.to });
-      setSolved(true);
-      setMsg({ ok: true, text: step.success || "Correct!" });
-    } else {
-      setMsg({ ok: false, text: "Not quite — that's a legal move, but not the one we're looking for. Try again!" });
+    if (solved) return;
+    if (kind === "mate") {
+      const np = makeMove(pos, m);
+      const st = getStatus(np);
+      if (st.over && st.reason === "checkmate") {
+        setPos(np);
+        setLast({ from: m.from, to: m.to });
+        setSolved(true);
+        setMsg({ ok: true, text: step.success || "Checkmate!" });
+        playSfx("good", soundOn);
+      } else {
+        playSfx("bad", soundOn);
+        setMsg({
+          ok: false,
+          text: st.over && st.reason === "stalemate"
+            ? "Careful — that's stalemate (a draw)! Try a move that gives checkmate."
+            : inCheck(np)
+              ? "That gives check, but the king still has an escape! Find checkmate in one."
+              : step.wrong || "Not checkmate — try again!",
+        });
+      }
+      return;
+    }
+    if (kind === "move" && step.goals) {
+      const ok = step.goals.some((g) => m.from === sqIndex(g.from) && m.to === sqIndex(g.to));
+      if (ok) {
+        setPos(makeMove(pos, m));
+        setLast({ from: m.from, to: m.to });
+        setSolved(true);
+        setMsg({ ok: true, text: step.success || "Nice move!" });
+        playSfx("good", soundOn);
+      } else {
+        playSfx("bad", soundOn);
+        setMsg({ ok: false, text: step.wrong || "That's a legal move, but not the goal move for this step. Try again!" });
+      }
     }
   };
 
-  const finish = () => {
+  const togglePick = (sq: number) => {
+    if (solved) return;
+    setPickFeedback(null);
+    setPicked((prev) => (prev.includes(sq) ? prev.filter((x) => x !== sq) : [...prev, sq]));
+  };
+
+  const checkPick = () => {
+    if (!step.pickFrom) return;
+    const fromSq = sqIndex(step.pickFrom);
+    const expected = [...new Set(legalMoves(pos).filter((m) => m.from === fromSq).map((m) => m.to))];
+    const ok = picked.filter((x) => expected.includes(x));
+    const bad = picked.filter((x) => !expected.includes(x));
+    const missing = expected.filter((x) => !picked.includes(x));
+    setPickFeedback({ ok, bad });
+    if (bad.length === 0 && missing.length === 0) {
+      setSolved(true);
+      setMsg({ ok: true, text: step.success || `Spot on! You found all ${expected.length} legal square${expected.length === 1 ? "" : "s"}.` });
+      playSfx("good", soundOn);
+    } else {
+      playSfx("bad", soundOn);
+      const parts: string[] = [];
+      if (bad.length > 0) parts.push(`${bad.length} wrong square${bad.length === 1 ? "" : "s"} (marked red)`);
+      if (missing.length > 0) parts.push(`${missing.length} still missing`);
+      setMsg({ ok: false, text: `Not quite: ${parts.join(", ")}. Adjust your selection and check again!` });
+    }
+  };
+
+  const answerQuiz = (optIdx: number) => {
+    if (!step.quiz || solved) return;
+    setQuizChoice(optIdx);
+    if (optIdx === step.quiz.answer) {
+      setSolved(true);
+      setMsg({ ok: true, text: step.quiz.explain });
+      playSfx("good", soundOn);
+    } else {
+      playSfx("bad", soundOn);
+      setMsg({ ok: false, text: "Not quite — think about it and try another answer." });
+    }
+  };
+
+  const finish = (goNext: boolean) => {
     const s = loadStats();
     if (!s.lessons.includes(lesson.id)) {
       s.lessons.push(lesson.id);
       saveStats(s);
       toast("success", `lesson complete: ${lesson.title}`);
     }
-    onBack();
+    if (goNext && onNextLesson) onNextLesson();
+    else onBack();
   };
 
   const isLast = idx === lesson.steps.length - 1;
+  const marks = useMemo(() => {
+    const arr = (step.highlight || []).map(sqIndex);
+    if (kind === "pick" && step.pickFrom) arr.push(sqIndex(step.pickFrom));
+    return arr;
+  }, [step.highlight, kind, step.pickFrom]);
+
+  const kindLabel =
+    kind === "pick" ? "Interactive Drill" : kind === "mate" ? "Checkmate Puzzle" : kind === "move" ? "Practice Move" : kind === "quiz" ? "Quick Quiz" : "Lesson";
+
   return (
-    <div>
-      <button type="button" class="cx-btn sec sm" onClick={onBack} style={{ marginBottom: 12 }}>
-        ← all lessons
-      </button>
+    <div class="cx-wrap">
+      <div class="cx-row" style={{ marginBottom: 14 }}>
+        <button type="button" class="cx-btn sec sm" onClick={onBack}>
+          ← all lessons
+        </button>
+        <span class="cx-pill p">{lesson.course}</span>
+        <span class="cx-pill g">{kindLabel}</span>
+      </div>
       <div class="cx-lesson">
         <div class="cx-boardcol">
           <Board
             pos={pos}
-            orientation="w"
-            playAs={step.goal && !solved ? pos.turn : null}
+            orientation={step.orientation || "w"}
+            playAs={(kind === "move" || kind === "mate") && !solved ? pos.turn : null}
             lastMove={last}
-            marks={(step.highlight || []).map(sqIndex)}
+            marks={marks}
+            pickMode={kind === "pick"}
+            picked={picked}
+            pickFeedback={pickFeedback}
+            onPickToggle={togglePick}
+            disabled={solved}
             autoQueen
             onMove={onMove}
           />
         </div>
         <div class="cx-lbox">
           <div>
-            <b style={{ fontSize: 19 }}>
-              {lesson.icon} {lesson.title}
-            </b>
-            <div style={{ color: "#989795", fontSize: 13, margin: "4px 0 8px" }}>
-              Step {idx + 1} of {lesson.steps.length}
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <b style={{ fontSize: 19 }}>{lesson.icon} {lesson.title}</b>
+              <span class="cx-pill">{idx + 1}/{lesson.steps.length}</span>
             </div>
-            <div class="cx-prog">
+            {step.title && <div style={{ color: "#5fd04a", fontWeight: 700, fontSize: 14, marginTop: 6 }}>{step.title}</div>}
+            <div class="cx-prog" style={{ marginTop: 10 }}>
               <div style={{ width: `${((idx + (solved ? 1 : 0)) / lesson.steps.length) * 100}%` }} />
             </div>
           </div>
+
           <div class="t">{step.text}</div>
+
+          {kind === "pick" && !solved && (
+            <div class="cx-row">
+              <button type="button" class="cx-btn sm" onClick={checkPick}>
+                <i class="fa-solid fa-check" /> Check ({picked.length} selected)
+              </button>
+              <button type="button" class="cx-btn sec sm" onClick={() => { setPicked([]); setPickFeedback(null); }}>
+                clear
+              </button>
+            </div>
+          )}
+
+          {kind === "quiz" && step.quiz && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ fontWeight: 700, fontSize: 14.5 }}>{step.quiz.q}</div>
+              {step.quiz.options.map((opt, i) => {
+                const cls =
+                  quizChoice === i
+                    ? i === step.quiz!.answer
+                      ? "cx-quiz-opt ok"
+                      : "cx-quiz-opt bad"
+                    : solved && i === step.quiz!.answer
+                      ? "cx-quiz-opt ok"
+                      : "cx-quiz-opt";
+                return (
+                  <button key={i} type="button" class={cls} disabled={solved} onClick={() => answerQuiz(i)}>
+                    {opt}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {msg && <div class={msg.ok ? "cx-good" : "cx-bad"}>{msg.text}</div>}
-          <div class="cx-row">
+
+          <div class="cx-row" style={{ marginTop: 4 }}>
             <button type="button" class="cx-btn sec sm" disabled={idx === 0} onClick={() => setIdx(idx - 1)}>
               ← back
             </button>
             {!isLast ? (
               <button type="button" class="cx-btn sm" disabled={!solved} onClick={() => setIdx(idx + 1)}>
-                next →
+                next step →
               </button>
             ) : (
-              <button type="button" class="cx-btn sm" disabled={!solved} onClick={finish}>
-                ✓ finish lesson
-              </button>
+              <>
+                <button type="button" class="cx-btn sm" disabled={!solved} onClick={() => finish(Boolean(onNextLesson))}>
+                  {onNextLesson ? "next lesson →" : "✓ finish lesson"}
+                </button>
+              </>
             )}
-            {step.goal && !solved && (
+            {!solved && (step.hint || step.goals?.[0] || kind === "mate") && (
               <button
                 type="button"
                 class="cx-btn sec sm"
-                onClick={() => setMsg({ ok: true, text: `Hint: move the piece on ${step.goal!.from} to ${step.goal!.to}.` })}
+                onClick={() => {
+                  if (step.hint) {
+                    setMsg({ ok: true, text: `Hint: ${step.hint}` });
+                  } else if (step.goals?.[0]) {
+                    setMsg({ ok: true, text: `Hint: try moving from ${step.goals[0].from} to ${step.goals[0].to}.` });
+                  } else if (kind === "mate") {
+                    const m = legalMoves(pos).find((x) => getStatus(makeMove(pos, x)).reason === "checkmate");
+                    if (m) setMsg({ ok: true, text: `Hint: move from ${sqName(m.from)} to ${sqName(m.to)}.` });
+                  }
+                }}
               >
-                💡 hint
+                <i class="fa-solid fa-lightbulb" /> hint
               </button>
             )}
           </div>
@@ -1206,40 +1703,224 @@ function LessonView({ lesson, onBack }: { lesson: Lesson; onBack: () => void }) 
   );
 }
 
-function LearnView() {
-  const [lesson, setLesson] = useState<Lesson | null>(null);
+function LearnView({ soundOn }: { soundOn: boolean }) {
+  const [lessonIdx, setLessonIdx] = useState<number | null>(null);
+  const [courseFilter, setCourseFilter] = useState<string>("All");
   const [stats, setStats] = useState(() => loadStats());
   useEffect(() => {
-    if (!lesson) setStats(loadStats());
-  }, [lesson]);
-  if (lesson) return <LessonView lesson={lesson} onBack={() => setLesson(null)} />;
+    if (lessonIdx === null) setStats(loadStats());
+  }, [lessonIdx]);
+
+  if (lessonIdx !== null && LESSONS[lessonIdx]) {
+    const nextIdx = lessonIdx + 1 < LESSONS.length ? lessonIdx + 1 : null;
+    return (
+      <LessonView
+        lesson={LESSONS[lessonIdx]}
+        soundOn={soundOn}
+        onBack={() => setLessonIdx(null)}
+        onNextLesson={nextIdx !== null ? () => setLessonIdx(nextIdx) : undefined}
+      />
+    );
+  }
+
   const done = stats.lessons.length;
+  const visibleCourses = courseFilter === "All" ? COURSES : [courseFilter];
+
   return (
-    <div>
-      <h1 class="cx-h1">Learn Chess</h1>
-      <p class="cx-sub">
-        {done}/{LESSONS.length} lessons complete. Start from the top — each lesson is interactive.
-      </p>
-      <div class="cx-prog" style={{ marginBottom: 16, maxWidth: 420 }}>
-        <div style={{ width: `${(done / LESSONS.length) * 100}%` }} />
+    <div class="cx-wrap">
+      <div class="cx-pagehead">
+        <h1 class="cx-h1">chess <b>academy</b></h1>
+        <p class="cx-sub">
+          Step-by-step interactive curriculum — move drills, square pickers, checkmate puzzles, and quizzes.
+        </p>
       </div>
-      <div class="cx-grid">
-        {LESSONS.map((l, i) => {
-          const ok = stats.lessons.includes(l.id);
-          return (
-            <button key={l.id} type="button" class="cx-card" onClick={() => setLesson(l)}>
-              <div class="big">{l.icon}</div>
-              <div style={{ marginTop: 6 }}>
-                <b>
-                  {i + 1}. {l.title}
-                </b>
-                {ok && <span class="cx-pill g">✓ done</span>}
+
+      <div class="cx-banner" style={{ justifyContent: "space-between" }}>
+        <div style={{ flex: 1, minWidth: 220 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13.5, marginBottom: 6 }}>
+            <b>Course Progress</b>
+            <span class="cx-good">{done} / {LESSONS.length} lessons completed</span>
+          </div>
+          <div class="cx-prog">
+            <div style={{ width: `${(done / LESSONS.length) * 100}%` }} />
+          </div>
+        </div>
+        <button
+          type="button"
+          class="cx-btn sm"
+          onClick={() => {
+            const firstTodo = LESSONS.findIndex((l) => !stats.lessons.includes(l.id));
+            setLessonIdx(firstTodo >= 0 ? firstTodo : 0);
+          }}
+        >
+          <i class="fa-solid fa-play" /> {done === 0 ? "Start Lesson 1" : done < LESSONS.length ? "Continue Learning" : "Review"}
+        </button>
+      </div>
+
+      <div class="cx-row" style={{ marginBottom: 6 }}>
+        {["All", ...COURSES].map((c) => (
+          <button
+            key={c}
+            type="button"
+            class={`cx-btn sm ${courseFilter === c ? "" : "sec"}`}
+            onClick={() => setCourseFilter(c)}
+          >
+            {c}
+          </button>
+        ))}
+      </div>
+
+      {visibleCourses.map((course) => {
+        const items = LESSONS.map((l, globalIdx) => ({ l, globalIdx })).filter(({ l }) => l.course === course);
+        const cDone = items.filter(({ l }) => stats.lessons.includes(l.id)).length;
+        return (
+          <div key={course}>
+            <div class="cx-sec">
+              <span>{course}</span>
+              <span class="cx-pill g">{cDone}/{items.length}</span>
+            </div>
+            <div class="cx-grid">
+              {items.map(({ l, globalIdx }) => {
+                const ok = stats.lessons.includes(l.id);
+                return (
+                  <button
+                    key={l.id}
+                    type="button"
+                    class={`cx-card${ok ? " on" : ""}`}
+                    onClick={() => setLessonIdx(globalIdx)}
+                  >
+                    <div class="cx-card-top">
+                      <span class="big">{l.icon}</span>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <span class="cx-pill">{l.steps.length} steps · {l.minutes}m</span>
+                        {ok && <span class="cx-pill g">✓</span>}
+                      </div>
+                    </div>
+                    <b>{globalIdx + 1}. {l.title}</b>
+                    <p>{l.blurb}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ───────────────────────── Leaderboard ─────────────────────────
+
+function LeaderboardView() {
+  const [sort, setSort] = useState<"rating" | "wins">("rating");
+  const [q, setQ] = useState("");
+  const [rows, setRows] = useState<{ name: string; rating: number; peak: number; wins: number; losses: number; draws: number }[] | null>(null);
+  const me = myName().toLowerCase();
+
+  useEffect(() => {
+    setRows(null);
+    fetch("/api/chess/leaderboard?sort=" + sort)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setRows(d?.rows || []))
+      .catch(() => setRows([]));
+  }, [sort]);
+
+  const filtered = useMemo(() => {
+    if (!rows) return null;
+    const t = q.trim().toLowerCase();
+    return t ? rows.filter((r) => r.name.toLowerCase().includes(t)) : rows;
+  }, [rows, q]);
+
+  const top3 = rows && rows.length > 0 ? rows.slice(0, 3) : [];
+  const myRank = rows ? rows.findIndex((r) => r.name.toLowerCase() === me) : -1;
+  const medal = (i: number) => (i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : String(i + 1));
+
+  return (
+    <div class="cx-wrap">
+      <div class="cx-pagehead">
+        <h1 class="cx-h1">global <b>leaderboard</b></h1>
+        <p class="cx-sub">
+          Top CookieChess players across Operation Cookie. Sign in and finish a game to get ranked.
+        </p>
+      </div>
+
+      <div class="cx-row" style={{ marginBottom: 16, justifyContent: "space-between" }}>
+        <div class="cx-row">
+          <button type="button" class={`cx-btn sm ${sort === "rating" ? "" : "sec"}`} onClick={() => setSort("rating")}>
+            <i class="fa-solid fa-crown" /> Top Rated
+          </button>
+          <button type="button" class={`cx-btn sm ${sort === "wins" ? "" : "sec"}`} onClick={() => setSort("wins")}>
+            <i class="fa-solid fa-trophy" /> Most Wins
+          </button>
+        </div>
+        <input
+          class="cx-input"
+          placeholder="search player…"
+          value={q}
+          onInput={(e) => setQ((e.currentTarget as HTMLInputElement).value)}
+        />
+      </div>
+
+      {myRank >= 0 && rows && (
+        <div class="cx-banner">
+          <i class="fa-solid fa-star" style={{ color: "#5fd04a" }} />
+          <span>
+            You are ranked <b>#{myRank + 1}</b> · <b>{rows[myRank].rating}</b> Elo ({rows[myRank].wins}W / {rows[myRank].losses}L / {rows[myRank].draws}D)
+          </span>
+        </div>
+      )}
+
+      {!q && top3.length > 0 && (
+        <div class="cx-podium">
+          {top3.map((r, i) => (
+            <div key={r.name} class={`cx-pod${i === 0 ? " first" : ""}`}>
+              <div style={{ fontSize: 32, marginBottom: 4 }}>{medal(i)}</div>
+              <div style={{ fontWeight: 700, fontSize: 17 }}>{r.name}</div>
+              <div style={{ fontSize: 24, fontWeight: 800, color: "#5fd04a", margin: "4px 0" }}>
+                {sort === "wins" ? `${r.wins} wins` : `${r.rating} Elo`}
               </div>
-              <p>{l.blurb}</p>
-            </button>
-          );
-        })}
-      </div>
+              <div style={{ fontSize: 12, color: "#9ca3c0" }}>
+                Peak {r.peak} · {r.wins}W / {r.losses}L / {r.draws}D
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {filtered === null ? (
+        <div style={{ padding: 24, display: "flex", justifyContent: "center" }}><div class="cx-spin" /></div>
+      ) : filtered.length === 0 ? (
+        <div class="cx-glass" style={{ padding: 24, textAlign: "center", color: "#9ca3c0" }}>
+          {rows && rows.length > 0 ? "No players match that search." : "No ranked players yet — play a game to claim #1!"}
+        </div>
+      ) : (
+        <div class="cx-table-wrap">
+          <table class="cx-table">
+            <thead>
+              <tr><th>#</th><th>Player</th><th>Rating</th><th>Peak</th><th>W</th><th>L</th><th>D</th><th>Win %</th></tr>
+            </thead>
+            <tbody>
+              {filtered.map((r) => {
+                const rank = rows ? rows.indexOf(r) : 0;
+                const tot = r.wins + r.losses + r.draws;
+                const pct = tot ? Math.round((r.wins / tot) * 100) + "%" : "–";
+                return (
+                  <tr key={r.name} class={r.name.toLowerCase() === me ? "cx-lb-me" : ""}>
+                    <td>{medal(rank)}</td>
+                    <td><b>{r.name}</b></td>
+                    <td><b>{r.rating}</b></td>
+                    <td>{r.peak}</td>
+                    <td class="cx-win">{r.wins}</td>
+                    <td class="cx-loss">{r.losses}</td>
+                    <td class="cx-draw">{r.draws}</td>
+                    <td>{pct}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
@@ -1261,111 +1942,124 @@ function StatsView() {
     else break;
   }
   const bestWin = s.games.filter((g) => g.result === "win").sort((a, b) => b.oppElo - a.oppElo)[0];
+
+  const ratingPoints = useMemo(() => {
+    const pts = s.games
+      .slice(0, 30)
+      .reverse()
+      .map((g) => g.ratingAfter)
+      .filter((x): x is number => typeof x === "number");
+    if (pts.length === 0) return [800, s.rating];
+    if (pts.length === 1) return [800, pts[0]];
+    return pts;
+  }, [s.games, s.rating]);
+
+  const sparkPath = useMemo(() => {
+    const min = Math.min(...ratingPoints) - 25;
+    const max = Math.max(...ratingPoints) + 25;
+    const span = Math.max(1, max - min);
+    return ratingPoints
+      .map((v, i) => {
+        const x = (i / Math.max(1, ratingPoints.length - 1)) * 400;
+        const y = 76 - ((v - min) / span) * 66;
+        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+  }, [ratingPoints]);
+
   return (
-    <div>
-      <h1 class="cx-h1">Stats</h1>
-      <p class="cx-sub">Your rating is estimated from games played here and saved on this device.</p>
-      <div class="cx-stats-grid">
-        <div class="cx-stat"><div class="n">{s.rating}</div><div class="l">Rating</div></div>
-        <div class="cx-stat"><div class="n">{s.peak}</div><div class="l">Peak rating</div></div>
-        <div class="cx-stat"><div class="n">{total}</div><div class="l">Games played</div></div>
-        <div class="cx-stat"><div class="n">{pct(wins, total)}</div><div class="l">Win rate</div></div>
-        <div class="cx-stat"><div class="n">{streak}</div><div class="l">Current win streak</div></div>
-        <div class="cx-stat"><div class="n">{s.lessons.length}/{LESSONS.length}</div><div class="l">Lessons done</div></div>
+    <div class="cx-wrap">
+      <div class="cx-pagehead">
+        <h1 class="cx-h1">your <b>stats</b></h1>
+        <p class="cx-sub">Performance overview, rating progression, and recent match history for <b>{myName()}</b>.</p>
       </div>
+
       <div class="cx-stats-grid">
-        <div class="cx-stat"><div class="n"><span class="cx-win">{wins}</span> / <span class="cx-draw">{draws}</span> / <span class="cx-loss">{losses}</span></div><div class="l">Wins / draws / losses</div></div>
-        <div class="cx-stat"><div class="n">{pct(bot.filter((g) => g.result === "win").length, bot.length)}</div><div class="l">vs bots ({bot.length} games)</div></div>
-        <div class="cx-stat"><div class="n">{pct(online.filter((g) => g.result === "win").length, online.length)}</div><div class="l">vs people ({online.length} games)</div></div>
-        <div class="cx-stat"><div class="n">{bestWin ? bestWin.oppElo : "–"}</div><div class="l">Best win{bestWin ? ` (${bestWin.opp})` : ""}</div></div>
+        <div class="cx-stat"><div class="n" style={{ color: "#5fd04a" }}>{s.rating}</div><div class="l">Current Rating</div></div>
+        <div class="cx-stat"><div class="n">{s.peak}</div><div class="l">Peak Rating</div></div>
+        <div class="cx-stat"><div class="n">{total}</div><div class="l">Games Played</div></div>
+        <div class="cx-stat"><div class="n">{pct(wins, total)}</div><div class="l">Win Rate</div></div>
+        <div class="cx-stat"><div class="n">{streak}</div><div class="l">Win Streak</div></div>
+        <div class="cx-stat"><div class="n">{s.lessons.length}/{LESSONS.length}</div><div class="l">Academy Lessons</div></div>
       </div>
-      <h2 style={{ fontSize: 18, margin: "8px 0" }}>Recent games</h2>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(290px,1fr))", gap: 14, marginBottom: 20 }}>
+        <div class="cx-glass" style={{ padding: 16 }}>
+          <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>Rating Trend</div>
+          <svg viewBox="0 0 400 84" style={{ width: "100%", height: 84, display: "block" }}>
+            <path d={sparkPath} fill="none" stroke="#5fd04a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </div>
+        <div class="cx-glass" style={{ padding: 16, display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 14 }}>Win / Draw / Loss Split</div>
+            <div style={{ fontSize: 13, color: "#9ca3c0", marginTop: 6 }}>
+              <span class="cx-win">{wins} wins</span> · <span class="cx-draw">{draws} draws</span> · <span class="cx-loss">{losses} losses</span>
+            </div>
+            <div class="cx-bar">
+              {total > 0 && (
+                <>
+                  <div style={{ width: `${(wins / total) * 100}%`, background: "#5fd04a" }} />
+                  <div style={{ width: `${(draws / total) * 100}%`, background: "#94a3b8" }} />
+                  <div style={{ width: `${(losses / total) * 100}%`, background: "#ef4444" }} />
+                </>
+              )}
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 14, fontSize: 12.5, color: "#9ca3c0", marginTop: 12, flexWrap: "wrap" }}>
+            <span>vs Bots: <b>{pct(bot.filter((g) => g.result === "win").length, bot.length)}</b> ({bot.length})</span>
+            <span>vs People: <b>{pct(online.filter((g) => g.result === "win").length, online.length)}</b> ({online.length})</span>
+            <span>Best Win: <b>{bestWin ? `${bestWin.opp} (${bestWin.oppElo})` : "–"}</b></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="cx-sec">Recent Games</div>
       {total === 0 ? (
-        <p class="cx-sub">No games yet — play a bot or a person to get started!</p>
+        <div class="cx-glass" style={{ padding: 20, color: "#9ca3c0" }}>
+          No games yet — challenge a bot or another player to start building your history!
+        </div>
       ) : (
-        <table class="cx-table">
-          <thead>
-            <tr><th>Result</th><th>Opponent</th><th>Color</th><th>Moves</th><th>How</th><th>When</th></tr>
-          </thead>
-          <tbody>
-            {s.games.slice(0, 25).map((g, i) => (
-              <tr key={i}>
-                <td class={g.result === "win" ? "cx-win" : g.result === "loss" ? "cx-loss" : "cx-draw"}>{g.result}</td>
-                <td>{g.opp} ({g.oppElo})</td>
-                <td>{g.color === "w" ? "White" : "Black"}</td>
-                <td>{Math.ceil(g.moves / 2)}</td>
-                <td>{g.reason}</td>
-                <td>{new Date(g.ts).toLocaleDateString()}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <div class="cx-table-wrap">
+          <table class="cx-table">
+            <thead>
+              <tr><th>Result</th><th>Opponent</th><th>Color</th><th>Moves</th><th>Ended By</th><th>Date</th></tr>
+            </thead>
+            <tbody>
+              {s.games.slice(0, 30).map((g, i) => (
+                <tr key={i}>
+                  <td class={g.result === "win" ? "cx-win" : g.result === "loss" ? "cx-loss" : "cx-draw"}>{g.result}</td>
+                  <td>{g.opp} <span style={{ color: "#9ca3c0" }}>({g.oppElo})</span></td>
+                  <td>{g.color === "w" ? "♔ White" : "♚ Black"}</td>
+                  <td>{Math.ceil(g.moves / 2)}</td>
+                  <td>{g.reason}</td>
+                  <td>{new Date(g.ts).toLocaleDateString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
+
       <button
         type="button"
         class="cx-btn sec sm"
         style={{ marginTop: 18 }}
         onClick={() => {
-          if (window.confirm("Reset all chess stats and rating on this device?")) {
+          if (window.confirm("Reset all CookieChess stats and rating on this device?")) {
             const fresh: Stats = { rating: 800, peak: 800, games: [], lessons: [] };
             saveStats(fresh);
             setS(fresh);
           }
         }}
       >
-        reset stats
+        reset local stats
       </button>
     </div>
   );
 }
 
 // ───────────────────────── Modal shell ─────────────────────────
-
-function LeaderboardView() {
-  const [sort, setSort] = useState<"rating" | "wins">("rating");
-  const [rows, setRows] = useState<{ name: string; rating: number; peak: number; wins: number; losses: number; draws: number }[] | null>(null);
-  const me = myName().toLowerCase();
-  useEffect(() => {
-    setRows(null);
-    fetch("/api/chess/leaderboard?sort=" + sort)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => setRows(d?.rows || []))
-      .catch(() => setRows([]));
-  }, [sort]);
-  const medal = (i: number) => (i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : String(i + 1));
-  return (
-    <div>
-      <h1 class="cx-h1">Leaderboard</h1>
-      <p class="cx-sub">Top CookieChess players. Sign in to CloudSync and finish a game to appear here.</p>
-      <div class="cx-row" style={{ marginBottom: 14 }}>
-        <button type="button" class={`cx-tc${sort === "rating" ? " on" : ""}`} onClick={() => setSort("rating")}>Top rated</button>
-        <button type="button" class={`cx-tc${sort === "wins" ? " on" : ""}`} onClick={() => setSort("wins")}>Most wins</button>
-      </div>
-      {rows === null ? (
-        <div class="cx-spin" />
-      ) : rows.length === 0 ? (
-        <p class="cx-sub">No ranked players yet - be the first!</p>
-      ) : (
-        <table class="cx-table">
-          <thead><tr><th>#</th><th>Player</th><th>Rating</th><th>Peak</th><th>W</th><th>L</th><th>D</th></tr></thead>
-          <tbody>
-            {rows.map((r, i) => (
-              <tr key={r.name} class={r.name.toLowerCase() === me ? "cx-lb-me" : ""}>
-                <td>{medal(i)}</td>
-                <td><b>{r.name}</b></td>
-                <td>{r.rating}</td>
-                <td>{r.peak}</td>
-                <td class="cx-win">{r.wins}</td>
-                <td class="cx-loss">{r.losses}</td>
-                <td class="cx-draw">{r.draws}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </div>
-  );
-}
 
 export default function ChessModal() {
   const [open, setOpen] = useState(false);
@@ -1375,8 +2069,17 @@ export default function ChessModal() {
   const [searching, setSearching] = useState<string | null>(null);
   const [tcSel, setTcSel] = useState("5+0");
   const [challenges, setChallenges] = useState<Challenge[]>([]);
+  const [prefs, setPrefs] = useState(() => loadPrefs());
   const gameIdRef = useRef<string | null>(null);
   gameIdRef.current = game?.gameId || null;
+
+  const updatePrefs = (patch: Partial<{ theme: BoardThemeId; sound: boolean; evalBar: boolean }>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      savePrefs(next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     const onOpen = () => {
@@ -1414,10 +2117,10 @@ export default function ChessModal() {
           number: { value: 120, density: { enable: true, value_area: 900 } },
           color: { value: ["#ffffff", "#b9a7ff", "#8fc1ff", "#ffb3e6"] },
           shape: { type: "circle" },
-          opacity: { value: 0.7, random: true, anim: { enable: true, speed: 0.6, opacity_min: 0.15, sync: false } },
+          opacity: { value: 0.72, random: true, anim: { enable: true, speed: 0.6, opacity_min: 0.15, sync: false } },
           size: { value: 2.2, random: true },
-          line_linked: { enable: true, distance: 130, color: "#8f7bff", opacity: 0.12, width: 1 },
-          move: { enable: true, speed: 0.6, direction: "none", random: true, out_mode: "out" },
+          line_linked: { enable: true, distance: 130, color: "#8f7bff", opacity: 0.13, width: 1 },
+          move: { enable: true, speed: 0.55, direction: "none", random: true, out_mode: "out" },
         },
         interactivity: {
           detect_on: "window",
@@ -1442,7 +2145,7 @@ export default function ChessModal() {
     sc.addEventListener("load", init, { once: true });
   }, [everOpened]);
 
-  // Global chess events (match found, challenges)
+  // Global chess events
   useEffect(() => {
     const handler = (e: Event) => {
       const msg = (e as CustomEvent).detail;
@@ -1454,7 +2157,7 @@ export default function ChessModal() {
         if (String(msg.toUsername || "").toLowerCase() !== myName().toLowerCase()) return;
         if (!d.from || d.from.clientId === me) return;
         setChallenges((c) => [...c.filter((x) => x.from.clientId !== d.from.clientId), { from: d.from, tc: d.tc, at: Date.now() }]);
-        toast("info", `♟ ${d.from.name} challenged you to chess — open Play → chess`);
+        toast("info", `♟ ${d.from.name} challenged you to CookieChess — open Play → chess`);
         return;
       }
       if (msg.toClientId !== me) return;
@@ -1500,7 +2203,6 @@ export default function ChessModal() {
     };
   }, [searching]);
 
-  // Expire stale challenges
   useEffect(() => {
     if (!challenges.length) return;
     const id = window.setInterval(() => setChallenges((c) => c.filter((x) => Date.now() - x.at < 60000)), 5000);
@@ -1526,61 +2228,108 @@ export default function ChessModal() {
 
   if (!everOpened) return null;
 
-  const dockBtn = (id: Tab, icon: string, title: string) => (
+  const th = BOARD_THEMES[prefs.theme] || BOARD_THEMES.classic;
+  const quickStats = loadStats();
+
+  const dockBtn = (id: Tab, icon: string, title: string, badge = 0) => (
     <button type="button" class={`cx-dbtn${tab === id ? " on" : ""}`} title={title} onClick={() => setTab(id)}>
       <i class={`fa-solid ${icon}`}></i>
+      {badge > 0 && <span class="cx-badge">{badge}</span>}
     </button>
   );
 
   const showGame = game && game.tab === tab;
 
   return (
-    <div class="cx-root" style={{ display: open ? "flex" : "none" }}>
+    <div
+      class="cx-root"
+      style={{
+        display: open ? "flex" : "none",
+        ["--cxl" as string]: th.light,
+        ["--cxd" as string]: th.dark,
+      }}
+    >
       <div id="cx-particles" class="cx-stars" />
-      <div class="cx-main">
-        {challenges.map((c) => (
-          <div class="cx-banner" key={c.from.clientId}>
-            <span>
-              ⚔️ <b>{c.from.name}</b> ({c.from.rating}) challenges you to {c.tc.replace("+", " | ")}
-            </span>
-            <button type="button" class="cx-btn sm" onClick={() => respond(c, true)}>accept</button>
-            <button type="button" class="cx-btn sec sm" onClick={() => respond(c, false)}>decline</button>
+
+      {tab !== "home" && (
+        <div class="cx-topbar">
+          <button type="button" class="cx-brand-sm" onClick={() => setTab("home")}>
+            cookie<b>chess</b>
+          </button>
+          <div class="cx-topmeta">
+            <span class="cx-chip"><i class="fa-solid fa-chess-king" /> <b>{quickStats.rating}</b> Elo</span>
+            <span class="cx-chip"><i class="fa-solid fa-graduation-cap" /> {quickStats.lessons.length}/{LESSONS.length}</span>
           </div>
-        ))}
+        </div>
+      )}
+
+      <div class="cx-main">
+        {challenges.length > 0 && (
+          <div class="cx-wrap">
+            {challenges.map((c) => (
+              <div class="cx-banner" key={c.from.clientId}>
+                <span>
+                  ⚔️ <b>{c.from.name}</b> ({c.from.rating}) challenges you to {c.tc.replace("+", " | ")}
+                </span>
+                <button type="button" class="cx-btn sm" onClick={() => respond(c, true)}>accept</button>
+                <button type="button" class="cx-btn sec sm" onClick={() => respond(c, false)}>decline</button>
+              </div>
+            ))}
+          </div>
+        )}
+
         {tab === "home" && (
           <div class="cx-home">
             <h1 class="cx-word">cookie<b>chess</b></h1>
             <p class="cx-tag">learn it. play it. climb the board.</p>
             <div class="cx-pills">
-              <button type="button" class="cx-pillbtn" onClick={() => setTab("bots")}><i class="fa-solid fa-robot"></i>play bots</button>
-              <button type="button" class="cx-pillbtn" onClick={() => setTab("people")}><i class="fa-solid fa-user-group"></i>play people</button>
-              <button type="button" class="cx-pillbtn" onClick={() => setTab("learn")}><i class="fa-solid fa-graduation-cap"></i>learn</button>
-              <button type="button" class="cx-pillbtn" onClick={() => setTab("leaderboard")}><i class="fa-solid fa-trophy"></i>leaderboard</button>
-              <button type="button" class="cx-pillbtn" onClick={() => setTab("stats")}><i class="fa-solid fa-chart-simple"></i>stats</button>
+              <button type="button" class="cx-pillbtn" onClick={() => setTab("bots")}><i class="fa-solid fa-robot" />play bots</button>
+              <button type="button" class="cx-pillbtn" onClick={() => setTab("people")}><i class="fa-solid fa-user-group" />play people</button>
+              <button type="button" class="cx-pillbtn" onClick={() => setTab("learn")}><i class="fa-solid fa-graduation-cap" />learn</button>
+              <button type="button" class="cx-pillbtn" onClick={() => setTab("leaderboard")}><i class="fa-solid fa-trophy" />leaderboard</button>
+              <button type="button" class="cx-pillbtn" onClick={() => setTab("stats")}><i class="fa-solid fa-chart-simple" />stats</button>
+            </div>
+            <div class="cx-home-mini">
+              <span class="cx-chip"><i class="fa-solid fa-chess-king" /> Rating <b>{quickStats.rating}</b></span>
+              <span class="cx-chip"><i class="fa-solid fa-graduation-cap" /> Academy <b>{quickStats.lessons.length}/{LESSONS.length}</b></span>
+              <span class="cx-chip"><i class="fa-solid fa-gamepad" /> Games <b>{quickStats.games.length}</b></span>
             </div>
           </div>
         )}
+
         {game && (
           <div style={{ display: showGame ? "block" : "none" }}>
-            <GameView key={game.key} cfg={game} onExit={() => setGame(null)} />
+            <GameView
+              key={game.key}
+              cfg={game}
+              soundOn={prefs.sound}
+              evalBarOn={prefs.evalBar}
+              onToggleSound={() => updatePrefs({ sound: !prefs.sound })}
+              onToggleEval={() => updatePrefs({ evalBar: !prefs.evalBar })}
+              boardTheme={prefs.theme}
+              onChangeTheme={(theme) => updatePrefs({ theme })}
+              onExit={() => setGame(null)}
+            />
           </div>
         )}
+
         {!showGame && tab === "bots" && <BotsView onStart={startBot} />}
         {!showGame && tab === "people" && (
           <PeopleView searching={searching} setSearching={setSearching} tcSel={tcSel} setTcSel={setTcSel} />
         )}
-        {tab === "learn" && <LearnView />}
+        {tab === "learn" && <LearnView soundOn={prefs.sound} />}
         {tab === "leaderboard" && <LeaderboardView />}
         {tab === "stats" && <StatsView />}
       </div>
+
       <div class="cx-dock">
-        {dockBtn("home", "fa-house", "home")}
-        {dockBtn("bots", "fa-robot", "play bots")}
-        {dockBtn("people", "fa-user-group", "play people")}
-        {dockBtn("learn", "fa-graduation-cap", "learn")}
-        {dockBtn("leaderboard", "fa-trophy", "leaderboard")}
-        {dockBtn("stats", "fa-chart-simple", "stats")}
-        <button type="button" class="cx-dbtn" title="close" onClick={() => setOpen(false)}>
+        {dockBtn("home", "fa-house", "Home")}
+        {dockBtn("bots", "fa-robot", "Play Bots")}
+        {dockBtn("people", "fa-user-group", "Play People", challenges.length)}
+        {dockBtn("learn", "fa-graduation-cap", "Learn Academy")}
+        {dockBtn("leaderboard", "fa-trophy", "Leaderboard")}
+        {dockBtn("stats", "fa-chart-simple", "Stats")}
+        <button type="button" class="cx-dbtn" title="Close" onClick={() => setOpen(false)}>
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>

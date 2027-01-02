@@ -398,6 +398,17 @@ function evaluate(pos: Position): number {
   return pos.turn === "w" ? score : -score;
 }
 
+export function evalWhiteCp(pos: Position): number {
+  const st = getStatus(pos);
+  if (st.over) {
+    if (st.result === "w") return 10000;
+    if (st.result === "b") return -10000;
+    return 0;
+  }
+  const s = evaluate(pos);
+  return pos.turn === "w" ? s : -s;
+}
+
 const MATE = 100000;
 const INF = 1e9;
 
