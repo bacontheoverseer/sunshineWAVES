@@ -16603,6 +16603,77 @@ app.post("/api/chess/signal", express.json({ limit: "4kb" }), (req, res) => {
   res.json({ ok: true });
 });
 
+// CookieChess one-way bot reactions powered by Cookie AI (OpenRouter)
+const chessTalkCooldown = new Map();
+app.post("/api/chess/bot-talk", express.json({ limit: "4kb" }), async (req, res) => {
+  const b = req.body || {};
+  const botName = String(b.botName || "Bot").trim().slice(0, 40);
+  const personality = String(b.personality || "witty chess opponent").trim().slice(0, 320);
+  const event = String(b.event || "move").trim().slice(0, 40);
+  const lastMove = String(b.lastMove || "").trim().slice(0, 16);
+  const playerName = String(b.playerName || "player").trim().slice(0, 28);
+  const evalBot = Math.max(-2000, Math.min(2000, Math.round(Number(b.evalBot) || 0)));
+  const moveNum = Math.max(0, Math.min(300, Math.round(Number(b.moveNum) || 0)));
+  const fallback = String(b.fallback || "").trim().slice(0, 180);
+
+  const ip = typeof getClientIpSimple === "function" ? getClientIpSimple(req, req.socket) : "anon";
+  const now = Date.now();
+  const prev = chessTalkCooldown.get(ip) || 0;
+  if (now - prev < 2200 || !OPENROUTER_API_KEY) {
+    return res.json({ ok: true, line: fallback || "", ai: false });
+  }
+  chessTalkCooldown.set(ip, now);
+  if (chessTalkCooldown.size > 2000) chessTalkCooldown.clear();
+
+  const situation =
+    event === "start" ? `Game just started against ${playerName}. Give a short cocky or funny opening greeting.`
+    : event === "player_blunder" ? `${playerName} just blundered badly with ${lastMove}! Roast them brutally but playfully.`
+    : event === "bot_scared" ? `You are losing badly (eval ${(evalBot / 100).toFixed(1)}) after ${playerName} played ${lastMove}! Act genuinely nervous, sweating, or scared.`
+    : event === "bot_checked" ? `${playerName} just put your king in check with ${lastMove}! React with surprise or panic.`
+    : event === "bot_check" ? `You just checked ${playerName}'s king with ${lastMove}! Taunt them.`
+    : event === "bot_capture" ? `You just captured a piece with ${lastMove} (eval ${(evalBot / 100).toFixed(1)}). Glorify or tease ${playerName}.`
+    : event === "bot_win" ? `You just beat ${playerName} at chess! Drop a victorious roast or mic-drop.`
+    : event === "bot_loss" ? `${playerName} just beat you at chess! React dramatically in defeat.`
+    : event === "draw" ? `The game ended in a draw against ${playerName}. React in character.`
+    : `Move ${moveNum}, last move was ${lastMove}, your position eval is ${(evalBot / 100).toFixed(1)} (positive = you winning, negative = you losing). Give a short reaction.`;
+
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 7000);
+  try {
+    const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${OPENROUTER_API_KEY}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://operationcookie.org",
+        "X-Title": "Operation Cookie - CookieChess",
+      },
+      body: JSON.stringify({
+        model: OPENROUTER_MODEL,
+        messages: [
+          {
+            role: "system",
+            content: `You are ${botName}, a chess bot playing against ${playerName}. Personality: ${personality}. Write ONE short punchy in-character reaction (5 to 18 words max). No quotes around your reply, no markdown, no hashtags, PG-13.`,
+          },
+          { role: "user", content: situation },
+        ],
+        max_tokens: 64,
+        temperature: 0.92,
+      }),
+      signal: ctrl.signal,
+    });
+    clearTimeout(t);
+    const data = await r.json().catch(() => null);
+    let line = String(data?.choices?.[0]?.message?.content || "").trim();
+    line = line.replace(/^["'`]+|["'`]+$/g, "").replace(/\s+/g, " ").slice(0, 180);
+    if (!r.ok || !line) return res.json({ ok: true, line: fallback || "", ai: false });
+    return res.json({ ok: true, line, ai: true });
+  } catch {
+    clearTimeout(t);
+    return res.json({ ok: true, line: fallback || "", ai: false });
+  }
+});
+
 // CookieChess leaderboard (persisted in shared KV; signed-in players only)
 const CHESS_LB_KEY = "chess_leaderboard_v1";
 async function chessLbLoad() {

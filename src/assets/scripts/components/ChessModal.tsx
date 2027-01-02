@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   BOT_LEVELS,
+  PERSONALITY_PRESETS,
   type BotLevel,
   type Color,
   type Move,
   type Position,
   chooseBotMove,
+  engineParamsForElo,
   evalWhiteCp,
   findHint,
   getStatus,
@@ -89,6 +91,124 @@ const TIME_CONTROLS: { id: string; label: string; group: string; icon: string }[
 
 const STATS_KEY = "cookie_chess_stats_v1";
 const PREFS_KEY = "cookie_chess_prefs_v1";
+const CUSTOM_BOTS_KEY = "cookie_chess_custom_bots_v1";
+
+function loadCustomBots(): BotLevel[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_BOTS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter((b) => b && typeof b.name === "string" && typeof b.elo === "number")
+      .map((b) => ({
+        ...b,
+        category: "custom" as const,
+        ...engineParamsForElo(b.elo),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomBots(bots: BotLevel[]) {
+  try {
+    localStorage.setItem(CUSTOM_BOTS_KEY, JSON.stringify(bots.slice(0, 24)));
+  } catch {
+    toast("error", "storage full — try a smaller bot picture");
+  }
+}
+
+function compressAvatarFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("read failed"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("bad image"));
+      img.onload = () => {
+        const size = 160;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return reject(new Error("no ctx"));
+        const side = Math.min(img.width, img.height);
+        const sx = (img.width - side) / 2;
+        const sy = (img.height - side) / 2;
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+        resolve(canvas.toDataURL("image/jpeg", 0.8));
+      };
+      img.src = String(reader.result || "");
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function pickQuip(bot: BotLevel | undefined, event: string): string {
+  const q = bot?.quips;
+  const pick = (arr?: string[]) => (arr && arr.length ? arr[Math.floor(Math.random() * arr.length)] : "");
+  if (q) {
+    if (event === "start") return pick(q.start);
+    if (event === "player_blunder") return pick(q.blunder);
+    if (event === "bot_scared" || event === "bot_checked") return pick(q.scared);
+    if (event === "bot_win") return pick(q.win);
+    if (event === "bot_loss") return pick(q.loss);
+    if (event === "bot_capture" || event === "bot_check" || event === "move") return pick(q.winning);
+  }
+  const defaults: Record<string, string> = {
+    start: "Let's see what you've got!",
+    player_blunder: "Oof... did you really mean to play that?",
+    bot_scared: "Whoa, hold on—I'm actually getting nervous!",
+    bot_checked: "Hey! Watch where you point that check!",
+    bot_check: "Check! Better protect that king.",
+    bot_capture: "Yoink! I'll gladly take that piece.",
+    bot_win: "Checkmate! Better luck next game!",
+    bot_loss: "No way... you actually beat me! GG!",
+    draw: "A draw! Fair fight.",
+    move: "Interesting move... let's see where this goes.",
+  };
+  return defaults[event] || "";
+}
+
+function BotAvatar({ bot, size = 44 }: { bot?: BotLevel; size?: number }) {
+  if (bot?.avatar) {
+    return (
+      <img
+        src={bot.avatar}
+        alt={bot.name}
+        style={{
+          width: size,
+          height: size,
+          borderRadius: Math.round(size * 0.24),
+          objectFit: "cover",
+          flexShrink: 0,
+          border: `1.5px solid ${bot.accent || "rgba(95,208,74,.45)"}`,
+          boxShadow: `0 4px 16px rgba(0,0,0,.4)`,
+          display: "block",
+        }}
+      />
+    );
+  }
+  return (
+    <div
+      style={{
+        width: size,
+        height: size,
+        borderRadius: Math.round(size * 0.24),
+        background: "rgba(255,255,255,.08)",
+        border: `1.5px solid ${bot?.accent || "rgba(255,255,255,.14)"}`,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        fontSize: Math.round(size * 0.56),
+        flexShrink: 0,
+      }}
+    >
+      {bot?.emoji || "🤖"}
+    </div>
+  );
+}
 
 function loadPrefs(): { theme: BoardThemeId; sound: boolean; evalBar: boolean } {
   try {
@@ -360,6 +480,13 @@ const CSS = `
 .cx-quiz-opt.ok{background:rgba(95,208,74,.2);border-color:#5fd04a;color:#bbf7d0}
 .cx-quiz-opt.bad{background:rgba(239,68,68,.2);border-color:#f87171;color:#fecaca}
 .cx-good{color:#9bf288;font-weight:700;font-size:14px}.cx-bad{color:#fca5a5;font-weight:700;font-size:14px}
+.cx-talk{padding:10px 12px;border-bottom:1px solid rgba(255,255,255,.08);background:linear-gradient(135deg,rgba(95,208,74,.09),rgba(124,72,210,.12));display:flex;gap:10px;align-items:flex-start}
+.cx-talk-bubble{flex:1;min-width:0;font-size:13px;line-height:1.45;color:#eef1ff}
+.cx-talk-name{font-size:11px;font-weight:700;color:#8ef07a;text-transform:uppercase;letter-spacing:.06em;margin-bottom:2px;display:flex;align-items:center;justify-content:space-between}
+.cx-creator{padding:20px;margin-bottom:18px;display:grid;grid-template-columns:150px 1fr;gap:18px;align-items:start}
+.cx-textarea{background:rgba(8,10,22,.72);border:1px solid rgba(255,255,255,.14);color:#fff;border-radius:14px;padding:10px 14px;font-size:13.5px;font-family:inherit;width:100%;box-sizing:border-box;resize:vertical;min-height:68px;outline:none}
+.cx-textarea:focus{border-color:#5fd04a}
+@media (max-width:700px){.cx-creator{grid-template-columns:1fr}}
 @media (max-width:900px){
 .cx-root{--cxb:min(calc(100vw - 50px),calc(100vh - 420px))}
 .cx-main{padding:10px 10px 90px}
@@ -668,13 +795,54 @@ function GameView({
   const clocksRef = useRef(clocks);
   const [drawIncoming, setDrawIncoming] = useState(false);
   const [drawSent, setDrawSent] = useState(false);
+  const [talkOn, setTalkOn] = useState(true);
+  const [botLine, setBotLine] = useState<string>("");
+  const [botTyping, setBotTyping] = useState(false);
+  const lastTalkAtRef = useRef(0);
+  const prevEvalBotRef = useRef(0);
   const recordedRef = useRef(false);
   const movesRef = useRef<HTMLDivElement | null>(null);
   const myColor = cfg.myColor;
   const orientation: Color = flipped ? opposite(myColor) : myColor;
   const oppName = online ? cfg.opp?.name || "Opponent" : cfg.bot?.name || "Bot";
   const oppRating = online ? cfg.opp?.rating || 800 : cfg.bot?.elo || 800;
+  const oppRatingLabel = online ? String(oppRating) : cfg.bot?.displayElo || String(oppRating);
   const myRating = useMemo(() => loadStats().rating, []);
+
+  const triggerBotTalk = useCallback(
+    (event: string, lastMoveSan: string, evalBot: number, moveNum: number, force = false) => {
+      if (cfg.mode !== "bot" || !cfg.bot || !talkOn) return;
+      const now = Date.now();
+      if (!force && now - lastTalkAtRef.current < 3200) return;
+      lastTalkAtRef.current = now;
+      const fallback = pickQuip(cfg.bot, event);
+      if (fallback) setBotLine(fallback);
+      setBotTyping(true);
+      void post("/api/chess/bot-talk", {
+        botName: cfg.bot.name,
+        personality: cfg.bot.personality,
+        event,
+        lastMove: lastMoveSan,
+        evalBot,
+        moveNum,
+        playerName: myName(),
+        fallback,
+      })
+        .then((r) => (r && r.ok ? r.json().catch(() => null) : null))
+        .then((d) => {
+          if (d?.line) setBotLine(String(d.line));
+        })
+        .finally(() => setBotTyping(false));
+    },
+    [cfg.mode, cfg.bot, talkOn],
+  );
+
+  // Opening trash-talk when starting a bot match
+  useEffect(() => {
+    if (cfg.mode === "bot" && cfg.bot) {
+      triggerBotTalk("start", "", 0, 0, true);
+    }
+  }, [cfg.key]);
 
   const sendSignal = useCallback(
     (kind: string, data?: Record<string, unknown>) => {
@@ -742,10 +910,40 @@ function GameView({
       setHint(null);
       if (st.over) {
         finish(st.result as Color | "draw", st.reason || "");
-      } else if (inCheck(np)) {
-        playSfx("check", soundOn);
+        if (cfg.mode === "bot") {
+          const ev = st.result === "draw" ? "draw" : st.result === myColor ? "bot_loss" : "bot_win";
+          triggerBotTalk(ev, san, 0, next.moves.length, true);
+        }
       } else {
-        playSfx(isCap ? "cap" : "move", soundOn);
+        const chk = inCheck(np);
+        if (chk) playSfx("check", soundOn);
+        else playSfx(isCap ? "cap" : "move", soundOn);
+
+        // One-way Cookie AI bot reaction based on what just happened!
+        if (cfg.mode === "bot" && cfg.bot) {
+          const cpW = evalWhiteCp(np);
+          const evalBot = myColor === "w" ? -cpW : cpW;
+          const swingForBot = evalBot - prevEvalBotRef.current;
+          prevEvalBotRef.current = evalBot;
+          const playerMoved = mover === myColor;
+          if (playerMoved) {
+            if (swingForBot >= 190) {
+              triggerBotTalk("player_blunder", san, evalBot, next.moves.length, true);
+            } else if (chk) {
+              triggerBotTalk("bot_checked", san, evalBot, next.moves.length);
+            } else if (evalBot <= -260 && (swingForBot <= -110 || next.moves.length % 4 === 0)) {
+              triggerBotTalk("bot_scared", san, evalBot, next.moves.length);
+            }
+          } else {
+            if (chk) {
+              triggerBotTalk("bot_check", san, evalBot, next.moves.length);
+            } else if (isCap && evalBot >= 100) {
+              triggerBotTalk("bot_capture", san, evalBot, next.moves.length);
+            } else if (next.moves.length % 6 === 0) {
+              triggerBotTalk(evalBot <= -220 ? "bot_scared" : "move", san, evalBot, next.moves.length);
+            }
+          }
+        }
       }
       if (online && cur.moves.length >= 2) {
         const c = { ...clocksRef.current, [mover]: clocksRef.current[mover] + incMs };
@@ -936,16 +1134,21 @@ function GameView({
   const playerBar = (c: Color) => {
     const isMe = c === myColor;
     const name = isMe ? myName() : oppName;
-    const rating = isMe ? myRating : oppRating;
+    const ratingLbl = isMe ? String(myRating) : oppRatingLabel;
     const lead = c === "w" ? mat.diff : -mat.diff;
-    const avatar = isMe ? "🙂" : online ? "👤" : cfg.bot?.emoji || "🤖";
     const active = !g.result && g.pos.turn === c && (!online || g.moves.length >= 2);
     return (
       <div class="cx-pbar">
-        <div class="cx-av">{avatar}</div>
+        {isMe ? (
+          <div class="cx-av">🙂</div>
+        ) : online ? (
+          <div class="cx-av">👤</div>
+        ) : (
+          <BotAvatar bot={cfg.bot} size={36} />
+        )}
         <div>
           <div class="cx-pname">
-            {name} <span class="cx-prat">({rating})</span>
+            {name} <span class="cx-prat">({ratingLbl})</span>
           </div>
           <div class="cx-cap">
             {mat.capturedBy(c)}
@@ -1017,9 +1220,20 @@ function GameView({
 
       <div class="cx-panel">
         <div class="cx-phead">
-          <span>{cfg.mode === "bot" ? `${cfg.bot?.emoji} ${cfg.bot?.name}` : `⚔️ vs ${oppName}`}</span>
+          <span>{cfg.mode === "bot" ? `${cfg.bot?.name}` : `⚔️ vs ${oppName}`}</span>
           {online && <span class="cx-pill g">{cfg.tc?.replace("+", " | ")}</span>}
+          {cfg.mode === "bot" && <span class="cx-pill g">{oppRatingLabel} Elo</span>}
           <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+            {cfg.mode === "bot" && (
+              <button
+                type="button"
+                class="cx-btn sec sm"
+                title={talkOn ? "Mute bot chatter" : "Unmute bot chatter"}
+                onClick={() => setTalkOn((v) => !v)}
+              >
+                <i class={`fa-solid ${talkOn ? "fa-comment-dots" : "fa-comment-slash"}`} style={talkOn ? { color: "#5fd04a" } : undefined} />
+              </button>
+            )}
             <button type="button" class="cx-btn sec sm" title="Toggle sounds" onClick={onToggleSound}>
               <i class={`fa-solid ${soundOn ? "fa-volume-high" : "fa-volume-xmark"}`} />
             </button>
@@ -1033,6 +1247,19 @@ function GameView({
             </button>
           </div>
         </div>
+
+        {cfg.mode === "bot" && cfg.bot && talkOn && (
+          <div class="cx-talk">
+            <BotAvatar bot={cfg.bot} size={38} />
+            <div class="cx-talk-bubble">
+              <div class="cx-talk-name">
+                <span>{cfg.bot.name}</span>
+                {botTyping && <span style={{ color: "#9ca3c0", fontWeight: 500 }}>typing…</span>}
+              </div>
+              <div>{botLine || "Your move."}</div>
+            </div>
+          </div>
+        )}
 
         <div class="cx-scrubber">
           <button type="button" disabled={activeView.ply === 0} title="Start" onClick={() => setViewPly(0)}>|◀</button>
@@ -1194,8 +1421,22 @@ function GameView({
 // ───────────────────────── Play Bots ─────────────────────────
 
 function BotsView({ onStart }: { onStart: (bot: BotLevel, color: Color) => void }) {
-  const [sel, setSel] = useState<BotLevel>(BOT_LEVELS[2]);
+  const [customBots, setCustomBots] = useState<BotLevel[]>(() => loadCustomBots());
+  const allBots = useMemo(() => [...BOT_LEVELS, ...customBots], [customBots]);
+  const [sel, setSel] = useState<BotLevel>(() => BOT_LEVELS.find((b) => b.id === "gotham") || BOT_LEVELS[0]);
   const [color, setColor] = useState<"w" | "b" | "r">("w");
+  const [filter, setFilter] = useState<"all" | "icon" | "cookie" | "custom">("all");
+  const [creating, setCreating] = useState(false);
+
+  // Custom bot builder state
+  const [cName, setCName] = useState("");
+  const [cElo, setCElo] = useState(1200);
+  const [cEmoji, setCEmoji] = useState("🤖");
+  const [cAvatar, setCAvatar] = useState<string>("");
+  const [cPreset, setCPreset] = useState(PERSONALITY_PRESETS[0].id);
+  const [cPersonality, setCPersonality] = useState(PERSONALITY_PRESETS[0].prompt);
+  const [cBlurb, setCBlurb] = useState("");
+
   const stats = useMemo(() => loadStats(), []);
 
   useEffect(() => {
@@ -1219,30 +1460,211 @@ function BotsView({ onStart }: { onStart: (bot: BotLevel, color: Color) => void 
     return { w, l };
   };
 
-  const tiers: { label: string; bots: BotLevel[] }[] = [
-    { label: "Beginner · 400–800", bots: BOT_LEVELS.filter((b) => b.elo <= 800) },
-    { label: "Intermediate · 1000–1400", bots: BOT_LEVELS.filter((b) => b.elo >= 1000 && b.elo <= 1400) },
-    { label: "Master · 1700–2000", bots: BOT_LEVELS.filter((b) => b.elo >= 1700) },
-  ];
+  const eloTierName = (e: number) =>
+    e < 600 ? "Beginner" : e < 1000 ? "Casual" : e < 1400 ? "Club" : e < 1800 ? "Expert" : e < 2200 ? "Master" : "Grandmaster";
 
-  const beatenCount = BOT_LEVELS.filter((b) => botRec(b.name).w > 0).length;
+  const onPickImage = async (ev: Event) => {
+    const input = ev.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressAvatarFile(file);
+      setCAvatar(dataUrl);
+    } catch {
+      toast("error", "couldn't load that image");
+    }
+  };
+
+  const saveNewBot = () => {
+    const cleanName = cName.trim().slice(0, 28);
+    if (!cleanName) {
+      toast("error", "give your bot a name first!");
+      return;
+    }
+    const presetObj = PERSONALITY_PRESETS.find((p) => p.id === cPreset);
+    const newBot: BotLevel = {
+      id: "custom_" + Date.now().toString(36),
+      name: cleanName,
+      elo: cElo,
+      category: "custom",
+      emoji: cEmoji || "🤖",
+      avatar: cAvatar || undefined,
+      accent: "#5fd04a",
+      blurb: cBlurb.trim().slice(0, 90) || `${presetObj?.label || "Custom"} · ${cElo} Elo`,
+      personality: cPersonality.trim().slice(0, 320) || presetObj?.prompt || "Witty chess opponent",
+      ...engineParamsForElo(cElo),
+    };
+    const next = [newBot, ...customBots];
+    saveCustomBots(next);
+    setCustomBots(next);
+    setSel(newBot);
+    setCreating(false);
+    setFilter("all");
+    setCName("");
+    setCBlurb("");
+    setCAvatar("");
+    toast("success", `created custom bot: ${newBot.name}`);
+  };
+
+  const deleteCustomBot = (id: string, ev: Event) => {
+    ev.stopPropagation();
+    const next = customBots.filter((b) => b.id !== id);
+    saveCustomBots(next);
+    setCustomBots(next);
+    if (sel.id === id) setSel(BOT_LEVELS[0]);
+  };
+
+  const sections: { key: "icon" | "cookie" | "custom"; label: string; bots: BotLevel[] }[] = [
+    { key: "icon", label: "Chess Legends & Icons", bots: BOT_LEVELS.filter((b) => b.category === "icon") },
+    { key: "custom", label: "Your Custom Bots", bots: customBots },
+    { key: "cookie", label: "Cookie Originals", bots: BOT_LEVELS.filter((b) => b.category === "cookie") },
+  ].filter((sec) => (filter === "all" ? sec.bots.length > 0 : sec.key === filter));
+
+  const beatenCount = allBots.filter((b) => botRec(b.name).w > 0).length;
 
   return (
     <div class="cx-wrap">
-      <div class="cx-pagehead">
-        <h1 class="cx-h1">play <b>bots</b></h1>
-        <p class="cx-sub">
-          Train against 8 cookie personalities from 400 to 2000 Elo · <b>{beatenCount}/{BOT_LEVELS.length}</b> defeated.
-        </p>
+      <div class="cx-pagehead" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <h1 class="cx-h1">play <b>bots</b></h1>
+          <p class="cx-sub">
+            Battle chess legends, cookie bots, or create your own AI personality · <b>{beatenCount}/{allBots.length}</b> beaten.
+          </p>
+        </div>
+        <button type="button" class="cx-btn sm" onClick={() => setCreating((v) => !v)}>
+          <i class={`fa-solid ${creating ? "fa-xmark" : "fa-plus"}`} /> {creating ? "Close Builder" : "Create Custom Bot"}
+        </button>
       </div>
+
+      {creating && (
+        <div class="cx-glass cx-creator">
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+            <BotAvatar
+              bot={{
+                id: "preview",
+                name: cName || "Preview",
+                elo: cElo,
+                emoji: cEmoji,
+                avatar: cAvatar || undefined,
+                blurb: "",
+                personality: "",
+                depth: 1,
+                timeMs: 0,
+                noise: 0,
+                blunder: 0,
+              }}
+              size={112}
+            />
+            <label class="cx-btn sec sm" style={{ cursor: "pointer" }}>
+              <i class="fa-solid fa-upload" /> Upload Photo
+              <input type="file" accept="image/*" style={{ display: "none" }} onChange={onPickImage} />
+            </label>
+            {cAvatar && (
+              <button type="button" class="cx-btn sec sm" onClick={() => setCAvatar("")}>
+                remove photo
+              </button>
+            )}
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", justifyContent: "center" }}>
+              {["🤖", "😈", "🧙", "🐱", "👾", "🔥", "👑", "💀"].map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => { setCEmoji(em); setCAvatar(""); }}
+                  style={{
+                    background: cEmoji === em && !cAvatar ? "rgba(95,208,74,.25)" : "rgba(255,255,255,.06)",
+                    border: "1px solid rgba(255,255,255,.12)",
+                    borderRadius: 8,
+                    padding: "4px 6px",
+                    cursor: "pointer",
+                    fontSize: 16,
+                  }}
+                >
+                  {em}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <b style={{ fontSize: 18 }}>Build a Custom Bot</b>
+            <div class="cx-row">
+              <input
+                class="cx-input"
+                style={{ flex: 1 }}
+                placeholder="Bot name (e.g. Evil Steve)"
+                value={cName}
+                onInput={(e) => setCName((e.currentTarget as HTMLInputElement).value)}
+              />
+              <input
+                class="cx-input"
+                style={{ flex: 1 }}
+                placeholder="Short bio (optional)"
+                value={cBlurb}
+                onInput={(e) => setCBlurb((e.currentTarget as HTMLInputElement).value)}
+              />
+            </div>
+
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 4 }}>
+                <span>Strength (Elo)</span>
+                <b style={{ color: "#5fd04a" }}>{cElo} Elo · {eloTierName(cElo)}</b>
+              </div>
+              <input
+                type="range"
+                min="200"
+                max="2500"
+                step="50"
+                value={cElo}
+                style={{ width: "100%", accentColor: "#5fd04a" }}
+                onInput={(e) => setCElo(parseInt((e.currentTarget as HTMLInputElement).value, 10))}
+              />
+            </div>
+
+            <div>
+              <div style={{ fontSize: 13, marginBottom: 6, color: "#cbd5f5" }}>Personality Preset (Cookie AI trash-talk style):</div>
+              <div class="cx-row" style={{ gap: 6, marginBottom: 8 }}>
+                {PERSONALITY_PRESETS.map((pr) => (
+                  <button
+                    key={pr.id}
+                    type="button"
+                    class={`cx-btn sm ${cPreset === pr.id ? "" : "sec"}`}
+                    onClick={() => {
+                      setCPreset(pr.id);
+                      setCPersonality(pr.prompt);
+                    }}
+                  >
+                    {pr.label}
+                  </button>
+                ))}
+              </div>
+              <textarea
+                class="cx-textarea"
+                placeholder="Describe how your bot talks, roasts, or panics during the game…"
+                value={cPersonality}
+                onInput={(e) => setCPersonality((e.currentTarget as HTMLTextAreaElement).value)}
+              />
+            </div>
+
+            <div class="cx-row">
+              <button type="button" class="cx-btn sm" onClick={saveNewBot}>
+                <i class="fa-solid fa-check" /> Save Bot
+              </button>
+              <button type="button" class="cx-btn sec sm" onClick={() => setCreating(false)}>
+                cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div class="cx-banner" style={{ justifyContent: "space-between" }}>
         <div class="cx-row" style={{ gap: 14 }}>
-          <span style={{ fontSize: 38 }}>{sel.emoji}</span>
+          <BotAvatar bot={sel} size={52} />
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <b style={{ fontSize: 18 }}>{sel.name}</b>
-              <span class="cx-pill g">{sel.elo} Elo</span>
+              <span class="cx-pill g">{sel.displayElo || sel.elo} Elo</span>
+              <span class="cx-pill p"><i class="fa-solid fa-comment-dots" /> Cookie AI voice</span>
             </div>
             <div style={{ color: "#9ca3c0", fontSize: 13, marginTop: 2 }}>{sel.blurb}</div>
           </div>
@@ -1274,34 +1696,72 @@ function BotsView({ onStart }: { onStart: (bot: BotLevel, color: Color) => void 
         </div>
       </div>
 
-      {tiers.map((tier) => (
-        <div key={tier.label}>
-          <div class="cx-sec">{tier.label}</div>
-          <div class="cx-grid">
-            {tier.bots.map((b) => {
-              const rec = botRec(b.name);
-              return (
-                <button key={b.id} type="button" class={`cx-card${sel.id === b.id ? " on" : ""}`} onClick={() => setSel(b)}>
-                  <div class="cx-card-top">
-                    <span class="big">{b.emoji}</span>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      {rec.w > 0 && <span class="cx-pill g">✓ beaten</span>}
-                      <span class="cx-pill">{b.elo}</span>
-                    </div>
-                  </div>
-                  <b>{b.name}</b>
-                  <p>{b.blurb}</p>
-                  {(rec.w > 0 || rec.l > 0) && (
-                    <div style={{ fontSize: 11.5, color: "#9ca3c0", marginTop: 2 }}>
-                      Record: <span class="cx-win">{rec.w}W</span> – <span class="cx-loss">{rec.l}L</span>
-                    </div>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+      <div class="cx-row" style={{ marginBottom: 6 }}>
+        {(
+          [
+            ["all", "All Bots"],
+            ["icon", "Legends & Icons"],
+            ["custom", `Custom (${customBots.length})`],
+            ["cookie", "Cookie Originals"],
+          ] as const
+        ).map(([id, label]) => (
+          <button key={id} type="button" class={`cx-btn sm ${filter === id ? "" : "sec"}`} onClick={() => setFilter(id)}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {filter === "custom" && customBots.length === 0 ? (
+        <div class="cx-glass" style={{ padding: 24, textAlign: "center", color: "#9ca3c0", marginTop: 12 }}>
+          No custom bots yet — click <b>Create Custom Bot</b> above to upload a picture, pick an Elo, and design their personality!
         </div>
-      ))}
+      ) : (
+        sections.map((sec) => (
+          <div key={sec.key}>
+            <div class="cx-sec">{sec.label}</div>
+            <div class="cx-grid">
+              {sec.bots.map((b) => {
+                const rec = botRec(b.name);
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    class={`cx-card${sel.id === b.id ? " on" : ""}`}
+                    onClick={() => setSel(b)}
+                  >
+                    <div class="cx-card-top">
+                      <BotAvatar bot={b} size={48} />
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        {rec.w > 0 && <span class="cx-pill g">✓</span>}
+                        <span class="cx-pill" style={b.id === "mittens" ? { borderColor: "rgba(239,68,68,.5)", color: "#fca5a5" } : undefined}>
+                          {b.displayElo || b.elo}
+                        </span>
+                        {b.category === "custom" && (
+                          <span
+                            role="button"
+                            title="Delete custom bot"
+                            onClick={(ev) => deleteCustomBot(b.id, ev)}
+                            style={{ color: "#f87171", padding: "2px 6px", fontSize: 13 }}
+                          >
+                            <i class="fa-solid fa-trash" />
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <b>{b.name}</b>
+                    <p>{b.blurb}</p>
+                    {(rec.w > 0 || rec.l > 0) && (
+                      <div style={{ fontSize: 11.5, color: "#9ca3c0", marginTop: 2 }}>
+                        Record: <span class="cx-win">{rec.w}W</span> – <span class="cx-loss">{rec.l}L</span>
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))
+      )}
     </div>
   );
 }
