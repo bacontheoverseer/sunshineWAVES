@@ -16887,6 +16887,398 @@ app.post("/api/chess/leaderboard", express.json({ limit: "2kb" }), async (req, r
   res.json({ ok: true });
 });
 
+// ==================== CookieCheckers (Competitive 3-Move Online, AI Trash-Talk, Arena & Leaderboard) ====================
+const checkersQueue = new Map();
+const checkersPlayingNow = new Map();
+const checkersActiveMatches = new Map();
+const CHECKERS_TCS = new Set(["1+0", "3+2", "5+0", "10+0", "15+10"]);
+const CHECKERS_SIGNAL_KINDS = new Set(["move", "resign", "draw-offer", "draw-accept"]);
+
+function checkersEmitToClient(toClientId, event, data) {
+  try {
+    broadcastToClients({ type: "checkers-event", event, toClientId, data }, toClientId);
+  } catch {}
+}
+function checkersStartGame(a, b, tc, wager = 0) {
+  const gameId = chessNewGameId();
+  const aRed = Math.random() < 0.5;
+  const red = aRed ? a : b;
+  const white = aRed ? b : a;
+  const cleanWager = Math.max(0, Math.min(500, Math.round(Number(wager) || 0)));
+  const ballotSeed = Math.floor(Math.random() * 2147483647);
+  checkersActiveMatches.set(gameId, {
+    gameId,
+    red: { name: red.name, rating: red.rating },
+    white: { name: white.name, rating: white.rating },
+    tc,
+    wager: cleanWager,
+    ballotSeed,
+    startedAt: Date.now(),
+  });
+  if (checkersActiveMatches.size > 120) {
+    const first = checkersActiveMatches.keys().next().value;
+    if (first) checkersActiveMatches.delete(first);
+  }
+  const mk = (me, opp, color) => ({
+    gameId,
+    color,
+    tc,
+    wager: cleanWager,
+    ballotSeed,
+    opponent: { name: opp.name, rating: opp.rating, clientId: opp.clientId },
+  });
+  checkersEmitToClient(red.clientId, "match", mk(red, white, "r"));
+  checkersEmitToClient(white.clientId, "match", mk(white, red, "w"));
+  return gameId;
+}
+function checkersPruneQueue() {
+  const now = Date.now();
+  for (const [k, v] of checkersQueue.entries()) {
+    if (now - v.at > 30000) checkersQueue.delete(k);
+  }
+}
+
+app.post("/api/checkers/queue", express.json({ limit: "4kb" }), (req, res) => {
+  const b = req.body || {};
+  const clientId = String(b.clientId || "").slice(0, 80);
+  const tc = CHECKERS_TCS.has(String(b.tc)) ? String(b.tc) : "5+0";
+  if (!clientId) return res.status(400).json({ ok: false, error: "clientId required" });
+  checkersPruneQueue();
+  const me = {
+    clientId,
+    name: chessCleanName(b.name, clientId),
+    rating: Math.max(100, Math.min(3200, Math.round(Number(b.rating) || 800))),
+    tc,
+    at: Date.now(),
+  };
+  let best = null;
+  for (const w of checkersQueue.values()) {
+    if (w.clientId === clientId || w.tc !== tc) continue;
+    if (w.name.toLowerCase() === me.name.toLowerCase()) continue;
+    if (!best || Math.abs(w.rating - me.rating) < Math.abs(best.rating - me.rating)) best = w;
+  }
+  if (best) {
+    checkersQueue.delete(best.clientId);
+    checkersQueue.delete(clientId);
+    checkersStartGame(me, best, tc);
+    return res.json({ ok: true, matched: true });
+  }
+  checkersQueue.set(clientId, me);
+  res.json({ ok: true, matched: false, waiting: checkersQueue.size });
+});
+
+app.post("/api/checkers/cancel", express.json({ limit: "2kb" }), (req, res) => {
+  checkersQueue.delete(String(req.body?.clientId || ""));
+  res.json({ ok: true });
+});
+
+app.post("/api/checkers/challenge", express.json({ limit: "4kb" }), (req, res) => {
+  const b = req.body || {};
+  const clientId = String(b.clientId || "").slice(0, 80);
+  const toUsername = String(b.toUsername || "").trim().replace(/^@+/, "").slice(0, 32);
+  if (!clientId || !toUsername) return res.status(400).json({ ok: false, error: "missing fields" });
+  const tc = CHECKERS_TCS.has(String(b.tc)) ? String(b.tc) : "5+0";
+  const from = {
+    clientId,
+    name: chessCleanName(b.name, clientId),
+    rating: Math.max(100, Math.min(3200, Math.round(Number(b.rating) || 800))),
+  };
+  if (from.name.toLowerCase() === toUsername.toLowerCase()) {
+    return res.status(400).json({ ok: false, error: "you can't challenge yourself" });
+  }
+  const wager = Math.max(0, Math.min(500, Math.round(Number(b.wager) || 0)));
+  try {
+    broadcastToClients(
+      { type: "checkers-event", event: "challenge", toUsername: toUsername.toLowerCase(), data: { from, tc, wager, at: Date.now() } },
+      toUsername.toLowerCase(),
+    );
+  } catch {}
+  res.json({ ok: true });
+});
+
+app.post("/api/checkers/respond", express.json({ limit: "4kb" }), (req, res) => {
+  const b = req.body || {};
+  const clientId = String(b.clientId || "").slice(0, 80);
+  const ch = b.challenger || {};
+  const chId = String(ch.clientId || "").slice(0, 80);
+  if (!clientId || !chId) return res.status(400).json({ ok: false, error: "missing fields" });
+  const tc = CHECKERS_TCS.has(String(b.tc)) ? String(b.tc) : "5+0";
+  const me = {
+    clientId,
+    name: chessCleanName(b.name, clientId),
+    rating: Math.max(100, Math.min(3200, Math.round(Number(b.rating) || 800))),
+  };
+  if (!b.accept) {
+    checkersEmitToClient(chId, "challenge-declined", { name: me.name });
+    return res.json({ ok: true });
+  }
+  const challenger = {
+    clientId: chId,
+    name: chessCleanName(ch.name, chId),
+    rating: Math.max(100, Math.min(3200, Math.round(Number(ch.rating) || 800))),
+  };
+  const wager = Math.max(0, Math.min(500, Math.round(Number(b.wager) || 0)));
+  checkersStartGame(me, challenger, tc, wager);
+  res.json({ ok: true });
+});
+
+app.post("/api/checkers/signal", express.json({ limit: "4kb" }), (req, res) => {
+  const b = req.body || {};
+  const kind = String(b.kind || "");
+  const toClientId = String(b.toClientId || "").slice(0, 80);
+  if (!CHECKERS_SIGNAL_KINDS.has(kind) || !toClientId) {
+    return res.status(400).json({ ok: false, error: "bad signal" });
+  }
+  const d = b.data && typeof b.data === "object" ? b.data : {};
+  const data = {
+    gameId: String(b.gameId || "").slice(0, 40),
+    from: Number.isInteger(d.from) ? d.from : undefined,
+    to: Number.isInteger(d.to) ? d.to : undefined,
+    clocks: d.clocks && typeof d.clocks === "object"
+      ? { r: Number(d.clocks.r) || 0, w: Number(d.clocks.w) || 0 }
+      : undefined,
+  };
+  checkersEmitToClient(toClientId, kind, data);
+  res.json({ ok: true });
+});
+
+const checkersTalkCooldown = new Map();
+app.post("/api/checkers/bot-talk", express.json({ limit: "4kb" }), async (req, res) => {
+  const b = req.body || {};
+  const botName = String(b.botName || "Bot").trim().slice(0, 40);
+  const personality = String(b.personality || "witty competitive checkers opponent").trim().slice(0, 320);
+  const event = String(b.event || "move").trim().slice(0, 40);
+  const lastMove = String(b.lastMove || "").trim().slice(0, 64);
+  const playerName = String(b.playerName || "player").trim().slice(0, 28);
+  const evalBot = Math.max(-2000, Math.min(2000, Math.round(Number(b.evalBot) || 0)));
+  const moveNum = Math.max(0, Math.min(300, Math.round(Number(b.moveNum) || 0)));
+  const fallback = String(b.fallback || "").trim().slice(0, 180);
+
+  const ip = typeof getClientIpSimple === "function" ? getClientIpSimple(req, req.socket) : "anon";
+  const now = Date.now();
+  const prev = checkersTalkCooldown.get(ip) || 0;
+  if (now - prev < 2200 || !OPENROUTER_API_KEY) {
+    return res.json({ ok: true, line: fallback || "", ai: false });
+  }
+  checkersTalkCooldown.set(ip, now);
+  if (checkersTalkCooldown.size > 2000) checkersTalkCooldown.clear();
+
+  const situation =
+    event === "start" ? `Competitive 3-move checkers game just started against ${playerName} with random ballot ${lastMove}. Give a short cocky or funny opening greeting.`
+    : event === "player_blunder" ? `${playerName} just blundered badly with ${lastMove}! Roast them brutally but playfully.`
+    : event === "bot_scared" ? `You are losing badly (eval ${(evalBot / 100).toFixed(1)}) after ${playerName} played ${lastMove}! Act genuinely nervous, sweating, or scared.`
+    : event === "bot_multijump" ? `You just pulled off a nasty multi-jump (${lastMove}) against ${playerName}! Taunt them!`
+    : event === "bot_king" ? `You just crowned a King (${lastMove}) against ${playerName}! Brag about your new King.`
+    : event === "bot_capture" ? `You just jumped ${playerName}'s piece with ${lastMove}. Tease them.`
+    : event === "bot_win" ? `You just beat ${playerName} at competitive 3-move checkers! Drop a victorious roast or mic-drop.`
+    : event === "bot_loss" ? `${playerName} just beat you at competitive 3-move checkers! React dramatically in defeat.`
+    : event === "draw" ? `The checkers match ended in a draw against ${playerName}. React in character.`
+    : `Move ${moveNum}, last move was ${lastMove}, your position eval is ${(evalBot / 100).toFixed(1)} (positive = you winning, negative = you losing). Give a short reaction.`;
+
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 7000);
+  try {
+    const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${OPENROUTER_API_KEY}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://mathpath.edu",
+        "X-Title": "MathPath Learning",
+      },
+      body: JSON.stringify({
+        model: OPENROUTER_MODEL,
+        messages: [
+          {
+            role: "system",
+            content: `You are ${botName}, a competitive 3-move checkers bot playing against ${playerName}. Personality: ${personality}. Write ONE short punchy in-character reaction (5 to 18 words max). No quotes around your reply, no markdown, no hashtags, PG-13.`,
+          },
+          { role: "user", content: situation },
+        ],
+        max_tokens: 64,
+        temperature: 0.92,
+      }),
+      signal: ctrl.signal,
+    });
+    clearTimeout(t);
+    const data = await r.json().catch(() => null);
+    let line = String(data?.choices?.[0]?.message?.content || "").trim();
+    line = line.replace(/^["'`]+|["'`]+$/g, "").replace(/\s+/g, " ").slice(0, 180);
+    if (!r.ok || !line) return res.json({ ok: true, line: fallback || "", ai: false });
+    return res.json({ ok: true, line, ai: true });
+  } catch {
+    clearTimeout(t);
+    return res.json({ ok: true, line: fallback || "", ai: false });
+  }
+});
+
+app.post("/api/checkers/presence", express.json({ limit: "2kb" }), (req, res) => {
+  const b = req.body || {};
+  const clientId = String(b.clientId || "").slice(0, 80);
+  if (!clientId) return res.json({ ok: true });
+  if (b.active === false) {
+    checkersPlayingNow.delete(clientId);
+    if (b.gameId) checkersActiveMatches.delete(String(b.gameId));
+    return res.json({ ok: true });
+  }
+  checkersPlayingNow.set(clientId, {
+    clientId,
+    name: chessCleanName(b.name, clientId),
+    opp: String(b.opp || "").slice(0, 32),
+    mode: b.mode === "online" ? "online" : b.mode === "bot" ? "bot" : "lobby",
+    rating: Math.max(100, Math.min(3200, Math.round(Number(b.rating) || 800))),
+    allowChallenges: String(b.allowChallenges || "everyone"),
+    at: Date.now(),
+  });
+  res.json({ ok: true });
+});
+
+app.get("/api/checkers/lobby", (_req, res) => {
+  const now = Date.now();
+  checkersPruneQueue();
+  for (const [k, v] of checkersPlayingNow.entries()) {
+    if (now - v.at > 90000) checkersPlayingNow.delete(k);
+  }
+  for (const [k, v] of checkersActiveMatches.entries()) {
+    if (now - v.startedAt > 45 * 60000) checkersActiveMatches.delete(k);
+  }
+  const playingNow = Array.from(checkersPlayingNow.values())
+    .filter((p) => p.mode === "bot" || p.mode === "online")
+    .slice(0, 20);
+  const onlineUsers = [];
+  const seenNames = new Set();
+  try {
+    for (const c of liveClients.values()) {
+      const u = String(c?.username || "").trim();
+      if (!u || /^guest/i.test(u) || u.toLowerCase() === "anonymous" || u.toLowerCase() === "cookieai") continue;
+      const ul = u.toLowerCase();
+      if (seenNames.has(ul)) continue;
+      seenNames.add(ul);
+      onlineUsers.push({ name: u, game: c.game || "browsing" });
+      if (onlineUsers.length >= 40) break;
+    }
+  } catch {}
+  res.json({
+    ok: true,
+    queueCount: checkersQueue.size,
+    playingNow,
+    liveMatches: Array.from(checkersActiveMatches.values()).slice(0, 15),
+    onlineUsers,
+  });
+});
+
+const CHECKERS_ARENA_KEY = "checkers_weekly_arena_v1";
+async function checkersArenaLoad() {
+  const weekId = chessCurrentWeekId();
+  try {
+    const v = await kvGetJson(CHECKERS_ARENA_KEY);
+    if (v && v.weekId === weekId && v.players && typeof v.players === "object") return v;
+  } catch {}
+  return { weekId, players: {} };
+}
+
+app.get("/api/checkers/events", async (_req, res) => {
+  const arena = await checkersArenaLoad();
+  const rows = Object.values(arena.players);
+  rows.sort((a, b) => (b.points - a.points) || (b.wins - a.wins));
+  res.setHeader("Cache-Control", "public, max-age=15");
+  res.json({
+    ok: true,
+    weekId: arena.weekId,
+    resetInMs: chessWeekResetMs(),
+    rows: rows.slice(0, 40),
+  });
+});
+
+app.post("/api/checkers/arena-score", express.json({ limit: "2kb" }), async (req, res) => {
+  let user = null;
+  try {
+    user = await getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt: USE_SUPABASE_CLOUDSYNC });
+  } catch {}
+  if (!user?.username) return res.status(401).json({ ok: false, error: "sign in to join the weekly arena" });
+  const b = req.body || {};
+  const result = b.result === "win" ? "win" : b.result === "draw" ? "draw" : "loss";
+  const mode = b.mode === "online" ? "online" : "bot";
+  const arena = await checkersArenaLoad();
+  const key = String(user.username).toLowerCase();
+  const prev = arena.players[key] || { name: String(user.username), points: 0, wins: 0, games: 0, streak: 0 };
+  const nextStreak = result === "win" ? prev.streak + 1 : 0;
+  const ptsAdd = result === "win" ? (mode === "online" ? 4 : 2) + (nextStreak >= 3 ? 1 : 0) : result === "draw" ? 1 : 0;
+  arena.players[key] = {
+    name: String(user.username),
+    points: prev.points + ptsAdd,
+    wins: prev.wins + (result === "win" ? 1 : 0),
+    games: prev.games + 1,
+    streak: nextStreak,
+    updatedAt: Date.now(),
+  };
+  try {
+    await kvSetJson(CHECKERS_ARENA_KEY, arena);
+  } catch {}
+  res.json({ ok: true, pointsAdded: ptsAdd, entry: arena.players[key] });
+});
+
+const CHECKERS_LB_KEY = "checkers_leaderboard_v1";
+async function checkersLbLoad() {
+  try {
+    const v = await kvGetJson(CHECKERS_LB_KEY);
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
+  }
+}
+app.get("/api/checkers/leaderboard", async (req, res) => {
+  const lb = await checkersLbLoad();
+  const sort = req.query.sort === "wins" ? "wins" : "rating";
+  const rows = Object.values(lb);
+  rows.sort((a, b) => (b[sort] - a[sort]) || (b.rating - a.rating));
+  res.setHeader("Cache-Control", "public, max-age=20");
+  res.json({
+    ok: true,
+    rows: rows.slice(0, 50).map((r) => ({ name: r.name, rating: r.rating, peak: r.peak, wins: r.wins, losses: r.losses, draws: r.draws })),
+  });
+});
+app.post("/api/checkers/leaderboard", express.json({ limit: "2kb" }), async (req, res) => {
+  let user = null;
+  try {
+    user = await getAuthenticatedCloudSyncUser(req, { allowUnmirroredJwt: USE_SUPABASE_CLOUDSYNC });
+  } catch {}
+  if (!user?.username) return res.status(401).json({ ok: false, error: "sign in to appear on the leaderboard" });
+  const b = req.body || {};
+  const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(n) || 0)));
+  const key = String(user.username).toLowerCase();
+  const lb = await checkersLbLoad();
+  const prev = lb[key];
+  let rating = clamp(b.rating, 100, 3000);
+  let wins = clamp(b.wins, 0, 100000);
+  if (prev) {
+    rating = Math.min(rating, prev.rating + 80);
+    wins = Math.min(wins, prev.wins + 3);
+  } else {
+    rating = Math.min(rating, 1200);
+    wins = Math.min(wins, 5);
+  }
+  lb[key] = {
+    name: String(user.username),
+    rating,
+    peak: Math.max(rating, prev?.peak || 0),
+    wins,
+    losses: clamp(b.losses, 0, 100000),
+    draws: clamp(b.draws, 0, 100000),
+    updatedAt: Date.now(),
+  };
+  const keys = Object.keys(lb);
+  if (keys.length > 2000) {
+    keys.sort((x, y) => lb[x].rating - lb[y].rating);
+    for (const k of keys.slice(0, keys.length - 2000)) delete lb[k];
+  }
+  try {
+    await kvSetJson(CHECKERS_LB_KEY, lb);
+  } catch {}
+  res.json({ ok: true });
+});
+
+
 // --- Game Studio Published Games API (shared SQLite app_kv + Aiven app_kv) ---
 async function fetchSupabaseKvKeyAsync(key, { timeoutMs = 15000 } = {}) {
   if (!USE_SUPABASE_CLOUDSYNC || isSupabaseDegraded()) return undefined;

@@ -253,6 +253,8 @@
           if (document.getElementById("auth-gate-backdrop")) return false;
           var cx = document.querySelector(".cx-root");
           if (cx && cx.style && cx.style.display !== "none") return false;
+          var ck = document.querySelector(".ck-root");
+          if (ck && ck.style && ck.style.display !== "none") return false;
           return true;
         };
 

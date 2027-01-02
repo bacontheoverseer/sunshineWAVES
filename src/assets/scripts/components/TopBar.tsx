@@ -339,6 +339,23 @@ export default function TopBar() {
             </a>
             <a
               href="#"
+              id="checkers-btn"
+              class="top-cat-item top-cat-item--stacked"
+              title="Checkers — competitive 3-move, lessons, bots & players"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpenCategory(null);
+                window.dispatchEvent(new CustomEvent("sunshine:open-checkers"));
+              }}
+            >
+              <span class="top-cat-item-icon"><i class="fa-solid fa-circle-dot"></i></span>
+              <span class="top-cat-item-text-col">
+                <span class="top-cat-item-label">checkers</span>
+                <span class="top-cat-item-sublabel">3-move, bots & players</span>
+              </span>
+            </a>
+            <a
+              href="#"
               id="cookiemc-btn"
               class="top-cat-item top-cat-item--stacked"
               title="CookieMC — Operation Cookie Minecraft Server"

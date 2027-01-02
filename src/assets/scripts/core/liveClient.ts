@@ -1569,7 +1569,9 @@ export function detectCurrentGameSession(): {
 
   let detectedGame = "";
   const chessActivity = String(
-    (window as unknown as { __cookieChessActivity?: string }).__cookieChessActivity || "",
+    (window as unknown as { __cookieChessActivity?: string }).__cookieChessActivity ||
+      (window as unknown as { __cookieCheckersActivity?: string }).__cookieCheckersActivity ||
+      "",
   ).trim();
   const inBrowser = document.body.classList.contains("browser-view");
   const inStudio = document.body.classList.contains("studio-view");
@@ -2054,6 +2056,8 @@ function handleIncomingLiveMessage(msg: any): void {
         window.dispatchEvent(new CustomEvent("sunshine-chat-event", { detail: msg }));
       } else if (msg.type === "chess-event") {
         window.dispatchEvent(new CustomEvent("sunshine-chess-event", { detail: msg }));
+      } else if (msg.type === "checkers-event") {
+        window.dispatchEvent(new CustomEvent("sunshine-checkers-event", { detail: msg }));
       } else if (msg.type === "voice-event") {
         window.dispatchEvent(new CustomEvent("sunshine-voice-event", { detail: msg }));
       } else if (msg.type === "studio-event") {

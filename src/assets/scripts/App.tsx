@@ -14,6 +14,7 @@ import WatchPartyModal from "./components/WatchPartyModal.tsx";
 import CookieCasinoModal from "./components/CookieCasinoModal.tsx";
 import CookieMcModal from "./components/CookieMcModal.tsx";
 import ChessModal from "./components/ChessModal.tsx";
+import CheckersModal from "./components/CheckersModal.tsx";
 import PanicKeyOverlay from "./components/PanicKeyOverlay.tsx";
 import StatusModal from "./components/StatusModal.tsx";
 import AdSlot from "./components/AdSlot.tsx";
@@ -451,6 +452,7 @@ export default function App() {
       <CookieCasinoModal />
       <CookieMcModal />
       <ChessModal />
+      <CheckersModal />
       <PanicKeyOverlay />
       <StatusModal />
       {mountDecor && (
