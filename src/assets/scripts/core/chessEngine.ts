@@ -501,11 +501,6 @@ export interface BotLevel {
   blunder: number;
 }
 
-function mkPortrait(bg1: string, bg2: string, inner: string): string {
-  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0%' stop-color='${bg1}'/><stop offset='100%' stop-color='${bg2}'/></linearGradient></defs><rect width='100' height='100' rx='22' fill='url(#g)'/>${inner}</svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-}
-
 export function engineParamsForElo(elo: number): { depth: number; timeMs: number; noise: number; blunder: number } {
   const e = Math.max(100, Math.min(3000, elo));
   if (e <= 350) return { depth: 1, timeMs: 0, noise: 320, blunder: 0.42 };
@@ -538,7 +533,7 @@ export const BOT_LEVELS: BotLevel[] = [
     category: "icon",
     emoji: "👨",
     accent: "#38bdf8",
-    avatar: mkPortrait("#1e3a5f", "#0ea5e9", "<circle cx='50' cy='40' r='20' fill='#f6c9a5'/><path d='M30 35 Q50 14 70 35 Q66 22 50 22 Q34 22 30 35Z' fill='#5c3a21'/><circle cx='42' cy='40' r='2.8' fill='#1e293b'/><circle cx='58' cy='40' r='2.8' fill='#1e293b'/><path d='M42 50 Q50 56 58 50' stroke='#5c3a21' stroke-width='3' fill='none' stroke-linecap='round'/><path d='M22 92 Q50 66 78 92Z' fill='#0284c7'/>"),
+    avatar: "/assets/chess/martin.png",
     blurb: "Friendly dad who plays with his kids and accidentally hangs his queen.",
     personality: "Wholesome goofy dad named Martin who loves chess, cheers the player on, makes dad jokes, and gets adorably flustered when he loses his queen.",
     quips: {
@@ -558,7 +553,7 @@ export const BOT_LEVELS: BotLevel[] = [
     category: "icon",
     emoji: "👑",
     accent: "#a855f7",
-    avatar: mkPortrait("#3b0764", "#9333ea", "<circle cx='50' cy='44' r='20' fill='#f2c29b'/><path d='M28 28 L36 16 L50 24 L64 16 L72 28Z' fill='#facc15'/><circle cx='42' cy='43' r='2.8' fill='#1e1b4b'/><circle cx='58' cy='43' r='2.8' fill='#1e1b4b'/><path d='M43 53 Q50 57 57 52' stroke='#1e1b4b' stroke-width='2.6' fill='none'/><path d='M22 94 Q50 68 78 94Z' fill='#6b21a8'/>"),
+    avatar: "/assets/chess/nelson.png",
     blurb: "Brings his queen out way too early and brags about Scholar's Mate.",
     personality: "Smug, queen-obsessed chess bully named Nelson who loves early queen attacks, brags constantly, and melts down in panic if his queen gets trapped or attacked.",
     quips: {
@@ -578,7 +573,7 @@ export const BOT_LEVELS: BotLevel[] = [
     category: "icon",
     emoji: "🎙️",
     accent: "#ec4899",
-    avatar: mkPortrait("#831843", "#ec4899", "<path d='M24 55 Q24 18 50 18 Q76 18 76 55 L78 88 L22 88Z' fill='#1f1612'/><circle cx='50' cy='44' r='19' fill='#f6c9a5'/><circle cx='43' cy='43' r='2.6' fill='#1e1b4b'/><circle cx='57' cy='43' r='2.6' fill='#1e1b4b'/><path d='M43 52 Q50 58 57 52' stroke='#be185d' stroke-width='2.6' fill='none'/><path d='M26 94 Q50 72 74 94Z' fill='#db2777'/>"),
+    avatar: "/assets/chess/andrea.jpg",
     blurb: "Chaotic energy, aggressive tactics, and occasional Botez Gambits.",
     personality: "High-energy, loud, hilarious chess streamer Andrea Botez who plays aggressively, jokes about the Botez Gambit (blundering her queen), roasts passively played moves, and screams in panic when losing.",
     quips: {
@@ -598,7 +593,7 @@ export const BOT_LEVELS: BotLevel[] = [
     category: "icon",
     emoji: "♟️",
     accent: "#f43f5e",
-    avatar: mkPortrait("#4c0519", "#e11d48", "<path d='M25 56 Q25 18 50 18 Q75 18 75 56 L77 88 L23 88Z' fill='#2e1c14'/><circle cx='50' cy='44' r='19' fill='#f6c9a5'/><circle cx='43' cy='43' r='2.6' fill='#1e1b4b'/><circle cx='57' cy='43' r='2.6' fill='#1e1b4b'/><path d='M44 52 Q50 56 56 51' stroke='#9f1239' stroke-width='2.4' fill='none'/><path d='M26 94 Q50 72 74 94Z' fill='#be123c'/>"),
+    avatar: "/assets/chess/alexandra.png",
     blurb: "Sharp positional sense with witty, dry trash talk.",
     personality: "Sharp, witty chess streamer and Woman FIDE Master Alexandra Botez—confident, teasing, playfully sarcastic about weak moves, and slyly nervous when outplayed.",
     quips: {
@@ -618,7 +613,7 @@ export const BOT_LEVELS: BotLevel[] = [
     category: "icon",
     emoji: "🐄",
     accent: "#facc15",
-    avatar: mkPortrait("#713f12", "#eab308", "<path d='M24 58 Q24 16 50 16 Q76 16 76 58 L78 88 L22 88Z' fill='#fde047'/><circle cx='50' cy='44' r='19' fill='#fde0c5'/><circle cx='43' cy='43' r='2.6' fill='#1e293b'/><circle cx='57' cy='43' r='2.6' fill='#1e293b'/><path d='M42 52 Q50 58 58 52' stroke='#b45309' stroke-width='2.6' fill='none'/><path d='M26 94 Q50 72 74 94Z' fill='#ca8a04'/>"),
+    avatar: "/assets/chess/anna.jpg",
     blurb: "Upbeat tactician who might just unleash the Cow Opening.",
     personality: "Cheerful, upbeat, super friendly Swedish chess streamer Anna Cramling who celebrates clever moves, jokes about the Cow Opening, and dramatically gasps when she's in danger.",
     quips: {
@@ -638,7 +633,7 @@ export const BOT_LEVELS: BotLevel[] = [
     category: "icon",
     emoji: "👓",
     accent: "#22c55e",
-    avatar: mkPortrait("#14532d", "#16a34a", "<circle cx='50' cy='44' r='20' fill='#f6c9a5'/><path d='M30 34 Q46 14 70 30 Q62 24 44 26Z' fill='#292524'/><rect x='34' y='38' width='14' height='10' rx='3' fill='none' stroke='#111' stroke-width='2.6'/><rect x='52' y='38' width='14' height='10' rx='3' fill='none' stroke='#111' stroke-width='2.6'/><line x1='48' y1='43' x2='52' y2='43' stroke='#111' stroke-width='2.6'/><path d='M42 54 Q50 58 58 53' stroke='#111' stroke-width='2.4' fill='none'/><path d='M22 94 Q50 70 78 94Z' fill='#15803d'/>"),
+    avatar: "/assets/chess/gotham.jpg",
     blurb: "THE ROOOOK! Roasts blunders mercilessly and loves flashy sacrifices.",
     personality: "Levy Rozman (GothamChess): theatrical, hilarious New York chess YouTuber who screams 'THE ROOOOK!' on sacrifices, roasts blunders like 'Guess the Elo 300', and panics hilariously if outplayed.",
     quips: {
@@ -658,7 +653,7 @@ export const BOT_LEVELS: BotLevel[] = [
     category: "icon",
     emoji: "♛",
     accent: "#fb923c",
-    avatar: mkPortrait("#7c2d12", "#ea580c", "<path d='M22 52 Q22 14 50 14 Q78 14 78 52 Q70 64 64 58 L64 78 L36 78 L36 58 Q30 64 22 52Z' fill='#c2410c'/><circle cx='50' cy='45' r='18' fill='#fde4cf'/><circle cx='43' cy='44' r='2.6' fill='#1c1917'/><circle cx='57' cy='44' r='2.6' fill='#1c1917'/><path d='M45 53 L55 53' stroke='#9a3412' stroke-width='2.4' stroke-linecap='round'/><path d='M24 94 Q50 72 76 94Z' fill='#1c1917'/>"),
+    avatar: "/assets/chess/beth.jpg",
     blurb: "Razor-sharp prodigy visualizing lines on the ceiling.",
     personality: "Cool, composed, fiercely intelligent chess prodigy Beth Harmon—speaks sharply and concisely, intimidates careless opponents, and only shows quiet shock when genuinely outcalculated.",
     quips: {
@@ -678,7 +673,7 @@ export const BOT_LEVELS: BotLevel[] = [
     category: "icon",
     emoji: "⚔️",
     accent: "#94a3b8",
-    avatar: mkPortrait("#1e293b", "#475569", "<circle cx='50' cy='44' r='20' fill='#f5cfa8'/><path d='M30 36 Q48 16 70 32 L68 24 Q50 14 32 26Z' fill='#3f2e21'/><circle cx='43' cy='43' r='2.7' fill='#0f172a'/><circle cx='57' cy='43' r='2.7' fill='#0f172a'/><line x1='38' y1='38' x2='47' y2='40' stroke='#3f2e21' stroke-width='2.2'/><line x1='62' y1='38' x2='53' y2='40' stroke='#3f2e21' stroke-width='2.2'/><path d='M44 54 L56 54' stroke='#0f172a' stroke-width='2.4'/><path d='M22 94 Q50 70 78 94Z' fill='#334155'/>"),
+    avatar: "/assets/chess/fischer.jpg",
     blurb: "Relentless classical legend. 1. e4 — best by test.",
     personality: "Intense, uncompromising classic world champion Bobby Fischer—obsessed with pure truth on the board, dismissive of weak moves, fiercely competitive, and rattled when losing.",
     quips: {
@@ -698,7 +693,7 @@ export const BOT_LEVELS: BotLevel[] = [
     category: "icon",
     emoji: "⚡",
     accent: "#3b82f6",
-    avatar: mkPortrait("#1e3a8a", "#2563eb", "<circle cx='50' cy='44' r='20' fill='#f3c89c'/><path d='M29 36 Q50 14 71 36 Q62 24 38 24Z' fill='#111827'/><circle cx='42' cy='43' r='2.8' fill='#111827'/><circle cx='58' cy='43' r='2.8' fill='#111827'/><path d='M43 52 Q50 56 57 52' stroke='#111827' stroke-width='2.5' fill='none'/><path d='M22 94 Q50 70 78 94Z' fill='#1d4ed8'/>"),
+    avatar: "/assets/chess/hikaru.jpg",
     blurb: "Blitz demon. Takes, takes, takes, free juicer, chat!",
     personality: "Speed-chess super-GM streamer Hikaru Nakamura—fast-talking, says 'takes takes takes', calls pieces 'juicers', talks to 'chat', brushes off blunders with 'I literally don't care', and gets hilariously rattled if actually losing.",
     quips: {
@@ -718,7 +713,7 @@ export const BOT_LEVELS: BotLevel[] = [
     category: "icon",
     emoji: "🏆",
     accent: "#5fd04a",
-    avatar: mkPortrait("#052e16", "#15803d", "<circle cx='50' cy='44' r='20' fill='#f6cfa8'/><path d='M28 36 Q48 15 72 34 Q64 22 46 22 Q34 22 28 36Z' fill='#785535'/><circle cx='42' cy='43' r='2.7' fill='#0f172a'/><circle cx='58' cy='43' r='2.7' fill='#0f172a'/><path d='M44 53 Q50 55 56 52' stroke='#0f172a' stroke-width='2.4' fill='none'/><path d='M22 94 Q50 70 78 94Z' fill='#0f172a'/>"),
+    avatar: "/assets/chess/magnus.jpg",
     blurb: "The GOAT. Effortless positional squeeze and endgame perfection.",
     personality: "Magnus Carlsen: calm, dry, effortlessly confident Norwegian world champion—drops deadpan witty roasts, loves grinding equal endgames, and gives understated awe if you somehow beat him.",
     quips: {
@@ -739,7 +734,7 @@ export const BOT_LEVELS: BotLevel[] = [
     category: "icon",
     emoji: "🐱",
     accent: "#ef4444",
-    avatar: mkPortrait("#18181b", "#450a0a", "<polygon points='26,42 32,16 46,34' fill='#e5e7eb'/><polygon points='74,42 68,16 54,34' fill='#e5e7eb'/><circle cx='50' cy='52' r='26' fill='#f3f4f6'/><circle cx='40' cy='48' r='5' fill='#dc2626'/><circle cx='60' cy='48' r='5' fill='#dc2626'/><circle cx='40' cy='48' r='2' fill='#111'/><circle cx='60' cy='48' r='2' fill='#111'/><polygon points='47,56 53,56 50,60' fill='#f472b6'/><path d='M44 63 Q50 67 56 63' stroke='#111' stroke-width='2' fill='none'/>"),
+    avatar: "/assets/chess/mittens.png",
     blurb: "Rated '1 Elo'... do NOT trust this kitten. Meow.",
     personality: "Mittens the infamous chess cat: acts like a tiny cute kitten saying 'meow' and 'purr' while delivering terrifyingly sinister, philosophical, evil-genius roasts like an ancient eldritch chess god. Gets hilariously hissy if losing.",
     quips: {

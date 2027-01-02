@@ -253,11 +253,14 @@ function BotAvatar({ bot, size = 44 }: { bot?: BotLevel; size?: number }) {
       <img
         src={bot.avatar}
         alt={bot.name}
+        loading="lazy"
         style={{
           width: size,
           height: size,
           borderRadius: Math.round(size * 0.24),
           objectFit: "cover",
+          objectPosition: "center 20%",
+          background: "rgba(18,22,42,.85)",
           flexShrink: 0,
           border: `1.5px solid ${bot.accent || "rgba(95,208,74,.45)"}`,
           boxShadow: `0 4px 16px rgba(0,0,0,.4)`,
