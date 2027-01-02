@@ -488,7 +488,7 @@ export default function SettingsMenu() {
       );
     } else if (key === "linkCloaking") {
       window.bypassPreventClosing = true;
-      const siteCloakName = localStorage.getItem("siteCloaking") || "coursera";
+      const siteCloakName = localStorage.getItem("siteCloaking") || "google classroom";
       document.dispatchEvent(
         new CustomEvent("linkCloakingUpdated", {
           detail: { linkCloaking: value, siteCloaking: siteCloakName },

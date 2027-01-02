@@ -79,11 +79,13 @@ export default function CookieMcModal() {
 
   const openCloakedBlank = () => {
     try {
+      const helper = (window as unknown as { __openCloakedTab?: (u?: string) => boolean }).__openCloakedTab;
+      if (typeof helper === "function" && helper(fullClientUrl)) return;
       const win = window.open("about:blank", "_blank");
       if (!win) return;
       win.document.open();
       win.document.write(
-        `<!doctype html><html><head><title>Home - Classroom</title><link rel="icon" href="https://www.gstatic.com/classroom/logo_square_rounded.svg"><style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;overflow:hidden;background:#000}</style></head><body><iframe src="${fullClientUrl}" allow="fullscreen; pointer-lock; autoplay; clipboard-read; clipboard-write" allowfullscreen></iframe></body></html>`,
+        `<!doctype html><html><head><meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>Home - Classroom</title><link rel="icon" href="https://www.gstatic.com/classroom/logo_square_rounded.svg"><style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;overflow:hidden;background:#000}</style></head><body><iframe src="${fullClientUrl}" allow="fullscreen; pointer-lock; autoplay; clipboard-read; clipboard-write" allowfullscreen></iframe></body></html>`,
       );
       win.document.close();
     } catch {}

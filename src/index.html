@@ -6,6 +6,7 @@
     <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex" />
     <meta name="referrer" content="no-referrer" />
     <title>MathPath – Personalized Learning</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232d6cdf'/><text x='16' y='22' font-size='18' font-family='sans-serif' font-weight='bold' text-anchor='middle' fill='white'>M</text></svg>" type="image/svg+xml" />
     <script id="Cookiebot" src="https://consent.cookiebot.com/uc.js" data-cbid="db63ca10-4e96-4f78-9d42-77fd3ceeeafb" data-blockingmode="auto" type="text/javascript"></script>
     <style>
       :root {
@@ -185,7 +186,6 @@
       }, 9000);
       setTimeout(_revealPage, 1400);
     </script>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232d6cdf'/><text x='16' y='22' font-size='18' font-family='sans-serif' font-weight='bold' text-anchor='middle' fill='white'>M</text></svg>" type="image/svg+xml" />
     <link rel="dns-prefetch" href="https://fonts.googleapis.com" />
     <link rel="dns-prefetch" href="https://fonts.gstatic.com" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -251,6 +251,8 @@
             if (body.classList.contains(NON_HOME_CLASSES[i])) return false;
           }
           if (document.getElementById("auth-gate-backdrop")) return false;
+          var cx = document.querySelector(".cx-root");
+          if (cx && cx.style && cx.style.display !== "none") return false;
           return true;
         };
 

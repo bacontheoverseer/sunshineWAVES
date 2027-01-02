@@ -4,9 +4,38 @@
     <meta charset="UTF-8" />
     <script id="Cookiebot" src="https://consent.cookiebot.com/uc.js" data-cbid="db63ca10-4e96-4f78-9d42-77fd3ceeeafb" data-blockingmode="auto" type="text/javascript"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="robots" content="noindex, nofollow, noarchive, nosnippet" />
-    <title>404 — Page Not Found</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232d6cdf'/><text x='16' y='22' font-size='18' font-family='sans-serif' font-weight='bold' text-anchor='middle' fill='white'>M</text></svg>" type="image/svg+xml" />
+    <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Home - Classroom</title>
+    <link rel="icon" href="https://www.gstatic.com/classroom/logo_square_rounded.svg" />
+    <script>
+      (function () {
+        try {
+          var map = {
+            "google classroom": ["Home - Classroom", "https://www.gstatic.com/classroom/logo_square_rounded.svg"],
+            "google docs": ["Google Docs", "https://ssl.gstatic.com/docs/documents/images/kix-favicon-2023q4.ico"],
+            "google drive": ["Google Drive", "https://ssl.gstatic.com/images/branding/product/1x/drive_2020q4_32dp.png"],
+            "google": ["Google", "https://www.google.com/favicon.ico"],
+            "schoology": ["Home | Schoology", "https://asset-cdn.schoology.com/sites/all/themes/schoology_theme/favicon.ico"],
+            "wikipedia": ["Wikipedia, the free encyclopedia", "https://en.wikipedia.org/static/favicon/wikipedia.ico"],
+            "canva": ["Home - Canva", "https://static.canva.com/domain-assets/canva/static/images/favicon-1.ico"],
+            "coursera": ["Coursera | Degrees, Certificates, & Free Online Courses", "https://d3njjcbhbojbot.cloudfront.net/web/images/favicons/favicon-v2-32x32.png"],
+            "khan academy": ["Dashboard | Khan Academy", "https://cdn.kastatic.org/images/favicon.ico"],
+            "desmos": ["Desmos | Graphing Calculator", "https://www.desmos.com/assets/img/apps/graphing/favicon.ico"],
+            "mathpath": ["MathPath – Personalized Learning", "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232d6cdf'/><text x='16' y='22' font-size='18' font-family='sans-serif' font-weight='bold' text-anchor='middle' fill='white'>M</text></svg>"],
+            "youtube": ["YouTube", "https://www.youtube.com/s/desktop/014dbbed/img/favicon_32x32.png"]
+          };
+          var sel = localStorage.getItem("siteCloaking") || "google classroom";
+          if (sel === "default") sel = "google classroom";
+          var entry = map[sel] || map["google classroom"];
+          if (entry) {
+            document.title = entry[0];
+            var lnk = document.querySelector("link[rel*='icon']");
+            if (lnk) lnk.href = entry[1];
+          }
+        } catch (_e) {}
+      })();
+    </script>
     <style>
       @font-face {
         font-family: "Lexend";
@@ -317,8 +346,7 @@
 
     <main class="card" id="msgBox">
       <div class="brand-pill">
-        <img src="/sunshinelogo.png" alt="operation cookie" />
-        <span>operation cookie</span>
+        <span>404 · route unavailable</span>
       </div>
 
       <div class="code-row">
@@ -361,7 +389,7 @@
       <div class="bite-note" id="biteNote">psst... click the cookie to take a bite</div>
 
       <div class="actions">
-        <a href="/" class="pill-btn primary">back to operation cookie</a>
+        <a href="/" class="pill-btn primary">back to home</a>
         <button type="button" class="pill-btn secondary" id="bakeBtn">take a bite</button>
       </div>
     </main>
@@ -385,8 +413,7 @@
         const box = document.getElementById("msgBox");
         box.innerHTML = `
           <div class="brand-pill">
-            <img src="/sunshinelogo.png" alt="operation cookie" />
-            <span>operation cookie</span>
+            <span>loading workspace</span>
           </div>
           <div class="cookie-btn baking" style="cursor: default; margin-top: 2px;">
             <svg viewBox="0 0 100 100" aria-hidden="true">

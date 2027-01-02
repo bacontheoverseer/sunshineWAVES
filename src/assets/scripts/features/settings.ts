@@ -800,6 +800,7 @@ function _initSettings(): void {
 
   let focusCloakingEnabled: boolean =
     localStorage.getItem("focusCloaking") === "true";
+  let panicOverrideActive: boolean = false;
   let expectedTitle: string = originalTitle;
   let isUnloading: boolean = false;
 
@@ -841,7 +842,10 @@ function _initSettings(): void {
 
     let isTabActive = !isUnloading && !document.hidden && document.hasFocus();
 
-    if (focusCloakingEnabled && isTabActive) {
+    if (panicOverrideActive) {
+      titleToSet = siteCloakingPresets.mathpath.title;
+      iconToSet = siteCloakingPresets.mathpath.icon;
+    } else if (focusCloakingEnabled && isTabActive) {
       titleToSet = siteCloakingPresets.mathpath.title;
       iconToSet = siteCloakingPresets.mathpath.icon;
     } else {
@@ -852,6 +856,42 @@ function _initSettings(): void {
 
     applyExpectedTitleAndIcon(titleToSet, iconToSet);
   }
+
+  (window as any).__setCloakPanicOverride = (active: boolean) => {
+    panicOverrideActive = Boolean(active);
+    updateTitleAndIcon();
+  };
+
+  (window as any).__openCloakedTab = (targetPath?: string): boolean => {
+    try {
+      let sel = localStorage.getItem("siteCloaking") || "google classroom";
+      if (sel === "default" || sel === "none") sel = "google classroom";
+      const preset = siteCloakingPresets[sel] || siteCloakingPresets["google classroom"];
+      const rawUrl = targetPath
+        ? /^https?:\/\//i.test(targetPath)
+          ? targetPath
+          : `${window.location.origin}${targetPath.startsWith("/") ? targetPath : "/" + targetPath}`
+        : window.location.origin;
+      const win = window.open("about:blank", "_blank");
+      if (!win || win.closed) return false;
+      const doc = win.document;
+      doc.open();
+      const safeTitle = preset.title
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+      const safeIcon = preset.icon.replace(/"/g, "&quot;");
+      const safeSrc = rawUrl.replace(/"/g, "&quot;");
+      doc.write(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex, nofollow, noarchive, nosnippet"><meta name="referrer" content="no-referrer"><title>${safeTitle}</title><link rel="icon" href="${safeIcon}"><style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;overflow:hidden;background:#05060f}</style></head><body><iframe src="${safeSrc}" allow="fullscreen; pointer-lock; autoplay; clipboard-read; clipboard-write; microphone; camera" allowfullscreen></iframe></body></html>`,
+      );
+      doc.close();
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   const titleTag = document.querySelector("title");
   if (titleTag && !titleObserver) {
@@ -873,7 +913,7 @@ function _initSettings(): void {
     if (siteCloakingName) {
       localStorage.setItem(
         "siteCloaking",
-        siteCloakingName === "default" ? "coursera" : siteCloakingName,
+        siteCloakingName === "default" ? "google classroom" : siteCloakingName,
       );
     }
     updateTitleAndIcon();
@@ -913,18 +953,12 @@ function _initSettings(): void {
 
     if (linkCloaking.toLowerCase() === "none" || inFrame) return;
 
-    const preset = siteCloakingPresets[siteCloakingName];
+    const preset =
+      siteCloakingPresets[siteCloakingName] ||
+      siteCloakingPresets["google classroom"];
 
-    let title: string;
-    let icon: string;
-
-    if (siteCloakingName !== "coursera" && preset) {
-      title = preset.title;
-      icon = preset.icon;
-    } else {
-      title = localStorage.getItem("siteTitle") || originalTitle;
-      icon = localStorage.getItem("faviconURL") || originalFavicon;
-    }
+    const title: string = preset.title;
+    const icon: string = preset.icon;
 
     let popup: Window | null;
 
@@ -936,6 +970,16 @@ function _initSettings(): void {
       const doc = popup.document;
       doc.title = title;
 
+      const metaRobots = doc.createElement("meta");
+      metaRobots.name = "robots";
+      metaRobots.content = "noindex, nofollow, noarchive, nosnippet";
+      doc.head.appendChild(metaRobots);
+
+      const metaRef = doc.createElement("meta");
+      metaRef.name = "referrer";
+      metaRef.content = "no-referrer";
+      doc.head.appendChild(metaRef);
+
       const linkRel = doc.createElement("link");
       linkRel.rel = "icon";
       linkRel.href = icon;
@@ -944,6 +988,11 @@ function _initSettings(): void {
       const iframe = doc.createElement("iframe");
       iframe.style.cssText =
         "height: 100%; width: 100%; border: none; position: fixed; top: 0; right: 0; left: 0; bottom: 0;";
+      iframe.setAttribute(
+        "allow",
+        "fullscreen; pointer-lock; autoplay; clipboard-read; clipboard-write; microphone; camera",
+      );
+      iframe.setAttribute("allowfullscreen", "true");
       iframe.src = window.location.origin;
       doc.body.appendChild(iframe);
     } else if (linkCloaking === "blob:") {
@@ -956,7 +1005,7 @@ function _initSettings(): void {
         .replace(/'/g, "&#039;");
       const safeIcon = icon.replace(/"/g, "&quot;");
 
-      const html = `<html><head><title>${safeTitle}</title><link rel="icon" href="${safeIcon}"></head><body><iframe style="height: 100%; width: 100%; border: none; position: fixed; top: 0; right: 0; left: 0; bottom: 0;" src="${iframeSrc}"></iframe></body></html>`;
+      const html = `<!doctype html><html><head><meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${safeTitle}</title><link rel="icon" href="${safeIcon}"></head><body style="margin:0;overflow:hidden"><iframe allow="fullscreen; pointer-lock; autoplay; clipboard-read; clipboard-write; microphone; camera" allowfullscreen style="height: 100%; width: 100%; border: none; position: fixed; top: 0; right: 0; left: 0; bottom: 0;" src="${iframeSrc}"></iframe></body></html>`;
       const blob = new Blob([html], {
         type: "text/html",
       });
@@ -972,15 +1021,17 @@ function _initSettings(): void {
   }
 
   function runInitialCloak(linkCloakingValue: string): void {
-    let siteCloakingName = localStorage.getItem("siteCloaking") || "coursera";
-    if (siteCloakingName === "default") siteCloakingName = "coursera";
+    let siteCloakingName =
+      localStorage.getItem("siteCloaking") || "google classroom";
+    if (siteCloakingName === "default") siteCloakingName = "google classroom";
     executeTabCloak(linkCloakingValue, siteCloakingName);
   }
 
-  let initialSiteCloaking = localStorage.getItem("siteCloaking") || "coursera";
+  let initialSiteCloaking =
+    localStorage.getItem("siteCloaking") || "google classroom";
   if (initialSiteCloaking === "default") {
-    initialSiteCloaking = "coursera";
-    localStorage.setItem("siteCloaking", "coursera");
+    initialSiteCloaking = "google classroom";
+    localStorage.setItem("siteCloaking", "google classroom");
   }
   const initialLinkCloaking = localStorage.getItem("linkCloaking") || "none";
 

@@ -34,8 +34,13 @@ export default function PanicKeyOverlay() {
     setActive(next);
     if (next) {
       try {
-        prevTitleRef.current = document.title;
-        document.title = "MathPath – Personalized Learning";
+        const setOverride = (window as unknown as { __setCloakPanicOverride?: (v: boolean) => void }).__setCloakPanicOverride;
+        if (typeof setOverride === "function") {
+          setOverride(true);
+        } else {
+          prevTitleRef.current = document.title;
+          document.title = "MathPath – Personalized Learning";
+        }
       } catch {}
       try {
         const list: HTMLMediaElement[] = [];
@@ -49,7 +54,12 @@ export default function PanicKeyOverlay() {
       } catch {}
     } else {
       try {
-        if (prevTitleRef.current) document.title = prevTitleRef.current;
+        const setOverride = (window as unknown as { __setCloakPanicOverride?: (v: boolean) => void }).__setCloakPanicOverride;
+        if (typeof setOverride === "function") {
+          setOverride(false);
+        } else if (prevTitleRef.current) {
+          document.title = prevTitleRef.current;
+        }
       } catch {}
       try {
         for (const m of mutedElsRef.current) {

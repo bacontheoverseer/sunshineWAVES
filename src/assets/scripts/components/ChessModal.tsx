@@ -2962,12 +2962,20 @@ export default function ChessModal() {
   }, [open, game]);
 
   useEffect(() => {
+    // Support stealth ?mode=study launch (used by about:blank Cloaked Tab)
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("mode") === "study") {
+        setEverOpened(true);
+        setOpen(true);
+      }
+    } catch {}
     const onOpen = () => {
       setEverOpened(true);
       setOpen(true);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape" && !e.shiftKey) setOpen(false);
     };
     window.addEventListener("sunshine:open-chess", onOpen);
     window.addEventListener("keydown", onKey);
@@ -2976,6 +2984,33 @@ export default function ChessModal() {
       window.removeEventListener("keydown", onKey);
     };
   }, []);
+
+  const openCloakedChess = () => {
+    try {
+      const helper = (window as unknown as { __openCloakedTab?: (u?: string) => boolean }).__openCloakedTab;
+      if (typeof helper === "function" && helper("/?mode=study")) {
+        toast("success", "Opened CookieChess in a cloaked about:blank tab!");
+        return;
+      }
+      const win = window.open("about:blank", "_blank");
+      if (!win) {
+        toast("error", "Allow popups to open a cloaked about:blank tab");
+        return;
+      }
+      win.document.open();
+      win.document.write(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>Home - Classroom</title><link rel="icon" href="https://www.gstatic.com/classroom/logo_square_rounded.svg"><style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;overflow:hidden;background:#05060f}</style></head><body><iframe src="${window.location.origin}/?mode=study" allow="fullscreen; autoplay; clipboard-read; clipboard-write" allowfullscreen></iframe></body></html>`,
+      );
+      win.document.close();
+      toast("success", "Opened CookieChess in a cloaked about:blank tab!");
+    } catch {}
+  };
+
+  const triggerPanicNow = () => {
+    try {
+      window.dispatchEvent(new CustomEvent("sunshine:panic-now"));
+    } catch {}
+  };
 
   useEffect(() => {
     if (!document.getElementById("cx-style")) {
@@ -3249,6 +3284,12 @@ export default function ChessModal() {
         {dockBtn("events", "fa-calendar-days", "Weekly Events & Arena")}
         {dockBtn("leaderboard", "fa-trophy", "Leaderboard")}
         {dockBtn("stats", "fa-chart-simple", "Stats")}
+        <button type="button" class="cx-dbtn" title="Cloak in about:blank tab" onClick={openCloakedChess}>
+          <i class="fa-solid fa-ghost"></i>
+        </button>
+        <button type="button" class="cx-dbtn" title="Panic Screen (MathPath)" onClick={triggerPanicNow}>
+          <i class="fa-solid fa-eye-slash"></i>
+        </button>
         <button type="button" class="cx-dbtn" title="Close" onClick={() => setOpen(false)}>
           <i class="fa-solid fa-xmark"></i>
         </button>

@@ -396,6 +396,16 @@ app.use((req, res, next) => {
     res.setHeader("Cache-Control", "public, max-age=86400");
     return res.status(200).send("User-agent: *\nDisallow: /\n");
   }
+  if (p === "/sitemap.xml" || p === "/sitemap_index.xml") {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive, nosnippet, noimageindex");
+    return res.status(404).end();
+  }
+  if (p === "/favicon.ico") {
+    res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    return res.status(200).send("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='#2d6cdf'/><text x='16' y='22' font-size='18' font-family='sans-serif' font-weight='bold' text-anchor='middle' fill='white'>M</text></svg>");
+  }
   if (SCANNER_PATH_RE.test(p)) {
     res.setHeader("Connection", "close");
     return res.status(404).end();
@@ -16663,8 +16673,8 @@ app.post("/api/chess/bot-talk", express.json({ limit: "4kb" }), async (req, res)
       headers: {
         Authorization: `Bearer ${OPENROUTER_API_KEY}`,
         "Content-Type": "application/json",
-        "HTTP-Referer": "https://operationcookie.org",
-        "X-Title": "Operation Cookie - CookieChess",
+        "HTTP-Referer": "https://mathpath.edu",
+        "X-Title": "MathPath Learning",
       },
       body: JSON.stringify({
         model: OPENROUTER_MODEL,
@@ -22310,7 +22320,17 @@ const MONETAG_HEAD_SCRIPT_RE = /<script[^>]*src=["']https:\/\/quge5\.com\/88\/ta
 
 // School filter / URL categorizer / headless crawler detector -> serves clean MathPath educational decoy (ed.html)
 const BLOCKER_CRAWLER_UA_RE =
-  /(goguardian|lightspeed|securly|linewize|blocksi|gaggle|bark|fortiguard|fortinet|zscaler|cisco|umbrella|paloalto|netsweeper|iboss|contentkeeper|smoothwall|symantec|bluecoat|aristotle|hapara|lanschool|relay|deledao|securus|headlesschrome|puppeteer|playwright|phantomjs|selenium|webdriver|curl\/|wget\/|python-|aiohttp|httpx|go-http-client|axios\/|node-fetch|okhttp|java\/|scrapy|googlebot|bingbot|yandex|baiduspider|duckduckbot|facebookexternalhit|discordbot|slackbot|twitterbot|whatsapp|telegrambot|bytespider|ahrefsbot|semrushbot|petalbot|mj12bot|dotbot|urlscan|virustotal|censys|shodan|netcraft|checkhost|uptime|pingdom|datadog)/i;
+  /(goguardian|lightspeed|securly|linewize|blocksi|gaggle|bark|fortiguard|fortinet|zscaler|cisco|umbrella|paloalto|netsweeper|iboss|contentkeeper|smoothwall|symantec|bluecoat|aristotle|hapara|lanschool|relay|deledao|securus|sophos|barracuda|mcafee|webroot|checkpoint|brightcloud|forcepoint|websense|sonicwall|watchguard|meraki|comodo|trendmicro|kaspersky|bitdefender|avast|eset|talos|cyren|cloudflare-radar|headlesschrome|headless|puppeteer|playwright|phantomjs|selenium|webdriver|curl\/|wget\/|python-|aiohttp|httpx|go-http-client|axios\/|node-fetch|okhttp|java\/|scrapy|googlebot|bingbot|yandex|baiduspider|duckduckbot|applebot|gptbot|claudebot|anthropic|perplexity|facebookexternalhit|discordbot|slackbot|twitterbot|whatsapp|telegrambot|linkpreview|embedly|bytespider|ahrefsbot|semrushbot|petalbot|mj12bot|dotbot|urlscan|virustotal|censys|shodan|netcraft|checkhost|uptime|pingdom|datadog)/i;
+
+function sendDecoyHtml(res, statusCode = 200) {
+  res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive, nosnippet, noimageindex");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  const decoyPath = path.join(srcPath, "ed.html");
+  const decoyBuf = cachedRead(decoyPath);
+  if (decoyBuf) return res.status(statusCode).send(decoyBuf);
+  return res.status(statusCode).sendFile(decoyPath);
+}
 
 function isBlockerOrCrawlerRequest(req) {
   const ua = String(req.headers["user-agent"] || "");
@@ -22329,11 +22349,7 @@ app.get(["/", "/index.html"], async (req, res) => {
 
   // Serve clean MathPath educational decoy to filter crawlers & URL categorizers (zero proxy scripts/metadata)
   if (isBlockerOrCrawlerRequest(req)) {
-    const decoyPath = path.join(srcPath, "ed.html");
-    const decoyBuf = cachedRead(decoyPath);
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    if (decoyBuf) return res.status(200).send(decoyBuf);
-    return res.sendFile(decoyPath);
+    return sendDecoyHtml(res, 200);
   }
 
   const fp = path.join(srcPath, "index.html");
@@ -22387,13 +22403,19 @@ app.get(["/", "/index.html"], async (req, res) => {
 const cachedTermsHtml = renderStandaloneLegalHtml("terms");
 const cachedPrivacyHtml = renderStandaloneLegalHtml("privacy");
 
-app.get(["/terms", "/terms-of-service"], (_req, res) => {
+app.get(["/terms", "/terms-of-service"], (req, res) => {
+  res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive, nosnippet, noimageindex");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  if (isBlockerOrCrawlerRequest(req)) return sendDecoyHtml(res, 200);
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=300");
   res.send(cachedTermsHtml);
 });
 
-app.get(["/privacy", "/privacy-policy"], (_req, res) => {
+app.get(["/privacy", "/privacy-policy"], (req, res) => {
+  res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive, nosnippet, noimageindex");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  if (isBlockerOrCrawlerRequest(req)) return sendDecoyHtml(res, 200);
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=300");
   res.send(cachedPrivacyHtml);
@@ -25852,14 +25874,18 @@ app.get("/api/music/lyrics", async (req, res) => {
   }
 });
 
-app.use((_req, res) => {
+app.use((req, res) => {
+  res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive, nosnippet, noimageindex");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  if (isBlockerOrCrawlerRequest(req)) {
+    return sendDecoyHtml(res, 200);
+  }
   const fp = path.join(srcPath, "404.html");
   if (CACHING_ENABLED) {
     const buf = cachedRead(fp);
     if (buf) {
       res.status(404);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.setHeader("X-File-Cache", "HIT");
       return res.send(buf);
     }
   }
