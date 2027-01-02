@@ -32,6 +32,7 @@ import {
   normalizeProfile,
   type RatingResult,
 } from "../core/ratingEngine.ts";
+import { mountGalaxyParticles } from "../core/galaxyParticles.ts";
 
 type Tab = "home" | "bots" | "people" | "learn" | "events" | "leaderboard" | "stats";
 type BoardThemeId = "galaxy" | "classic" | "ocean" | "walnut";
@@ -3105,44 +3106,15 @@ export default function ChessModal() {
     }
   }, []);
 
-  // Galaxy particles (particles.js)
+  // Hard-capped, auto-pausing Galaxy particles (0% CPU when closed or tab hidden!)
   useEffect(() => {
-    if (!everOpened) return;
-    const init = () => {
-      const w = window as unknown as { particlesJS?: (id: string, cfg: unknown) => void };
-      if (!w.particlesJS || !document.getElementById("cx-particles")) return;
-      w.particlesJS("cx-particles", {
-        particles: {
-          number: { value: 120, density: { enable: true, value_area: 900 } },
-          color: { value: ["#ffffff", "#b9a7ff", "#8fc1ff", "#ffb3e6"] },
-          shape: { type: "circle" },
-          opacity: { value: 0.72, random: true, anim: { enable: true, speed: 0.6, opacity_min: 0.15, sync: false } },
-          size: { value: 2.2, random: true },
-          line_linked: { enable: true, distance: 130, color: "#8f7bff", opacity: 0.13, width: 1 },
-          move: { enable: true, speed: 0.55, direction: "none", random: true, out_mode: "out" },
-        },
-        interactivity: {
-          detect_on: "window",
-          events: { onhover: { enable: true, mode: "grab" }, resize: true },
-          modes: { grab: { distance: 160, line_linked: { opacity: 0.35 } } },
-        },
-        retina_detect: true,
-      });
-    };
-    if ((window as unknown as { particlesJS?: unknown }).particlesJS) {
-      init();
-      return;
-    }
-    let sc = document.getElementById("cx-pjs") as HTMLScriptElement | null;
-    if (!sc) {
-      sc = document.createElement("script");
-      sc.id = "cx-pjs";
-      sc.src = "https://cdn.jsdelivr.net/npm/particles.js@2.0.0/particles.min.js";
-      sc.async = true;
-      document.head.appendChild(sc);
-    }
-    sc.addEventListener("load", init, { once: true });
-  }, [everOpened]);
+    if (!open) return;
+    return mountGalaxyParticles("cx-particles", {
+      colors: ["#ffffff", "#b9a7ff", "#8fc1ff", "#ffb3e6"],
+      lineColor: "#8f7bff",
+      maxParticles: 56,
+    });
+  }, [open]);
 
   // Global chess events
   useEffect(() => {
