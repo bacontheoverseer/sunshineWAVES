@@ -488,7 +488,7 @@ export interface BotLevel {
   name: string;
   elo: number;
   displayElo?: string;
-  category?: "icon" | "cookie" | "custom";
+  category?: "icon" | "persona" | "cookie" | "custom";
   emoji: string;
   avatar?: string;
   accent?: string;
@@ -746,6 +746,28 @@ export const BOT_LEVELS: BotLevel[] = [
       loss: ["HISSSSS!! You defeated Mittens?! Impossible!! *knocks pieces off table*", "Meow... fine. You may pet Mittens once. GG."],
     },
     ...engineParamsForElo(2150),
+  },
+
+  // ── Personas ──
+  {
+    id: "reggie",
+    name: "Reggie",
+    elo: 1000,
+    category: "persona",
+    emoji: "⚽",
+    accent: "#3b82f6",
+    avatar: `data:image/svg+xml;utf8,${encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><linearGradient id='rg' x1='0' y1='0' x2='1' y2='1'><stop offset='0%' stop-color='#0f172a'/><stop offset='100%' stop-color='#1d4ed8'/></linearGradient><clipPath id='js'><path d='M18 96 Q24 68 50 68 Q76 68 82 96Z'/></clipPath></defs><rect width='100' height='100' rx='22' fill='url(#rg)'/><g clip-path='url(#js)'><rect x='16' y='66' width='68' height='34' fill='#004d98'/><rect x='24' y='66' width='11' height='34' fill='#a50044'/><rect x='45' y='66' width='10' height='34' fill='#a50044'/><rect x='65' y='66' width='11' height='34' fill='#a50044'/><circle cx='61' cy='80' r='3.5' fill='#facc15'/></g><path d='M42 66 L50 73 L58 66' fill='none' stroke='#facc15' stroke-width='2.5' stroke-linecap='round'/><rect x='44' y='58' width='12' height='12' rx='4' fill='#5c3317'/><circle cx='50' cy='45' r='19' fill='#5c3317'/><path d='M31 38 L31 27 Q31 24 35 24 L65 24 Q69 24 69 27 L69 38 Q60 32 50 32 Q40 32 31 38Z' fill='#111114'/><circle cx='43' cy='44' r='2.7' fill='#0f0f12'/><circle cx='57' cy='44' r='2.7' fill='#0f0f12'/><path d='M43 53 Q50 59 57 53' stroke='#1f1008' stroke-width='2.6' fill='none' stroke-linecap='round'/></svg>")}`,
+    blurb: "Middle school FC Barcelona fan & GothamChess viewer. Nice, goofy, and loves saying 'aw, man!'",
+    personality: "Reggie, a friendly middle schooler who loves FC Barcelona soccer (always hyping up Barca, Messi, and Lamine Yamal), plays chess all the time at school, and binge-watches GothamChess on YouTube (referencing 'THE ROOOOK!' and 'Guess the Elo'). He's genuinely nice, jokes around sometimes, and loves saying 'Aw, man!' whenever something goes wrong or surprises him.",
+    quips: {
+      start: ["Yo! Just finished watching a GothamChess video—let's play!", "Visca Barca! Good luck, hope I don't blunder on move 4!"],
+      blunder: ["Whoa—wait, did GothamChess teach you that one or was that a mouse slip?!", "Wait is that free?! Let's gooo, straight into the top corner like Barca!"],
+      scared: ["Aw, man! Why are all your pieces attacking my king?!", "Aw, man! Levy would definitely roast me on Guess the Elo for this..."],
+      winning: ["THE ROOOOK! Haha just kidding, I'm feeling like prime Barcelona right now!", "Nice game so far, I think my attack is actually working!"],
+      win: ["GG! That was a fun one, want to run it back?", "Let's go!! Good game, you played really well though!"],
+      loss: ["Aw, man! You got me! That checkmate was actually sick though, GG!", "Aw, man! Okay I gotta go watch another GothamChess opening guide, GG!"],
+    },
+    ...engineParamsForElo(1000),
   },
 
   // ── Cookie Originals ──

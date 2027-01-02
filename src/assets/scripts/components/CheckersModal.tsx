@@ -32,6 +32,12 @@ import {
 } from "../core/checkersLessons.ts";
 import { addCookieCoins, getCookieCoins, spendCookieCoins } from "../core/cookieCoins.ts";
 import { getClientId } from "../core/liveClient.ts";
+import {
+  calculateAccurateElo,
+  getRatingTier,
+  normalizeProfile,
+  type RatingResult,
+} from "../core/ratingEngine.ts";
 
 type Tab = "home" | "bots" | "people" | "learn" | "events" | "leaderboard" | "stats";
 type BoardThemeId = "crimson" | "tournament" | "classic" | "walnut";
@@ -66,11 +72,19 @@ interface GameRec {
   moves: number;
   reason: string;
   ratingAfter?: number;
+  delta?: number;
+  accuracy?: number;
+  perfRating?: number;
+  blunders?: number;
 }
 
 interface Stats {
   rating: number;
   peak: number;
+  rd?: number;
+  vol?: number;
+  streak?: number;
+  lastPlayedAt?: number;
   games: GameRec[];
   lessons: string[];
 }
@@ -381,11 +395,22 @@ function loadStats(): Stats {
     if (raw) {
       const s = JSON.parse(raw) as Stats;
       if (s && typeof s.rating === "number") {
-        return { rating: s.rating, peak: s.peak || s.rating, games: s.games || [], lessons: s.lessons || [] };
+        const games = Array.isArray(s.games) ? s.games : [];
+        const prof = normalizeProfile(s, games.length);
+        return {
+          rating: prof.rating,
+          peak: prof.peak,
+          rd: prof.rd,
+          vol: prof.vol,
+          streak: prof.streak,
+          lastPlayedAt: prof.lastPlayedAt,
+          games,
+          lessons: Array.isArray(s.lessons) ? s.lessons : [],
+        };
       }
     }
   } catch {}
-  return { rating: 800, peak: 800, games: [], lessons: [] };
+  return { rating: 800, peak: 800, rd: 220, vol: 0.06, streak: 0, lastPlayedAt: 0, games: [], lessons: [] };
 }
 
 function saveStats(s: Stats) {
@@ -411,18 +436,41 @@ function submitBoard() {
   }).catch(() => null);
 }
 
-function recordGame(rec: GameRec): number {
+function recordGame(rec: GameRec, cpLosses: number[] = []): RatingResult {
   const s = loadStats();
-  const score = rec.result === "win" ? 1 : rec.result === "draw" ? 0.5 : 0;
-  const expected = 1 / (1 + Math.pow(10, (rec.oppElo - s.rating) / 400));
-  const k = s.games.length < 10 ? 40 : 24;
-  const delta = Math.round(k * (score - expected));
-  s.rating = Math.max(100, s.rating + delta);
-  s.peak = Math.max(s.peak, s.rating);
-  s.games = [{ ...rec, ratingAfter: s.rating }, ...s.games].slice(0, 200);
+  const prof = normalizeProfile(s, s.games.length);
+  const res = calculateAccurateElo(
+    prof,
+    {
+      mode: rec.mode,
+      result: rec.result,
+      oppElo: rec.oppElo,
+      playerMoves: Math.max(1, rec.moves - 3), // exclude the 3 randomized ballot moves
+      reason: rec.reason,
+      cpLosses,
+    },
+    s.games.length,
+  );
+  s.rating = res.newRating;
+  s.peak = Math.max(s.peak, res.newRating);
+  s.rd = res.newRd;
+  s.vol = res.newVol;
+  s.streak = res.newStreak;
+  s.lastPlayedAt = Date.now();
+  s.games = [
+    {
+      ...rec,
+      ratingAfter: res.newRating,
+      delta: res.delta,
+      accuracy: res.accuracy,
+      perfRating: res.perfRating,
+      blunders: res.blunders,
+    },
+    ...s.games,
+  ].slice(0, 200);
   saveStats(s);
   submitBoard();
-  return delta;
+  return res;
 }
 
 function post(url: string, body: Record<string, unknown>) {
@@ -825,7 +873,8 @@ function GameView(props: {
   const [hint, setHint] = useState<CheckersMove | null>(null);
   const [clocks, setClocks] = useState<{ r: number; w: number }>(() => ({ r: tc?.base || 0, w: tc?.base || 0 }));
   const [drawOffer, setDrawOffer] = useState(false);
-  const [over, setOver] = useState<{ result: "r" | "w" | "draw"; reason: string; delta?: number; coins?: number } | null>(null);
+  const [over, setOver] = useState<{ result: "r" | "w" | "draw"; reason: string; delta?: number; coins?: number; summary?: RatingResult } | null>(null);
+  const cpLossesRef = useRef<number[]>([]);
   const [botLine, setBotLine] = useState<string>("");
   const [botTyping, setBotTyping] = useState(false);
   const botLastTalkRef = useRef<number>(0);
@@ -883,16 +932,20 @@ function GameView(props: {
       const myRes: "win" | "loss" | "draw" = result === "draw" ? "draw" : result === cfg.myColor ? "win" : "loss";
       const oppName = cfg.mode === "bot" ? cfg.bot?.name || "Bot" : cfg.opp?.name || "Opponent";
       const oppElo = cfg.mode === "bot" ? cfg.bot?.elo || 1200 : cfg.opp?.rating || 800;
-      const delta = recordGame({
-        ts: Date.now(),
-        mode: cfg.mode,
-        opp: oppName,
-        oppElo,
-        result: myRes,
-        color: cfg.myColor,
-        moves: Math.ceil(movesRef.current.length / 2),
-        reason,
-      });
+      const rr = recordGame(
+        {
+          ts: Date.now(),
+          mode: cfg.mode,
+          opp: oppName,
+          oppElo,
+          result: myRes,
+          color: cfg.myColor,
+          moves: Math.ceil(movesRef.current.length / 2),
+          reason,
+        },
+        cpLossesRef.current,
+      );
+      const delta = rr.delta;
 
       let reward = 0;
       if (cfg.mode === "online" && cfg.wager && cfg.wager > 0) {
@@ -921,7 +974,7 @@ function GameView(props: {
         sayAsBot(ev, movesRef.current[movesRef.current.length - 1]?.pdn || "", posRef.current, Math.ceil(movesRef.current.length / 2), true);
       }
 
-      setOver({ result, reason, delta, coins: reward });
+      setOver({ result, reason, delta, coins: reward, summary: rr });
       setThinking(false);
     },
     [cfg, sayAsBot],
@@ -937,6 +990,12 @@ function GameView(props: {
       const nextHistory = [...history, next];
       const keys = nextHistory.map(positionKey);
       const isPlayerMove = cur.turn === cfg.myColor;
+
+      if (isPlayerMove) {
+        const beforeMe = cfg.myColor === "r" ? beforeCp : -beforeCp;
+        const afterMe = cfg.myColor === "r" ? afterCp : -afterCp;
+        cpLossesRef.current.push(Math.max(0, beforeMe - afterMe));
+      }
 
       if (m.kinged) playSfx("king", soundRef.current);
       else if (m.captures.length > 0) playSfx("cap", soundRef.current);
@@ -1307,11 +1366,19 @@ function GameView(props: {
         {over ? (
           <div class="ck-over">
             <h3>{over.result === "draw" ? "Draw" : over.result === cfg.myColor ? "Victory!" : "Defeat"}</h3>
-            <div style={{ color: "#e7cfd8", fontSize: 13, marginBottom: 10 }}>
+            <div style={{ color: "#e7cfd8", fontSize: 13, marginBottom: over.summary ? 6 : 10 }}>
               {over.reason}
               {over.delta !== undefined && ` · Elo ${over.delta >= 0 ? "+" : ""}${over.delta}`}
               {over.coins ? ` · +${over.coins} 🪙` : ""}
             </div>
+            {over.summary && (
+              <div style={{ fontSize: 12, marginBottom: 10, display: "flex", gap: 6, justifyContent: "center", flexWrap: "wrap" }}>
+                <span class="ck-pill g">{over.summary.accuracy.toFixed(1)}% accuracy</span>
+                <span class="ck-pill">Perf {over.summary.perfRating}</span>
+                <span class="ck-pill" style={{ color: over.summary.tier.color }}>{over.summary.tier.title}</span>
+                {over.summary.note && <span class="ck-pill p">{over.summary.note}</span>}
+              </div>
+            )}
             <button type="button" class="ck-btn sm" onClick={props.onExit}>
               new game
             </button>
@@ -2307,6 +2374,11 @@ function StatsView() {
   const draws = stats.games.filter((g) => g.result === "draw").length;
   const total = stats.games.length;
   const winPct = total ? Math.round((wins / total) * 100) : 0;
+  const tier = getRatingTier(stats.rating);
+  const accGames = stats.games.filter((g) => typeof g.accuracy === "number");
+  const avgAcc = accGames.length
+    ? (accGames.reduce((acc, g) => acc + (g.accuracy || 0), 0) / accGames.length).toFixed(1) + "%"
+    : "–";
 
   const resetAll = () => {
     if (!window.confirm("Reset all CookieCheckers stats and rating on this device?")) return;
@@ -2326,8 +2398,12 @@ function StatsView() {
       </div>
 
       <div class="ck-stats-grid">
-        <div class="ck-stat"><div class="n">{stats.rating}</div><div class="l">Current Elo</div></div>
+        <div class="ck-stat">
+          <div class="n" style={{ color: "#f87171" }}>{stats.rating} <span style={{ fontSize: 13, color: "#b59aa6" }}>±{Math.round(stats.rd || 120)}</span></div>
+          <div class="l"><span style={{ color: tier.color, fontWeight: 700 }}>{tier.title}</span> · Glicko-2</div>
+        </div>
         <div class="ck-stat"><div class="n">{stats.peak}</div><div class="l">Peak Elo</div></div>
+        <div class="ck-stat"><div class="n">{avgAcc}</div><div class="l">Avg Accuracy</div></div>
         <div class="ck-stat"><div class="n">{total}</div><div class="l">Games Played</div></div>
         <div class="ck-stat"><div class="n">{winPct}%</div><div class="l">Win Rate ({wins}W-{losses}L-{draws}D)</div></div>
         <div class="ck-stat"><div class="n">{stats.lessons.length}/{CHECKERS_LESSONS.length}</div><div class="l">Academy Lessons</div></div>
@@ -2351,20 +2427,26 @@ function StatsView() {
             <tr>
               <th>Opponent</th>
               <th>Result</th>
-              <th>Side</th>
+              <th>Accuracy</th>
+              <th>Elo</th>
               <th>Moves</th>
               <th>Reason</th>
             </tr>
           </thead>
           <tbody>
             {!stats.games.length ? (
-              <tr><td colSpan={5} style={{ textAlign: "center", padding: 24, color: "#b59aa6" }}>No games played yet!</td></tr>
+              <tr><td colSpan={6} style={{ textAlign: "center", padding: 24, color: "#b59aa6" }}>No games played yet!</td></tr>
             ) : (
               stats.games.slice(0, 30).map((g, i) => (
                 <tr key={i}>
                   <td><b>{g.opp}</b> <span style={{ color: "#b59aa6", fontSize: 12 }}>({g.oppElo})</span></td>
                   <td class={g.result === "win" ? "ck-win" : g.result === "loss" ? "ck-loss" : "ck-draw"}>{g.result.toUpperCase()}</td>
-                  <td>{g.color === "r" ? "🔴 Red" : "⚪ White"}</td>
+                  <td>{typeof g.accuracy === "number" ? `${g.accuracy.toFixed(1)}%` : "–"}</td>
+                  <td>
+                    {typeof g.delta === "number" ? (
+                      <span class={g.delta >= 0 ? "ck-win" : "ck-loss"}>{g.delta >= 0 ? "+" : ""}{g.delta}</span>
+                    ) : "–"}
+                  </td>
                   <td>{g.moves}</td>
                   <td>{g.reason}</td>
                 </tr>
